@@ -1334,7 +1334,7 @@ nothing was built or changed. What it means for the legal side:
 ## Money fixes before slice 6 (10 Dec 2026)
 
 Built from docs/plans/money-fixes-before-slice-6.md (approved by Abhi 10
-Dec 2026), on branch `ccr-46704b59-jjyhfo`.
+Dec 2026); merged into main and on the dev site the same day.
 
 - **A debit outside what the Renter was told (A-05) is fixed.** A weekly
   debit now only collects that week's rent and the charges the Renter was

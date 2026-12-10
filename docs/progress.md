@@ -1488,9 +1488,10 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
 - **Money fixes before slice 6 (10 Dec)**
   (docs/plans/money-fixes-before-slice-6.md, approved by Abhi 10 Dec: "Do
   everything you recommend"; hand payments count against the oldest
-  charge first). Built on branch `ccr-46704b59-jjyhfo`, **not merged into
-  main, so not on the dev site yet**; four database updates (0065 to
-  0068) run when it is merged. Four parts:
+  charge first). Built on branch `ccr-46704b59-jjyhfo`, **merged into main 10
+  Dec with Abhi's say-so ("Ok do that") and live on the dev site**: CI
+  passed on main, then the four database updates (0065 to 0068) ran on
+  the dev database and both apps were deployed. Four parts:
   1. **A debit only collects what it is for (A-05).** Each part of a
      debit (the week's rent, each one-off charge or instalment) is
      measured against what is still owing on that charge. A week or
@@ -1661,11 +1662,10 @@ generator needs Abhi's say-so.
 ## Open items
 
 - From money review A and its fixes (10 Dec): (1) The fixes for A-05,
-  A-01, A-02 and leftover W5 are built on branch `ccr-46704b59-jjyhfo`
-  (see Done). **For Abhi: say when to merge that branch into main**; the
-  dev site and its database only change then (four database updates,
-  0065 to 0068). (2) After the merge, try the new rows in the test
-  checklist on the dev site. (3) Before Package C, allow Stripe's and
+  A-01, A-02 and leftover W5 are merged into main and live on the dev
+  site (see Done). (2) **For Abhi:** try the new and changed rows in the
+  test checklist on the dev site (O-343, O-362, O-557, O-563, O-571 and
+  O-578 to O-583). (3) Before Package C, allow Stripe's and
   the regulators' websites in the cloud environment's network settings,
   or its law and Stripe facts will all read "unverified". (4) Packages B
   (ledger, invoices, bonds) and C (slice 6 plan) of the review brief are

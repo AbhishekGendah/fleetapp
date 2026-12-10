@@ -2,7 +2,8 @@
 
 **Status: approved by Abhi, 10 Dec 2026 ("Do everything you recommend"):
 the plan, the five choices in the table, and question 1 (oldest charge
-first). Being built, part by part.** Written 10 Dec 2026 from
+first). All four parts built, reviewed, merged into main and live on the
+dev site, 10 Dec 2026.** Written 10 Dec 2026 from
 docs/reviews/2026-12-money-review-A-stripe-debits.md.
 
 ## In one minute

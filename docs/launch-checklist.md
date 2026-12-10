@@ -333,8 +333,8 @@ From docs/reviews/2026-12-money-review-A-stripe-debits.md (a review only;
 nothing was changed). The 44 leftovers above are triaged in its section A7.
 
 Before slice 6 is built (the plan is docs/plans/money-fixes-before-slice-6.md,
-approved by Abhi and built 10 Dec 2026 on branch `ccr-46704b59-jjyhfo`; not
-on the dev site until that branch is merged into main):
+approved by Abhi, built 10 Dec 2026 and merged into main the same day, so it
+is on the dev site):
 
 - [x] A-05 (High, fixed in part 1): a week that needed no debit stays open for 7 days, and a later charge (even "Invoice only, don't debit") is then debited as rent with no notice. Cap each part of a debit against what is owing on that charge, and record a week as dealt with.
 - [x] A-01 (High, fixed in part 2 except the retry of "not sent", which is below): a debit Stripe did not answer is never asked for again on the nightly schedule (24 hours against a 23-hour limit); it ends "not sent", is never retried and nobody is told. Make ask-again reachable, retry "not sent" as a new attempt (with W3), and count both in the run's alert.
