@@ -27,7 +27,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   }
   const appDeps = appPaymentDependencies();
   if (!appDeps) {
-    return NextResponse.json({ debits: null });
+    // Still written down, so the daily check does not read the job as missing.
+    return recordedRun("debits", () => Promise.resolve({ body: { debits: null }, outcomes: [] }));
   }
   const { deps, problems } = collectingDebitProblems(appDeps);
   return recordedRun("debits", async ({ isOutOfTime }) => {

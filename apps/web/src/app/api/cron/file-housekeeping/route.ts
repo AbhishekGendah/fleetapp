@@ -61,6 +61,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     moveOldPhotosToLongTermStorage(deps, isOutOfTime),
   );
   const summary = { submissions, licenceScans, renters, files, longTerm };
-  await finishJobRun(appDb, runId, summary, []);
+  // A run with a part that failed is left unfinished, so the daily check tells AGS.
+  if (!Object.values(summary).some((part) => "failed" in part && part.failed === true)) {
+    await finishJobRun(appDb, runId, summary, []);
+  }
   return NextResponse.json(summary);
 }

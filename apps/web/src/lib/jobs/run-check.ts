@@ -29,11 +29,11 @@ function isScheduledJob(job: string): job is ScheduledJob {
   return job in SCHEDULED_JOB_LABELS;
 }
 
-/** One gap as the alert words it: the job by its plain name and, for a run cut off, when it started. */
+/** One gap as the alert words it: the job by its plain name and, for a run that did not finish, when it started. */
 export function jobRunGapLine(gap: JobRunGap): string {
   const label = isScheduledJob(gap.job) ? SCHEDULED_JOB_LABELS[gap.job] : gap.job;
   return gap.startedAt
-    ? `${label} started ${formatDateTimeInTimeZone(gap.startedAt, AGS_TIME_ZONE)} and never finished.`
+    ? `${label} started ${formatDateTimeInTimeZone(gap.startedAt, AGS_TIME_ZONE)} and did not finish: it was cut off, or a part of it stopped on an error.`
     : `${label} has not started in the last day.`;
 }
 

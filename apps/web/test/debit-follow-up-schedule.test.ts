@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   DEBIT_KEY_REUSE_MS,
   DEBIT_RECOVERY_WAIT_MS,
+  JOB_RUN_STARTED_WINDOW_MS,
   MILLISECONDS_PER_MINUTE,
 } from "@fleetapp/core";
 import { describe, expect, it } from "vitest";
@@ -66,5 +67,51 @@ describe("the debit follow-up's schedule", () => {
       expect(afterNightlyMs).toBeGreaterThan(DEBIT_RECOVERY_WAIT_MS);
       expect(afterNightlyMs + SCHEDULER_SLACK_MS).toBeLessThan(DEBIT_KEY_REUSE_MS);
     }
+  });
+});
+
+/**
+ * The daily check's times (part 3 and its review): it tells AGS of a daily
+ * job with no run started in the last 20 hours, so each daily job must be
+ * scheduled before the check and inside that long of it, even with either
+ * started an hour late. Then today's run is always seen and yesterday's
+ * never stands in for it.
+ */
+describe("the daily check's schedule", () => {
+  const ON_THE_HOUR = /^0 (\d{1,2}) \* \* \*$/;
+  const hourOfPath = (path: string) =>
+    hourOf(crons().find((cron) => cron.path === path)!.schedule, ON_THE_HOUR);
+  const checkHour = hourOfPath("/api/cron/run-check");
+  const DAY_MS = HOURS_PER_DAY * HOUR_MS;
+
+  it.each(["/api/cron/rent", "/api/cron/debits", "/api/cron/file-housekeeping"])(
+    "sees today's run of %s and never yesterday's",
+    (path) => {
+      const beforeCheckMs =
+        ((checkHour - hourOfPath(path) + HOURS_PER_DAY) % HOURS_PER_DAY) * HOUR_MS;
+      // The job an hour late still starts before the check on time.
+      expect(beforeCheckMs).toBeGreaterThanOrEqual(SCHEDULER_SLACK_MS);
+      // The job on time is still inside the look-back of a check an hour late.
+      expect(beforeCheckMs + SCHEDULER_SLACK_MS).toBeLessThan(JOB_RUN_STARTED_WINDOW_MS);
+      // Yesterday's run, an hour late, is outside the look-back of a check on time.
+      expect(DAY_MS + beforeCheckMs - SCHEDULER_SLACK_MS).toBeGreaterThan(
+        JOB_RUN_STARTED_WINDOW_MS,
+      );
+    },
+  );
+
+  it("sees one of the day's follow-ups, even with it an hour late", () => {
+    const followUpHours = crons()
+      .filter((cron) => FOLLOW_UP_PATH.test(cron.path))
+      .map((cron) => hourOf(cron.schedule, DAILY_ON_THE_HALF_HOUR));
+    const seen = followUpHours.filter((hour) => {
+      const beforeCheckMs =
+        ((checkHour - hour + HOURS_PER_DAY) % HOURS_PER_DAY) * HOUR_MS - HALF_HOUR_MS;
+      return (
+        beforeCheckMs >= SCHEDULER_SLACK_MS &&
+        beforeCheckMs + SCHEDULER_SLACK_MS < JOB_RUN_STARTED_WINDOW_MS
+      );
+    });
+    expect(seen.length).toBeGreaterThanOrEqual(1);
   });
 });

@@ -5,8 +5,13 @@ import { connectAs, type TestConnection } from "@fleetapp/db/testing";
 import type { EmailMessage } from "@fleetapp/email";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 
-import { forEachOperator } from "../src/lib/jobs/due-operators";
-import { finishJobRun, loadJobRunsSince, startJobRun } from "../src/lib/jobs/job-runs";
+import { forEachOperator, OperatorWorkFailed } from "../src/lib/jobs/due-operators";
+import {
+  debitWorkLeftNow,
+  finishJobRun,
+  loadJobRunsSince,
+  startJobRun,
+} from "../src/lib/jobs/job-runs";
 import { checkJobRuns } from "../src/lib/jobs/run-check";
 
 const MINUTE_MS = 60 * 1000;
@@ -75,7 +80,9 @@ describe("the record of scheduled runs", () => {
       const alert = sent.at(-1)!;
       expect(alert.to).toBe(ALERT_TO);
       expect(alert.subject).toBe("A scheduled run did not finish or did not start");
-      expect(alert.text).toMatch(/The daily clean-up started .+ and never finished\./);
+      expect(alert.text).toMatch(
+        /The daily clean-up started .+ and did not finish: it was cut off, or a part of it stopped on an error\./,
+      );
 
       await finishJobRun(web.db, runId, { files: 0 }, []);
       const after = await checkJobRuns({
@@ -148,5 +155,45 @@ describe("the record of scheduled runs", () => {
     } finally {
       logged.mockRestore();
     }
+  });
+
+  it("still names a business as unfinished when part of its work failed and it was cut short too (review of the fix)", async () => {
+    const operatorIds = [randomUUID(), randomUUID(), randomUUID()];
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const run = await forEachOperator(operatorIds, "A test run", (operatorId) => {
+        if (operatorId === operatorIds[0]) {
+          throw new OperatorWorkFailed("1 rental could not be finished", true);
+        }
+        if (operatorId === operatorIds[1]) {
+          throw new OperatorWorkFailed("1 rental could not be finished", false);
+        }
+        return Promise.resolve(1);
+      });
+      expect(run).toEqual({
+        operators: 3,
+        done: 1,
+        failedOperators: 2,
+        unreachedOperators: 1,
+        unfinishedOperatorIds: [operatorIds[0]],
+      });
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("looks at every business when the run records can't be read, never at none (review of the fix)", async () => {
+    const broken = {
+      execute: () => Promise.reject(new Error("The database is waking up.")),
+    } as unknown as typeof web.db;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(await debitWorkLeftNow(broken, new Date())).toEqual({ kind: "all" });
+      expect(logged).toHaveBeenCalledTimes(1);
+    } finally {
+      logged.mockRestore();
+    }
+    // Readable, it answers from the records (here: whatever the other tests left).
+    expect(["all", "operators"]).toContain((await debitWorkLeftNow(web.db, new Date())).kind);
   });
 });

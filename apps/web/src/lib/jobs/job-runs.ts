@@ -1,4 +1,10 @@
-import { describeErrorForLog, type JobRunRecord, type ScheduledJob } from "@fleetapp/core";
+import {
+  debitWorkLeft,
+  describeErrorForLog,
+  JOB_RUN_CHECK_WINDOW_MS,
+  type JobRunRecord,
+  type ScheduledJob,
+} from "@fleetapp/core";
 import type { AnyDatabase } from "@fleetapp/db/client";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -91,4 +97,26 @@ export async function loadJobRunsSince(
     finishedAt: row.finished_at,
     unfinishedOperatorIds: row.unfinished_operator_ids,
   }));
+}
+
+/**
+ * What the recorded runs say the debit follow-up has left to finish. When
+ * they cannot be read, every business with debits due is looked at
+ * instead: asking Stripe again for an unanswered debit must never wait on
+ * the run records, and looking at them all does nothing twice (rule 20).
+ */
+export async function debitWorkLeftNow(
+  database: AnyDatabase,
+  now: Date,
+): Promise<ReturnType<typeof debitWorkLeft>> {
+  try {
+    const since = new Date(now.getTime() - JOB_RUN_CHECK_WINDOW_MS);
+    return debitWorkLeft(await loadJobRunsSince(database, since), now);
+  } catch (error) {
+    console.error(
+      "The run records could not be read for the debit follow-up",
+      describeErrorForLog(error),
+    );
+    return { kind: "all" };
+  }
 }

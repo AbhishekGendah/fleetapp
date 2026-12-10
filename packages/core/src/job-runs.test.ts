@@ -49,9 +49,22 @@ describe("the daily check of the scheduled runs", () => {
     ]);
   });
 
-  it("does not expect the follow-up or the check itself every day", () => {
-    const dailyOnly = HEALTHY.filter((each) => each.job !== "debit_follow_up");
-    expect(jobRunGaps(dailyOnly, NOW)).toEqual([]);
+  it("expects one of the day's follow-ups, but not the check itself (review of the fix)", () => {
+    const withoutFollowUp = HEALTHY.filter((each) => each.job !== "debit_follow_up");
+    expect(jobRunGaps(withoutFollowUp, NOW)).toEqual([
+      { job: "debit_follow_up", kind: "not_started", startedAt: null },
+    ]);
+    expect(jobRunGaps([...HEALTHY, run("run_check", 24)], NOW)).toEqual([]);
+  });
+
+  it("never lets yesterday's run stand in for one that did not start today (review of the fix)", () => {
+    // The check at 21:00 looks 26 hours back for unfinished runs; yesterday's
+    // clean-up, started a minute late at 19:01, is inside that.
+    const yesterdays = run("file_housekeeping", 26 - 1 / 60);
+    const withoutTodays = HEALTHY.filter((each) => each.job !== "file_housekeeping");
+    expect(jobRunGaps([...withoutTodays, yesterdays], NOW)).toEqual([
+      { job: "file_housekeeping", kind: "not_started", startedAt: null },
+    ]);
   });
 
   it("raises no alarm for jobs not yet run on the first day runs are recorded", () => {
@@ -104,6 +117,26 @@ describe("what the follow-up finishes of the debit runs' work", () => {
       kind: "operators",
       operatorIds: ["a"],
     });
+  });
+
+  it("still looks at every business when the only run since started before the cut-off could be seen (review of the fix)", () => {
+    // The nightly run started 3 hours ago and was cut off; a follow-up that
+    // started 7 minutes after it took it as still under way.
+    const cutOff = leaving("debits", 3, [], null);
+    const tooSoon = leaving("debit_follow_up", 3 - 7 / 60, []);
+    expect(debitWorkLeft([cutOff, tooSoon], NOW)).toEqual({ kind: "all" });
+    // One that started after the 10 minutes saw the cut-off: the last word.
+    const sawIt = leaving("debit_follow_up", 3 - 11 / 60, ["a"]);
+    expect(debitWorkLeft([cutOff, tooSoon, sawIt], NOW)).toEqual({
+      kind: "operators",
+      operatorIds: ["a"],
+    });
+  });
+
+  it("is not ended by a run that never finished: the list before it still stands (review of the fix)", () => {
+    // A follow-up that stopped with an error is left unfinished on purpose.
+    const runs = [leaving("debits", 3, ["a", "b"]), leaving("debit_follow_up", 1.5, [], null)];
+    expect(debitWorkLeft(runs, NOW)).toEqual({ kind: "operators", operatorIds: ["a", "b"] });
   });
 
   it("leaves alone a run still under way, a cut-off follow-up, other jobs and runs over a day old", () => {

@@ -143,22 +143,32 @@ function unfinishedOperatorIdsOf(outcomes: readonly PartOutcome[]): string[] {
  * as started before any work, so one that is cut off is noticed by the
  * daily check; then its work; then AGS emailed about anything that did not
  * finish or went wrong; then written down as finished, with the businesses
- * it left for a later run. Answers 500 when there was a problem, so it
- * shows as failed.
+ * it left for a later run. (The email goes first on purpose: a run cut off
+ * while emailing then reads as unfinished, which is looked at again, where
+ * the other order could leave a clean-looking run and a lost alert.) A run
+ * with a part that stopped on an error is not written down as finished: it
+ * cannot say which businesses it left, so it must never read as "nothing
+ * left" to the debit follow-up, which treats an unfinished debit run as
+ * "look at them all"; the daily check reports it too. A start that could
+ * not be recorded is recorded with the finish, so what the run left is
+ * still handed on. Answers 500 when there was a problem, so it shows as
+ * failed.
  */
 export async function recordedRun(
   job: ScheduledJob,
   work: (clock: RunClock) => Promise<RunReport>,
 ): Promise<NextResponse> {
   const clock = runClock();
-  const runId = await startJobRun(appDb, job);
+  const startedRunId = await startJobRun(appDb, job);
   const { body, outcomes, debitProblems = [] } = await work(clock);
   const hasProblems = await reportProblems(clock.now, outcomes, debitProblemNotes(debitProblems));
-  await finishJobRun(
-    appDb,
-    runId,
-    { ...body, debitProblems: debitProblems.length },
-    unfinishedOperatorIdsOf(outcomes),
-  );
+  if (!outcomes.some((outcome) => "error" in outcome.result)) {
+    await finishJobRun(
+      appDb,
+      startedRunId ?? (await startJobRun(appDb, job)),
+      { ...body, debitProblems: debitProblems.length },
+      unfinishedOperatorIdsOf(outcomes),
+    );
+  }
   return runAnswer(body, hasProblems);
 }

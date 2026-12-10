@@ -1,11 +1,10 @@
-import { debitWorkLeft, JOB_RUN_CHECK_WINDOW_MS } from "@fleetapp/core";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 
 import { appDb } from "../../../../../lib/app-db";
 import { collectingDebitProblems } from "../../../../../lib/debits/debit-problem-reports";
 import { runDebitFollowUp } from "../../../../../lib/debits/debit-run";
-import { loadJobRunsSince } from "../../../../../lib/jobs/job-runs";
+import { debitWorkLeftNow } from "../../../../../lib/jobs/job-runs";
 import { recordedRun, refusedRun, runPart } from "../../../../../lib/jobs/nightly-run";
 import { appPaymentDependencies } from "../../../../../lib/payments/app-payments";
 
@@ -47,15 +46,16 @@ export async function GET(
   }
   const appDeps = appPaymentDependencies();
   if (!appDeps) {
-    return NextResponse.json({ followUp: null });
+    // Still written down, so the daily check does not read the job as missing.
+    return recordedRun("debit_follow_up", () =>
+      Promise.resolve({ body: { followUp: null }, outcomes: [] }),
+    );
   }
   const { deps, problems } = collectingDebitProblems(appDeps);
   return recordedRun("debit_follow_up", async ({ now, isOutOfTime }) => {
-    const followUp = await runPart("debit follow-up", async () => {
-      const since = new Date(now.getTime() - JOB_RUN_CHECK_WINDOW_MS);
-      const left = debitWorkLeft(await loadJobRunsSince(appDb, since), now);
-      return runDebitFollowUp(deps, isOutOfTime, left);
-    });
+    const followUp = await runPart("debit follow-up", async () =>
+      runDebitFollowUp(deps, isOutOfTime, await debitWorkLeftNow(appDb, now)),
+    );
     return { body: { followUp: followUp.result }, outcomes: [followUp], debitProblems: problems };
   });
 }
