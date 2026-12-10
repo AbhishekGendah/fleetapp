@@ -58,7 +58,7 @@ test.describe.serial("weekly debits on the rental page", () => {
     await expect(debits).toContainText("Not enough money in the account");
     // A week that was paid another way says so, in place of a debit.
     const leftOut = debits.getByRole("listitem").filter({ hasText: "Not debited" });
-    await expect(leftOut).toContainText(/^Weekly debit · week from /);
+    await expect(leftOut).toContainText(/^Rent · week from /);
     await expect(leftOut).toContainText("Already paid, so nothing was taken");
     await expect(debits).toContainText("Stripe fee $1.50");
     await expect(debits).toContainText("Waiting for the bank");

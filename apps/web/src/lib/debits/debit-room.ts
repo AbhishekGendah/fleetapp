@@ -9,6 +9,7 @@ import {
 import type { AnyTransaction } from "@fleetapp/db/client";
 import { debitItems, ledgerLines, paymentLedgerLines, payments } from "@fleetapp/db/schema";
 import { and, asc, eq, gt, sum } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { pendingDebitCents } from "./debit-queries";
 
@@ -36,6 +37,12 @@ export interface DebitRoom {
   lines: readonly DebitLedgerLine[];
   /** What would come of each of these parts in one debit made now, in their order. */
   outcomes(parts: readonly Omit<DebitPart, "instalment">[]): DebitPartOutcome[];
+  /**
+   * Whether everything on its way is still owing: for each of these
+   * charges, and for the rental as a whole. False once a charge a debit on
+   * its way names was reversed or paid another way.
+   */
+  isOnItsWayStillOwing(ledgerLineIds: readonly string[]): boolean;
 }
 
 /**
@@ -127,6 +134,44 @@ async function clearedPartsOf(
     );
 }
 
+/** A dispute the business won: the line that gave the money back, and the line that had taken it. */
+interface WonDispute {
+  wonLineId: string;
+  lostLineId: string;
+}
+
+/**
+ * The rental's disputes that were lost and then won, each line that gave
+ * the money back with the line that had taken it away (the same debit and
+ * the same dispute at Stripe).
+ */
+async function wonDisputesOf(
+  tx: AnyTransaction,
+  operatorId: string,
+  rentalId: string,
+): Promise<WonDispute[]> {
+  const lost = alias(paymentLedgerLines, "lost");
+  return tx
+    .select({ wonLineId: paymentLedgerLines.ledgerLineId, lostLineId: lost.ledgerLineId })
+    .from(paymentLedgerLines)
+    .innerJoin(
+      lost,
+      and(
+        eq(lost.operatorId, paymentLedgerLines.operatorId),
+        eq(lost.paymentId, paymentLedgerLines.paymentId),
+        eq(lost.stripeObjectId, paymentLedgerLines.stripeObjectId),
+        eq(lost.reason, "dispute_lost"),
+      ),
+    )
+    .where(
+      and(
+        eq(paymentLedgerLines.operatorId, operatorId),
+        eq(paymentLedgerLines.rentalId, rentalId),
+        eq(paymentLedgerLines.reason, "dispute_won"),
+      ),
+    );
+}
+
 /**
  * The lines a part's charge stands for: a rent week's charge with every
  * correction of that week, or the one-off charge alone.
@@ -143,14 +188,24 @@ function chargeIdsOf(lines: readonly DebitLedgerLine[], chargeId: string): strin
 
 /**
  * The money that is for particular charges, not for the oldest one: what a
- * cleared debit collected (for the charges it named, oldest first) and a
- * rent week's own corrections downward (for that week). Everything else,
- * money paid by hand and other credits, pays the oldest charges first.
+ * cleared debit collected (for the charges it named, oldest first), a rent
+ * week's own corrections downward (for that week), and what a won dispute
+ * gave back (for the line that had taken it away, so it never reads as
+ * paying off an older charge). Everything else, money paid by hand and
+ * other credits, pays the oldest charges first.
  */
 function directedMoneyOf(
   lines: readonly DebitLedgerLine[],
   clearedParts: readonly ClearedPart[],
+  wonDisputes: readonly WonDispute[],
 ): DirectedMoney[] {
+  const amountOf = new Map(lines.map((line) => [line.id, line.amountCents]));
+  const givenBack = wonDisputes.map((dispute) => ({
+    lineId: dispute.wonLineId,
+    shares: [
+      { chargeIds: [dispute.lostLineId], amountCents: amountOf.get(dispute.wonLineId) ?? 0 },
+    ],
+  }));
   const position = new Map(lines.map((line, index) => [line.id, index]));
   const weekCredits = lines
     .filter((line) => line.kind === "credit" && line.periodStartsAt !== null)
@@ -172,7 +227,7 @@ function directedMoneyOf(
         amountCents: part.amountCents,
       })),
   }));
-  return [...weekCredits, ...cleared];
+  return [...weekCredits, ...cleared, ...givenBack];
 }
 
 /**
@@ -194,27 +249,33 @@ export async function debitRoomOf(
   const pendingByCharge = await pendingCentsByCharge(tx, operatorId, rentalId);
   const pendingCents = await pendingDebitCents(tx, operatorId, rentalId);
   const clearedParts = await clearedPartsOf(tx, operatorId, rentalId);
+  const wonDisputes = await wonDisputesOf(tx, operatorId, rentalId);
   const owingByCharge = new Map(
-    owingChargesWith(lines, directedMoneyOf(lines, clearedParts)).map((line) => [
+    owingChargesWith(lines, directedMoneyOf(lines, clearedParts, wonDisputes)).map((line) => [
       line.id,
       line.owingCents,
     ]),
   );
   const owingCents = ledgerBalanceCents(lines);
+  const owingOn = (ledgerLineId: string): number =>
+    chargeIdsOf(lines, ledgerLineId).reduce(
+      (total, lineId) => total + (owingByCharge.get(lineId) ?? 0),
+      0,
+    );
   return {
     lines,
     outcomes: (parts) =>
       debitPartOutcomes({
         parts: parts.map((part) => ({
           plannedCents: part.plannedCents,
-          owingCents: chargeIdsOf(lines, part.ledgerLineId).reduce(
-            (total, lineId) => total + (owingByCharge.get(lineId) ?? 0),
-            0,
-          ),
+          owingCents: owingOn(part.ledgerLineId),
           pendingCents: pendingByCharge.get(part.ledgerLineId) ?? 0,
         })),
         owingCents,
         pendingCents,
       }),
+    isOnItsWayStillOwing: (ledgerLineIds) =>
+      owingCents >= pendingCents &&
+      ledgerLineIds.every((lineId) => owingOn(lineId) >= (pendingByCharge.get(lineId) ?? 0)),
   };
 }

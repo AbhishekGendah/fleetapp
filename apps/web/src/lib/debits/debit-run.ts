@@ -7,6 +7,7 @@ import {
   todayInTimeZone,
 } from "@fleetapp/core";
 import {
+  debitItems,
   debitNotices,
   debitPlans,
   ledgerLines,
@@ -17,6 +18,7 @@ import {
   renterStripeCustomers,
 } from "@fleetapp/db/schema";
 import { qualified } from "@fleetapp/db/qualified";
+import type { AnyTransaction } from "@fleetapp/db/client";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, eq, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
 
@@ -28,6 +30,7 @@ import { NOTICE_OF_PLAN, PARTS_DEALT_WITH } from "./plan-notices";
 import { applyDebitRead, failReservedDebit, NOT_SENT, UNMATCHED } from "./debit-outcome";
 import { IS_DEBIT, stripeCustomerOf } from "./debit-queries";
 import { reserveNoticedOwnDebits, reserveWeeklyDebit, type ReservedDebit } from "./debit-reserve";
+import { debitRoomOf } from "./debit-room";
 import { sendReservedDebit } from "./debit-send";
 
 /** A debit of ours still pending, as recovery and the re-read look at it. */
@@ -73,7 +76,10 @@ async function pendingDebits(
  * first ask checked (`canStillBeMade`). Otherwise, or after that, looked up
  * among the Renter's Stripe debits since it was reserved, by our ID in the
  * metadata, and if none is found marked "not sent" and never sent again
- * (never sent blind once the key may be gone).
+ * (never sent blind once the key may be gone). One held back only by the
+ * business itself for now (suspended, Stripe not ready) is looked up but
+ * not given up on while it can still be asked again: a later follow-up may
+ * send it (review of the fix).
  */
 async function recoverReserved(
   deps: PaymentDependencies,
@@ -85,7 +91,8 @@ async function recoverReserved(
   if (step === "wait") {
     return;
   }
-  if (step === "ask_again" && (await canStillBeMade(deps, operatorId, debit.id))) {
+  const remake = step === "ask_again" ? await canStillBeMade(deps, operatorId, debit) : "no";
+  if (remake === "yes") {
     await sendReservedDebit(deps, operatorId, debit);
     return;
   }
@@ -99,63 +106,101 @@ async function recoverReserved(
         createdSince: new Date(debit.requestedAt.getTime() - DEBIT_LOOKUP_CLOCK_MARGIN_MS),
       })
     : null;
+  if (!found && remake === "not_now") {
+    return;
+  }
   await applyRead(deps, operatorId, debit, found);
+}
+
+/** The reserved debit with what its first ask checked about its rental, direct debit and Renter. */
+async function reservedDebitFacts(tx: AnyTransaction, operatorId: string, paymentId: string) {
+  const [debit] = await tx
+    .select({
+      purpose: payments.purpose,
+      pausedAt: rentals.debitsPausedAt,
+      rentalStatus: rentals.status,
+      isWeeklyRental: sql<boolean>`${qualified(rentals.rentModel)} = 'blocks' and ${qualified(rentals.isLongTerm)}`,
+      mandateStatus: paymentMandates.status,
+      mandateDetachedAt: paymentMandates.detachedAt,
+      customerId: renterStripeCustomers.stripeCustomerId,
+    })
+    .from(payments)
+    .innerJoin(
+      rentals,
+      and(eq(rentals.id, payments.rentalId), eq(rentals.operatorId, payments.operatorId)),
+    )
+    .innerJoin(
+      paymentMandates,
+      and(
+        eq(paymentMandates.id, payments.mandateId),
+        eq(paymentMandates.operatorId, payments.operatorId),
+      ),
+    )
+    .leftJoin(
+      renterStripeCustomers,
+      and(
+        eq(renterStripeCustomers.renterId, payments.renterId),
+        eq(renterStripeCustomers.operatorId, payments.operatorId),
+      ),
+    )
+    .where(and(eq(payments.operatorId, operatorId), eq(payments.id, paymentId)));
+  return debit;
+}
+
+/**
+ * Whether what the reserved debit was to take is all still owing, read
+ * under the rental's lock: every charge it names still stands and is not
+ * paid another way, and no more is on its way for the rental than is
+ * owing. Otherwise asking again would take money for a charge reversed or
+ * paid since (review of the fix).
+ */
+async function isStillOwing(
+  tx: AnyTransaction,
+  operatorId: string,
+  debit: { id: string; rentalId: string },
+): Promise<boolean> {
+  if (!(await lockPaymentRental(tx, operatorId, debit.rentalId))) {
+    return false;
+  }
+  const parts = await tx
+    .select({ ledgerLineId: debitItems.ledgerLineId })
+    .from(debitItems)
+    .where(and(eq(debitItems.operatorId, operatorId), eq(debitItems.paymentId, debit.id)));
+  const room = await debitRoomOf(tx, operatorId, debit.rentalId);
+  return room.isOnItsWayStillOwing(parts.map((part) => part.ledgerLineId));
 }
 
 /**
  * Whether a reserved debit could still be asked for now, by everything its
- * first ask checked (docs/plans/money-fixes-before-slice-6.md, part 2): the
- * business can debit, the rental's debits are not paused, the car is still
- * out for a week's debit (the rental still open for a one-off), and the
- * direct debit it was reserved on is still working, its Renter still a
- * customer on the business's Stripe account.
+ * first ask checked (docs/plans/money-fixes-before-slice-6.md, part 2).
+ * "no", for good: the rental's debits are paused, the car is no longer out
+ * for a week's debit (the rental closed for a one-off), the direct debit
+ * it was reserved on has stopped working or its Renter is no longer a
+ * customer on the business's Stripe account, or what it was to take is no
+ * longer owing. "not_now": only the business can't debit at the moment
+ * (suspended, its Stripe account not ready), which may pass.
  */
 async function canStillBeMade(
   deps: PaymentDependencies,
   operatorId: string,
-  paymentId: string,
-): Promise<boolean> {
-  const [debit] = await withTenant(deps.database, operatorId, (tx) =>
-    tx
-      .select({
-        purpose: payments.purpose,
-        pausedAt: rentals.debitsPausedAt,
-        rentalStatus: rentals.status,
-        isWeeklyRental: sql<boolean>`${qualified(rentals.rentModel)} = 'blocks' and ${qualified(rentals.isLongTerm)}`,
-        mandateStatus: paymentMandates.status,
-        mandateDetachedAt: paymentMandates.detachedAt,
-        customerId: renterStripeCustomers.stripeCustomerId,
-      })
-      .from(payments)
-      .innerJoin(
-        rentals,
-        and(eq(rentals.id, payments.rentalId), eq(rentals.operatorId, payments.operatorId)),
-      )
-      .innerJoin(
-        paymentMandates,
-        and(
-          eq(paymentMandates.id, payments.mandateId),
-          eq(paymentMandates.operatorId, payments.operatorId),
-        ),
-      )
-      .leftJoin(
-        renterStripeCustomers,
-        and(
-          eq(renterStripeCustomers.renterId, payments.renterId),
-          eq(renterStripeCustomers.operatorId, payments.operatorId),
-        ),
-      )
-      .where(and(eq(payments.operatorId, operatorId), eq(payments.id, paymentId))),
-  );
-  if (!debit || debit.pausedAt !== null || debit.customerId === null) {
-    return false;
+  debit: { id: string; rentalId: string },
+): Promise<"yes" | "not_now" | "no"> {
+  const isForGood = await withTenant(deps.database, operatorId, async (tx) => {
+    const facts = await reservedDebitFacts(tx, operatorId, debit.id);
+    if (!facts || facts.pausedAt !== null || facts.customerId === null) {
+      return true;
+    }
+    const isRentalOpen =
+      facts.purpose === "scheduled_debit"
+        ? facts.rentalStatus === "active" && facts.isWeeklyRental
+        : OWN_DEBIT_STATUSES.some((status) => status === facts.rentalStatus);
+    const isMandateWorking = facts.mandateStatus === "active" && facts.mandateDetachedAt === null;
+    return !isRentalOpen || !isMandateWorking || !(await isStillOwing(tx, operatorId, debit));
+  });
+  if (isForGood) {
+    return "no";
   }
-  const isRentalOpen =
-    debit.purpose === "scheduled_debit"
-      ? debit.rentalStatus === "active" && debit.isWeeklyRental
-      : OWN_DEBIT_STATUSES.some((status) => status === debit.rentalStatus);
-  const isMandateWorking = debit.mandateStatus === "active" && debit.mandateDetachedAt === null;
-  return isRentalOpen && isMandateWorking && (await canDebitNow(deps, operatorId));
+  return (await canDebitNow(deps, operatorId)) ? "yes" : "not_now";
 }
 
 /**

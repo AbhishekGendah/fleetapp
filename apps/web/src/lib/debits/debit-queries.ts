@@ -10,11 +10,14 @@ import {
   activityLog,
   ACTIVITY_ACTIONS,
   ACTIVITY_ENTITY_TYPES,
+  debitItems,
+  ledgerLines,
   paymentMandates,
   payments,
   rentals,
   renterStripeCustomers,
 } from "@fleetapp/db/schema";
+import { qualified } from "@fleetapp/db/qualified";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, desc, eq, gte, inArray, isNull, lte, ne, sql, sum } from "drizzle-orm";
 
@@ -127,7 +130,18 @@ export interface RentalDebitRow {
   periodStartsAt: Date | null;
   requestedAt: Date;
   settledAt: Date | null;
+  /** A week's debit that takes no rent (the rent was paid another way): one-off charges only. */
+  isChargesOnly: boolean;
 }
+
+/** The debit's recorded parts, and those of them that are rent (their charge is for a week). */
+const PARTS_OF_DEBIT = sql`select 1 from ${debitItems}
+  where ${qualified(debitItems.paymentId)} = ${qualified(payments.id)}
+    and ${qualified(debitItems.operatorId)} = ${qualified(payments.operatorId)}`;
+const RENT_PARTS_OF_DEBIT = sql`${PARTS_OF_DEBIT} and exists (select 1 from ${ledgerLines}
+  where ${qualified(ledgerLines.id)} = ${qualified(debitItems.ledgerLineId)}
+    and ${qualified(ledgerLines.operatorId)} = ${qualified(debitItems.operatorId)}
+    and ${qualified(ledgerLines.periodStartsAt)} is not null)`;
 
 export async function loadRentalDebits(
   database: AnyDatabase,
@@ -146,6 +160,7 @@ export async function loadRentalDebits(
         periodStartsAt: payments.periodStartsAt,
         requestedAt: payments.requestedAt,
         settledAt: payments.settledAt,
+        isChargesOnly: sql<boolean>`exists (${PARTS_OF_DEBIT}) and not exists (${RENT_PARTS_OF_DEBIT})`,
       })
       .from(payments)
       .where(and(eq(payments.operatorId, operatorId), eq(payments.rentalId, rentalId), IS_DEBIT))

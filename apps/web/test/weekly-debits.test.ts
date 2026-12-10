@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import type { ActingUser } from "../src/lib/acting-user";
 import { setDebitsPaused } from "../src/lib/debits/debit-pause";
 import { changeDebitPlan } from "../src/lib/debits/debit-plans";
-import { wasRefusedOverLimitRecently } from "../src/lib/debits/debit-queries";
+import { loadRentalDebits, wasRefusedOverLimitRecently } from "../src/lib/debits/debit-queries";
 import {
   debitsForOperator,
   followUpForOperator,
@@ -754,6 +754,85 @@ describe("weekly debits", () => {
       }
     });
 
+    it("never asks again for a charge reversed or paid since the first ask (review of the fix)", async () => {
+      const now = new Date();
+      const anHourOn = new Date(now.getTime() + HOUR_MS);
+      // A week's rent, then paid in cash before the follow-up.
+      const paid = await unansweredDebit(now);
+      await payCash(paid.rentalId, 2 * RENT_CENTS);
+      // A one-off charge with its own debit, then reversed before the follow-up.
+      const { rentalId } = await rentalOut();
+      const lineId = await addCleaning(rentalId, {
+        plan: "own_debit",
+        weeks: null,
+        isStripeReady: true,
+      });
+      await giveNotice(lineId);
+      stripe.failNextDebitRequests(2);
+      await runAt(now).catch(() => undefined);
+      const reserved = await debitsOf(rentalId);
+      const ownDebit = reserved.find((debit) => debit.purpose !== "scheduled_debit")!;
+      const weekDebit = reserved.find((debit) => debit.purpose === "scheduled_debit")!;
+      expect(ownDebit).toMatchObject({ status: "pending", stripePaymentIntentId: null });
+      const reversed = await reverseLine(
+        web.db,
+        actor,
+        { rentalId, lineId },
+        { note: "Charged by mistake" },
+        todayInTimeZone(new Date(), "Australia/Perth"),
+      );
+      expect(reversed.status).toBe("saved");
+
+      await followUpAt(anHourOn);
+      // Neither is made at Stripe; each ends as not sent. The week's rent still owing is asked again.
+      for (const paymentId of [paid.paymentId, ownDebit.id]) {
+        expect(madeFor(paymentId)).toEqual([]);
+      }
+      expect(await onlyDebit(paid.rentalId)).toMatchObject({
+        status: "failed",
+        failureCode: "not_sent",
+      });
+      const after = await debitsOf(rentalId);
+      expect(after.find((debit) => debit.id === ownDebit.id)).toMatchObject({
+        status: "failed",
+        failureCode: "not_sent",
+      });
+      expect(madeFor(weekDebit.id)).toHaveLength(1);
+    });
+
+    it("keeps a debit for a later follow-up while only the business can't debit for now (review of the fix)", async () => {
+      const business = await seedOperatorWithUser(admin, "Briefly Suspended Pty Ltd");
+      await kit.connectStripe(business);
+      const now = new Date();
+      const { rentalId, paymentId } = await unansweredDebit(now, business);
+      const setSuspended = (isSuspended: boolean) =>
+        superuser.db.execute(
+          sql`update operators set suspended_at = ${isSuspended ? sql`now()` : sql`null`}
+            where id = ${business.operatorId}`,
+        );
+      await setSuspended(true);
+      await followUpForOperator(depsAt(new Date(now.getTime() + HOUR_MS)), business.operatorId);
+      // Looked up only (Stripe has none), and not given up on.
+      expect(madeFor(paymentId)).toEqual([]);
+      const [waiting] = await debitsOf(rentalId, business);
+      expect(waiting).toMatchObject({ status: "pending", stripePaymentIntentId: null });
+
+      await setSuspended(false);
+      await followUpForOperator(depsAt(new Date(now.getTime() + 2 * HOUR_MS)), business.operatorId);
+      expect(madeFor(paymentId)).toHaveLength(1);
+
+      // Still suspended a day on, it is marked not sent as before.
+      const other = await unansweredDebit(now, business);
+      await setSuspended(true);
+      await followUpForOperator(
+        depsAt(new Date(now.getTime() + 24 * HOUR_MS)),
+        business.operatorId,
+      );
+      const [given] = await debitsOf(other.rentalId, business);
+      expect(given).toMatchObject({ status: "failed", failureCode: "not_sent" });
+      await setSuspended(false);
+    });
+
     it("carries on with a business's other debits when one can't be read, and reports the business", async () => {
       const business = await seedOperatorWithUser(admin, "Follow-up Debits Pty Ltd");
       await kit.connectStripe(business);
@@ -1037,6 +1116,15 @@ describe("weekly debits", () => {
       expect(parts.filter((part) => part.ledgerLineId !== lineId)).toEqual([
         expect.objectContaining({ paymentId: null, instalment: 1, amountCents: 0 }),
       ]);
+      // The rental's page says so too, and an ordinary week's debit does not.
+      expect(await loadRentalDebits(web.db, actor.operatorId, rentalId)).toEqual([
+        expect.objectContaining({ id: debit.id, isChargesOnly: true }),
+      ]);
+      const ordinary = await rentalOut();
+      await runAt(new Date());
+      expect(await loadRentalDebits(web.db, actor.operatorId, ordinary.rentalId)).toEqual([
+        expect.objectContaining({ amountCents: RENT_CENTS, isChargesOnly: false }),
+      ]);
     });
 
     it("counts a one-off part with nothing left to take as done, whatever is charged later", async () => {
@@ -1315,6 +1403,84 @@ describe("weekly debits", () => {
       const third = debits.find((debit) => debit.id !== second.id)!;
       expect(third).toMatchObject({ status: "pending", amountCents: RENT_CENTS });
       expect(third.periodStartsAt!.getTime()).toBe(second.periodStartsAt!.getTime() + WEEK_MS);
+    });
+
+    it("never takes a week short while money on its way half covers it (review of the fix)", async () => {
+      const bounced = await outForThreeWeeks();
+      const cleared = await outForThreeWeeks();
+      for (const { rentalId } of [bounced, cleared]) {
+        await debitWeekTwo(rentalId);
+        // Week 1 and all but $50 of week 2 are paid by hand while week 2's debit is at the bank.
+        await payCash(rentalId, 2 * RENT_CENTS - 50_00);
+      }
+      await runAt(new Date());
+      // $400 owing and $350 on its way: $50 of room. Week 3 is not taken at $50 and closed; it waits.
+      for (const { rentalId } of [bounced, cleared]) {
+        expect(await debitsOf(rentalId)).toHaveLength(1);
+        expect(await partsOf(rentalId)).toHaveLength(1);
+      }
+      const weekTwoOf = async (rentalId: string) =>
+        (await onlyDebit(rentalId)).stripePaymentIntentId!;
+      await deliver(stripe.settleDebit(await weekTwoOf(bounced.rentalId), false));
+      await deliver(stripe.settleDebit(await weekTwoOf(cleared.rentalId), true));
+      await runAt(soon());
+      const weekThreeOf = async (rentalId: string) =>
+        (await debitsOf(rentalId)).find((debit) => debit.status === "pending");
+      // The money never arrived: the whole week is debited. It arrived: only the $50 left on it.
+      expect(await weekThreeOf(bounced.rentalId)).toMatchObject({ amountCents: RENT_CENTS });
+      expect(await weekThreeOf(cleared.rentalId)).toMatchObject({ amountCents: 50_00 });
+    });
+
+    it("never closes the rest of a split while its first part's debit may still bounce (review of the fix)", async () => {
+      const { rentalId } = await outForThreeWeeks();
+      await payCash(rentalId, RENT_CENTS);
+      const lineId = await addOldCleaning(
+        rentalId,
+        { plan: "split", weeks: 2, isStripeReady: true },
+        200_00,
+      );
+      await giveNotice(lineId, -7);
+      const first = await debitWeekTwo(rentalId);
+      expect(first.amountCents).toBe(RENT_CENTS + 100_00);
+      // The Renter also pays $100 of the charge by hand: $100 owing on it, $100 on its way for it.
+      await payCash(rentalId, 100_00);
+      await runAt(new Date());
+      // Week 3's rent is debited; the second part waits, it is not closed as "already paid".
+      expect(await partsFor(rentalId, lineId)).toEqual([
+        expect.objectContaining({ paymentId: first.id, instalment: 1 }),
+      ]);
+      const weekThree = (await debitsOf(rentalId)).find((debit) => debit.id !== first.id)!;
+      expect(weekThree).toMatchObject({ amountCents: RENT_CENTS });
+    });
+
+    it("counts a won dispute against the dispute itself, never an older charge (review of the fix)", async () => {
+      const { rentalId } = await outForThreeWeeks();
+      await payCash(rentalId, RENT_CENTS);
+      const lineId = await addOldCleaning(
+        rentalId,
+        { plan: "split", weeks: 3, isStripeReady: true },
+        300_00,
+      );
+      await giveNotice(lineId, -7);
+      const first = await debitWeekTwo(rentalId);
+      expect(first.amountCents).toBe(RENT_CENTS + 100_00);
+      await deliver(stripe.settleDebit(first.stripePaymentIntentId!, true));
+      // The Renter's bank takes the whole debit back, then gives it back when the business wins.
+      const dispute = stripe.takeBackDebit(first.stripePaymentIntentId!, {
+        kind: "dispute",
+        amountCents: first.amountCents,
+      });
+      await deliver(dispute.event);
+      await deliver(stripe.settleTakeBack(dispute.objectId, "returned"));
+
+      await runAt(new Date());
+      // The money given back is not read as paying off the rest of the split or week 3's rent.
+      expect(await partsFor(rentalId, lineId)).toEqual([
+        expect.objectContaining({ paymentId: first.id, instalment: 1, amountCents: 100_00 }),
+        expect.objectContaining({ instalment: 2, amountCents: 100_00, leftOutReason: null }),
+      ]);
+      const weekThree = (await debitsOf(rentalId)).find((debit) => debit.id !== first.id)!;
+      expect(weekThree).toMatchObject({ amountCents: RENT_CENTS + 100_00 });
     });
 
     it("closes that week as paid when the money on its way arrives instead", async () => {

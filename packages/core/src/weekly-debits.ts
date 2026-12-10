@@ -110,9 +110,9 @@ export interface DebitPartRoom {
 }
 
 /**
- * Why a part was left out of its debit for good: nothing was left to take
- * for its own charge (paid, credited, or already on its way), or what was
- * left is under Stripe's 50c minimum.
+ * Why a part was left out of its debit for good: nothing is left to take
+ * for its own charge (paid or credited), or what is left is under Stripe's
+ * 50c minimum.
  */
 export const DEBIT_LEFT_OUT_REASONS = ["nothing_owing", "under_minimum"] as const;
 export type DebitLeftOutReason = (typeof DEBIT_LEFT_OUT_REASONS)[number];
@@ -126,8 +126,8 @@ export const DEBIT_LEFT_OUT_REASON_LABELS: Readonly<Record<DebitLeftOutReason, s
 /**
  * What comes of one part when its turn comes: taken in the debit at this
  * amount, left out for good, or left to wait (it has something to take, but
- * money already on its way for something else covers it for now, so it is
- * looked at again next time).
+ * money already on its way covers it for now, so nothing is recorded and it
+ * is looked at again next time).
  */
 export type DebitPartOutcome =
   | { kind: "taken"; cents: number }
@@ -136,17 +136,24 @@ export type DebitPartOutcome =
 
 /**
  * What comes of each part of a debit (docs/plans/money-fixes-before-slice-6.md,
- * part 1): a debit collects only what it says it is for, so each part is
- * capped at what is still owing on its own charge less what is already on
- * its way for it, never at the rental's whole balance (a charge added
- * later must not be collected under the week's name). As a second ceiling
- * the debit never exceeds everything owing on the rental less everything on
- * its way; the last parts give way first (the caller lists the oldest
- * charge first). A debit under Stripe's 50c minimum is not made at all.
+ * part 1): a debit collects only what it says it is for, so each part takes
+ * no more than is still owing on its own charge, never the rental's whole
+ * balance (a charge added later must not be collected under the week's
+ * name). The debit as a whole never exceeds everything owing on the rental
+ * less everything already on its way. A debit under Stripe's 50c minimum
+ * is not made at all.
  *
- * A part with nothing left for its own charge is left out for good, and so
- * is one stopped only by the 50c minimum. A part held back by the second
- * ceiling waits: if the money on its way never arrives, it is still owed.
+ * A part is recorded once and never looked at again, so it is taken or
+ * left out for good only when that is certain. Money still on its way (a
+ * debit that may yet bounce) never shortens a part or closes it; it only
+ * makes it wait (review of the fix):
+ * - nothing owing on its own charge: left out for good;
+ * - what is on its way for its own charge would cut it: it waits;
+ * - it does not fit whole under what is owing on the rental less what is
+ *   on its way: it waits, and so does every part after it (the caller
+ *   lists the week's rent first, then the oldest charge first);
+ * - the parts that fit add up to under 50c: left out for good, unless
+ *   another part is waiting (they may yet make a debit together).
  */
 export function debitPartOutcomes(input: {
   parts: readonly DebitPartRoom[];
@@ -155,39 +162,48 @@ export function debitPartOutcomes(input: {
   /** Everything of the rental's still on its way. */
   pendingCents: number;
 }): DebitPartOutcome[] {
-  const ownRoom = input.parts.map((part) =>
-    Math.max(Math.min(part.plannedCents, part.owingCents - part.pendingCents), 0),
+  const rooms = input.parts.map((part) => {
+    const cents = Math.max(Math.min(part.plannedCents, part.owingCents), 0);
+    return { cents, isHeldByOwnDebit: cents > 0 && part.owingCents - part.pendingCents < cents };
+  });
+  const fitting = partsFittingWhole(
+    rooms.map((room) => (room.isHeldByOwnDebit ? 0 : room.cents)),
+    Math.max(input.owingCents - input.pendingCents, 0),
   );
-  const ceiling = Math.max(input.owingCents - input.pendingCents, 0);
-  const excessCents = Math.max(sumOf(ownRoom) - ceiling, 0);
-  const fitted = cutNewestFirst(ownRoom, excessCents);
-  const isDebitMade = sumOf(fitted) >= STRIPE_MINIMUM_CHARGE_CENTS;
-  return ownRoom.map((roomCents, index): DebitPartOutcome => {
-    const cents = isDebitMade ? (fitted[index] ?? 0) : 0;
-    if (cents > 0) {
-      return { kind: "taken", cents };
-    }
-    if (roomCents === 0) {
+  const isWaiting = (room: (typeof rooms)[number], index: number): boolean =>
+    room.cents > 0 && (room.isHeldByOwnDebit || index >= fitting.count);
+  const isAnyWaiting = rooms.some(isWaiting);
+  const isDebitMade = fitting.cents >= STRIPE_MINIMUM_CHARGE_CENTS;
+  return rooms.map((room, index): DebitPartOutcome => {
+    if (room.cents === 0) {
       return { kind: "left_out", reason: "nothing_owing" };
     }
-    return excessCents === 0 ? { kind: "left_out", reason: "under_minimum" } : { kind: "waits" };
+    if (isWaiting(room, index) || (!isDebitMade && isAnyWaiting)) {
+      return { kind: "waits" };
+    }
+    return isDebitMade
+      ? { kind: "taken", cents: room.cents }
+      : { kind: "left_out", reason: "under_minimum" };
   });
 }
 
-/** The amounts with `excessCents` taken off them, the last (newest) part first. */
-function cutNewestFirst(amounts: readonly number[], excessCents: number): number[] {
-  const cut = amounts.reduceRight<{ excess: number; kept: number[] }>(
-    (state, cents) => {
-      const off = Math.min(cents, state.excess);
-      return { excess: state.excess - off, kept: [cents - off, ...state.kept] };
-    },
-    { excess: excessCents, kept: [] },
-  );
-  return cut.kept;
-}
-
-function sumOf(amounts: readonly number[]): number {
-  return amounts.reduce((total, cents) => total + cents, 0);
+/**
+ * How many of the amounts, from the first, fit whole under the ceiling one
+ * after the other, and what they add up to. It stops at the first that does
+ * not fit: a later part never goes ahead of an earlier one.
+ */
+function partsFittingWhole(
+  amounts: readonly number[],
+  ceilingCents: number,
+): { count: number; cents: number } {
+  let cents = 0;
+  for (const [index, amount] of amounts.entries()) {
+    if (cents + amount > ceilingCents) {
+      return { count: index, cents };
+    }
+    cents += amount;
+  }
+  return { count: amounts.length, cents };
 }
 
 /**

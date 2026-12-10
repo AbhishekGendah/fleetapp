@@ -125,11 +125,17 @@ function PaymentRecords(props: { payments: RentalPayments; timeZone: string }) {
   );
 }
 
-/** What a debit was for: the rent week it is for, or a one-off charge. */
+/**
+ * What a debit was for: the rent week it is for, or a one-off charge. A
+ * week's debit that took no rent says so, as Stripe's description of it
+ * does ("Charges"), so it never reads as the week's rent.
+ */
 function debitTitle(debit: RentalDebitRow, timeZone: string): string {
-  return debit.periodStartsAt
-    ? `${PAYMENT_PURPOSE_LABELS[debit.purpose]} · week from ${formatDateTimeInTimeZone(debit.periodStartsAt, timeZone)}`
-    : PAYMENT_PURPOSE_LABELS[debit.purpose];
+  if (!debit.periodStartsAt) {
+    return PAYMENT_PURPOSE_LABELS[debit.purpose];
+  }
+  const week = `${PAYMENT_PURPOSE_LABELS[debit.purpose]} · week from ${formatDateTimeInTimeZone(debit.periodStartsAt, timeZone)}`;
+  return debit.isChargesOnly ? `${week} · one-off charges only` : week;
 }
 
 /**
@@ -167,7 +173,7 @@ function LeftOutPart({ part, timeZone }: { part: LeftOutPartRow; timeZone: strin
     <RecordItem
       title={
         part.weekStartsAt
-          ? `${PAYMENT_PURPOSE_LABELS.scheduled_debit} · week from ${formatDateTimeInTimeZone(part.weekStartsAt, timeZone)}`
+          ? `Rent · week from ${formatDateTimeInTimeZone(part.weekStartsAt, timeZone)}`
           : `One-off charge · ${part.description}`
       }
       aside={<Badge>Not debited</Badge>}

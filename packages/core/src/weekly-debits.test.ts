@@ -141,15 +141,21 @@ describe("what comes of each part of a debit", () => {
     ]);
   });
 
-  it("leaves out what is already on its way for the same charge", () => {
+  it("waits when money on its way for the same charge would cut it, never taken short or closed", () => {
     const split = { plannedCents: 33_33, owingCents: 100_00, pendingCents: 33_34 };
+    // The earlier instalment is on its way and this one still fits whole: taken.
     expect(debitPartOutcomes({ parts: [split], ...rental })).toEqual([taken(33_33)]);
+    // Part of the charge was also paid by hand: if the debit on its way bounces, this is still owed.
     expect(debitPartOutcomes({ parts: [{ ...split, pendingCents: 90_00 }], ...rental })).toEqual([
-      taken(10_00),
+      WAITS,
     ]);
     expect(debitPartOutcomes({ parts: [{ ...split, pendingCents: 120_00 }], ...rental })).toEqual([
-      PAID,
+      WAITS,
     ]);
+    // A part waiting on its own charge's debit never holds up the one after it.
+    expect(
+      debitPartOutcomes({ parts: [{ ...split, pendingCents: 120_00 }, rent], ...rental }),
+    ).toEqual([WAITS, taken(350_00)]);
   });
 
   it("caps each part on its own, so one paid another way never lowers the other", () => {
@@ -158,27 +164,47 @@ describe("what comes of each part of a debit", () => {
     expect(debitPartOutcomes({ parts: [paid, rent], ...rental })).toEqual([PAID, taken(350_00)]);
   });
 
-  it("never takes more than is owing on the rental less what is on its way, the last part first to give way", () => {
+  it("never takes more than is owing on the rental less what is on its way: a part that does not fit whole waits", () => {
     const charge = { plannedCents: 120_00, owingCents: 120_00, pendingCents: 0 };
     expect(
       debitPartOutcomes({ parts: [rent, charge], owingCents: 470_00, pendingCents: 70_00 }),
-    ).toEqual([taken(350_00), taken(50_00)]);
+    ).toEqual([taken(350_00), WAITS]);
     expect(
       debitPartOutcomes({ parts: [charge, rent], owingCents: 470_00, pendingCents: 200_00 }),
-    ).toEqual([taken(120_00), taken(150_00)]);
+    ).toEqual([taken(120_00), WAITS]);
+    expect(
+      debitPartOutcomes({ parts: [rent, charge], owingCents: 470_00, pendingCents: 0 }),
+    ).toEqual([taken(350_00), taken(120_00)]);
   });
 
-  it("leaves a part held back only by money on its way for something else to wait, never closed", () => {
+  it("never takes a part short because of money on its way (review of the A-05 fix)", () => {
+    // A $300 debit is on its way and the Renter also paid that $300 by hand: $50 of room tonight.
+    // Taking $50 would close the week; if the $300 bounced, the other $300 could never be debited.
+    expect(debitPartOutcomes({ parts: [rent], owingCents: 350_00, pendingCents: 300_00 })).toEqual([
+      WAITS,
+    ]);
+    // The $300 bounced: the week is debited whole. It cleared: the week takes the $50 left on it.
+    expect(debitPartOutcomes({ parts: [rent], owingCents: 350_00, pendingCents: 0 })).toEqual([
+      taken(350_00),
+    ]);
+    expect(
+      debitPartOutcomes({
+        parts: [{ ...rent, owingCents: 50_00 }],
+        owingCents: 50_00,
+        pendingCents: 0,
+      }),
+    ).toEqual([taken(50_00)]);
+  });
+
+  it("leaves a part held back only by money on its way to wait, and every part after it", () => {
     const charge = { plannedCents: 120_00, owingCents: 120_00, pendingCents: 0 };
-    // A debit is made for the rent; the charge has its own $120 to take but no room is left tonight.
+    // The rent does not fit whole, so nothing after it goes ahead of it.
     expect(
       debitPartOutcomes({ parts: [rent, charge], owingCents: 470_00, pendingCents: 200_00 }),
-    ).toEqual([taken(270_00), WAITS]);
-    // No debit at all: both still have their own money to take, so both wait.
+    ).toEqual([WAITS, WAITS]);
     expect(
       debitPartOutcomes({ parts: [rent, charge], owingCents: 470_00, pendingCents: 500_00 }),
     ).toEqual([WAITS, WAITS]);
-    // Cut to under 50c by the money on its way: not a debit, and not closed either.
     expect(debitPartOutcomes({ parts: [rent], owingCents: 350_00, pendingCents: 349_70 })).toEqual([
       WAITS,
     ]);
@@ -190,6 +216,11 @@ describe("what comes of each part of a debit", () => {
         pendingCents: 200_00,
       }),
     ).toEqual([PAID, WAITS]);
+    // A part too small for a debit by itself is not closed while another waits.
+    const small = { plannedCents: 30, owingCents: 30, pendingCents: 0 };
+    expect(
+      debitPartOutcomes({ parts: [small, charge], owingCents: 120_30, pendingCents: 120_00 }),
+    ).toEqual([WAITS, WAITS]);
   });
 
   it("makes no debit under 50c, and closes parts that small for good", () => {

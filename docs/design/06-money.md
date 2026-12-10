@@ -43,19 +43,20 @@
    A debit only collects what it is for
    (docs/plans/money-fixes-before-slice-6.md, part 1): each part (the
    week's rent, a one-off charge, a split's share) takes no more than is
-   still owing on its own charge less what is already on its way for it,
-   and the whole debit no more than is owing on the rental less what is
-   pending (the week's rent is kept first; one-off parts give way, the
-   newest first). What is owing on a charge: money a debit collected
-   counts against the charges that debit named; a rent week's own
-   corrections count against that week; everything else paid by hand or
-   credited pays off the oldest charges first, as on a statement. Each
-   part is dealt with once: when its turn comes and nothing (or under
-   50c) is left to take for it, it is recorded as left out, with why,
-   and never looked at again, so a charge added later is never collected
-   under an earlier week's or charge's name. A part held back only by
-   money already on its way for something else is not closed: it waits,
-   and is debited if that money never arrives.
+   still owing on its own charge, and the whole debit no more than is
+   owing on the rental less what is pending. What is owing on a charge:
+   money a debit collected counts against the charges that debit named;
+   a rent week's own corrections count against that week; what a won
+   dispute gives back counts against that dispute; everything else paid
+   by hand or credited pays off the oldest charges first, as on a
+   statement. Each part is dealt with once: when its turn comes and
+   nothing (or under 50c) is left to take for it, it is recorded as left
+   out, with why, and never looked at again, so a charge added later is
+   never collected under an earlier week's or charge's name. Money still
+   on its way (a debit that may yet bounce) never shortens a part or
+   closes it: a part it would cut waits whole, with every part after it
+   (the week's rent first, then the oldest charge), and is debited in
+   full if that money never arrives, or for what is left if it does.
 3. Pending up to 3 business days; Stripe's messages set succeeded or
    failed. Only a success puts a payment line on the ledger.
 

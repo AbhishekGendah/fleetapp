@@ -103,15 +103,21 @@ tests still pass, with the cap tests updated to the new rule.
   collected counts against the charges that debit named; a rent week's own
   corrections count against that week; money paid by hand and other
   credits still pay the oldest charge first (your answer to question 1).
-- A part held back only because money is already on its way for something
-  else is not closed. It waits, and is debited if that money bounces.
-- When the whole-rental ceiling bites, the week's rent is kept and the
-  one-off parts give way, newest first (rent can't be tried again next
-  week; a one-off charge can).
+- **Money on its way never shortens or closes a part.** If a debit still
+  at the bank (which may yet bounce) would cut a part, the part waits
+  whole and is looked at again the next night: debited in full if that
+  money bounces, or for what is left once it arrives. The first build
+  took the part short and closed it, so the rest could never be debited;
+  the review of parts 1 and 2 found it and two separate checkers
+  confirmed it. Parts are taken in order (the week's rent first, then
+  the oldest charge); once one has to wait, those after it wait too.
+- What a won dispute gives back counts against that dispute, not against
+  the oldest charge (same review).
 - A week's debit that takes no rent (the rent was already paid) is
-  described on the Renter's bank statement as charges, not rent.
+  described on the Renter's bank statement as charges, not rent, and on
+  the rental's Payments card as "one-off charges only".
 - The rental's Payments card lists each part that was not debited, with
-  why.
+  why (a rent week reads "Rent · week from …").
 - A week that was closed as paid stays closed even if that payment is
   later reversed: the rent then shows as owing for the business to
   collect another way.
@@ -151,6 +157,26 @@ asks again and the debit goes through, once. The job stopping between
 saving and asking: the same. A rental paused, a car returned or a direct
 debit cancelled in between: looked up, not asked again. A read that
 fails: the others still run and the run reports it.
+
+**As built (10 Dec 2026), where it differs from the above.**
+
+- **Six times a day, not hourly.** The dev site's Vercel plan runs a
+  scheduled job once a day at most, so the follow-up is listed six times,
+  each once a day: 1.5, 2.5, 4.5, 7.5, 13.5 and 19.5 hours after the
+  nightly debit run. All six land inside the 23 hours, even started an
+  hour late (a test checks the list). Hourly is a one-line change once
+  the site is on a plan that allows it (docs/launch-checklist.md).
+- **Before asking again it also checks the money is still owing.** If
+  the charge was reversed or paid another way since the first ask, Stripe
+  is not asked; the debit is looked up and ends as "not sent" (found by
+  the review; without it a reversed charge could still be debited).
+- **A short-lived block does not end the debit.** If only the business
+  cannot debit for now (suspended, Stripe not ready), the debit is looked
+  up and kept for a later follow-up; it is marked "not sent" at 23 hours
+  as before. A paused rental, a returned car or a cancelled direct debit
+  still ends it at once.
+- One new small database function lists the businesses with a debit not
+  answered (IDs only): migration 0066.
 
 **To check when building.** Vercel's page on scheduled jobs could not be
 opened from this session. An hourly job needs a plan that allows it. If
