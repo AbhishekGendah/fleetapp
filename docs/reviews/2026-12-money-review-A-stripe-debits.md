@@ -11,7 +11,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] A3. Who is it for (tenancy)
 - [x] A4. Money arithmetic
 - [x] A5. Dates and time
-- [ ] A6. What gets written down
+- [x] A6. What gets written down
 - [ ] A7. Triage the known leftovers
 - [ ] A8. New findings, then checkers
 - [ ] A9. Gaps in the tests
@@ -228,3 +228,46 @@ between "once a night" and the recovery windows (A-01, A-02).
 | **The 7-day windows against a long outage** | A rent week is debited only within 7 days of its start (decision 3: older weeks stay owing and are never debited later). If the nightly run does not happen, or does not reach a business, for 7 nights, that week silently drops out of automatic debit. The run emails AGS when it fails, but **only the run itself can send that email**: if it never starts, or is cut off by the 5-minute limit, nobody is told: finding A-02 (Medium) |
 | **The 7-day sweep** | A debit on its way for over 7 days is read again from Stripe every night until it settles. Safe to repeat. A bank debit normally settles in a few business days (**unverified**, Stripe's page blocked), so this only fires when a message was lost |
 | **The 10-minute clock margin** (known leftover W17) | The look-up asks Stripe for the Renter's debits made since 10 minutes before we reserved ours. It would only miss one if Stripe's clock were more than 10 minutes behind ours, which does not happen with cloud servers that sync their clocks. If it ever did, the debit would be marked "not sent" and then corrected to Paid when Stripe's success message arrives (move 11). Low |
+
+## A6. What gets written down (rule 7, rule 19)
+
+Short answer: no bank details, tokens or raw Stripe replies are logged or
+stored. The activity log has some holes, and one sentence shown to Renters
+is no longer true.
+
+### Rule 7: nothing private in logs, errors or records
+
+| Where | What I found |
+| --- | --- |
+| **Server logs** | Every log line in the debit, payment and Stripe code carries our own IDs plus the error's class name and Stripe's short code, through one shared helper (`describeErrorForLog`). No names, emails, account numbers, payment links or Stripe's own error text. The Stripe message's body is never logged |
+| **Errors shown on screen** | Fixed wording only ("Stripe could not be reached…"); Stripe's own text is never shown |
+| **What we store about a bank account** | Nothing. Only Stripe's IDs for the customer, the direct debit and the payment, the method type, and Stripe's short failure code |
+| **The failure code** | Stored as free text exactly as Stripe sent it (schema/payments.ts:160), then copied into the activity log and the Renter's data export. Stripe's codes are short fixed words, so this is safe today, but nothing checks the shape. Part of finding A-07 |
+| **Emails** | The one-off charge invoice email states "your account ending 1234". The four digits are read from Stripe when the email is made and never saved by us. Already written up in docs/legal-notes.md (one-off charge notice, "Privacy"). Fine |
+| **The dev outbox** (dev site only) | Holds whole emails: the Renter's name and email address, the last four digits, and working payment links, and the admin app can read it. Made-up data only, by rule. Keep it that way: it must never be switched on in production. Note only |
+| **What goes to Stripe** | The Renter's name and email, the car's rego and the week in the debit's description, and our own IDs. Already disclosed (docs/legal-notes.md, the services table and "Bond and direct debit") |
+| **The privacy sentence on the payments step** | The Renter is told "Your bank or card details go straight to Stripe: [business] never sees or keeps them" (packages/core/src/privacy-notice.ts:45). The business has the full Stripe dashboard, where it can see the BSB, the last digits and the account name. The Operator's payments page was corrected for exactly this on 4 Nov (review KS-9); this sentence was missed. **Finding A-08 (Low)** |
+
+### Rule 19: is every change in the activity log, with the right actor?
+
+| Change | Logged? | Actor |
+| --- | --- | --- |
+| Debit reserved | Yes (amount, purpose) | system. Right |
+| Debit refused, or marked "not sent" | Yes, with the code | system. Right |
+| Debit cleared or bounced | Yes (status, amount) **but without the failure code** when it bounced (debit-outcome.ts:197-205) | system. Right |
+| Stripe's ID and fee saved on a debit | **No**, when the status does not change at the same time (debit-outcome.ts:190-196) | n/a |
+| Payment, refund and dispute lines on the ledger | Yes, through the ledger's own logging | system. Right |
+| Pause and resume | Yes; the reason stays on the rental, not in the log | user. Right |
+| A charge's debit plan set or changed | Yes | user. Right |
+| Direct debit set up on Stripe's page | Yes | renter_link. Right |
+| Bond paid on Stripe's page | Yes | system, though it is the same Renter visit as the row above. Inconsistent (renter-payment-records.ts:283 against :403) |
+| Stripe page opened | Yes (purpose, amount) | renter_link. Right |
+| Stripe page saved, finished or expired (`stripe_checkouts` rows) | **No** (stripe-checkouts.ts:71-123) | n/a |
+| Renter's name or email sent to Stripe again | **No** (stripe-tidy-up.ts:131-154) | n/a |
+| Automatic notice counters | **No** (known leftover N7) | n/a |
+| Stripe account status changes | State changes yes; other saved values no | system. Right |
+
+No Stripe message or nightly job is ever recorded as a "user". The gaps
+above are **finding A-07 (Low)**: rule 19 says every change is logged, and
+for slice 6 the failure code in the log matters (it decides who is told
+what).
