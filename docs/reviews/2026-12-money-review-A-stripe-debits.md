@@ -13,7 +13,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] A5. Dates and time
 - [x] A6. What gets written down
 - [x] A7. Triage the known leftovers
-- [ ] A8. New findings, then checkers
+- [x] A8. New findings, then checkers
 - [ ] A9. Gaps in the tests
 - [ ] A10. Summary and finish
 
@@ -357,3 +357,316 @@ all in Package B's area (so one line each here):
 - G3-2: the nightly list of businesses has no fixed order and no rotation
   (see finding A-02).
 - KS-4: old rentals are treated as needing a direct debit (put off on purpose).
+
+## A8. New findings
+
+Everything new from A2 to A6, worst first. The known leftovers are in A7
+and are not repeated here. Each Medium or High finding was given to two
+separate checkers who were told only the claim and the files, and asked to
+prove it wrong. All six checks came back "not refuted" (one corrected a
+wording point), so all three are Confirmed. Low findings were checked by
+my own reading only, as the brief allows.
+
+| ID | Severity | Status | In one line |
+| --- | --- | --- | --- |
+| A-05 | High | Confirmed | A week that needed no debit stays open for 7 days; a later "invoice only" charge is then debited as rent, with no notice |
+| A-01 | High | Confirmed | A Stripe hiccup at debit time means that week's rent is never collected automatically, and nobody is told |
+| A-02 | Medium | Confirmed | The nightly run can be cut off part-way, or not happen at all, without anyone being told |
+| A-03 | Low | Confirmed (my reading only) | Every refusal reads "The bank did not pay it", even one that never reached the bank |
+| A-04 | Low | Confirmed (my reading only) | A payment we learn about late is dated the day we noticed, not the day it cleared |
+| A-06 | Low | Confirmed (my reading only) | About a dozen money queries lean on the database's second layer alone |
+| A-07 | Low | Confirmed (my reading only) | Holes in the activity log |
+| A-08 | Low | Confirmed (my reading only) | Renters are told the business "never sees" their bank details; it can, in Stripe |
+| A-09 | Low | Confirmed (my reading only) | Currency is never read back from Stripe |
+| A-10 | Note | Needs sandbox | Nothing checks that Stripe is set to send us the messages we rely on |
+| A-11 | Question | Question | Should the weekly debit ever be smaller than the week's rent because of the whole-rental cap? |
+
+### A-05 · High · Confirmed
+
+**A week that needed no debit stays open for 7 days; a later "invoice
+only" charge is then debited as rent, with no notice.**
+
+**What is wrong.** When a week's rent is already covered on the night it
+falls due (the Renter is in credit, or owes under 50c), the run takes
+nothing and records nothing about that week. So it looks at the same week
+again every night for 7 days. Each night it asks "how much is owing on
+this rental?", meaning everything, not just that week's rent. If anything
+else has been charged in the meantime, it debits that, up to the week's
+rent, and tells the bank it is the week's rent. It does not matter that
+the new charge was marked "Invoice only, don't debit", or that its notice
+date has not come: the notice rule only looks at what the debit says it
+is for, and this one says "rent".
+
+**How it happens.** Rent is $350 a week. The Renter paid next week's $350
+by bank transfer on Friday, so they are $350 in credit. Monday the rent
+run charges $350; they owe $0; the debit run takes nothing. Wednesday the
+business adds a $200 cleaning charge and leaves it on "Invoice only, don't
+debit". The Renter gets the invoice, which says nothing about a debit.
+Wednesday night the debit run finds the week still open, plans $350, sees
+$200 owing, and debits $200 from the Renter's bank account, described as
+that week's rent. The same happens with a "Debit on 20 December" charge:
+it is taken days before the date the Renter was told.
+
+**Evidence.**
+- Nothing is reserved or recorded when the amount is nil:
+  apps/web/src/lib/debits/debit-reserve.ts:284-289 (`reserve` returns
+  null), so the same week is found again by `lines.find` at :264-275 for
+  as long as `isRentWeekDebitable` is true (7 days,
+  packages/core/src/weekly-debits.ts:69-80).
+- The cap uses the whole rental's balance: debit-reserve.ts:138-150
+  (`ledgerBalanceCents(lines)`), packages/core/src/weekly-debits.ts:105-113.
+- The rental is looked at every night whatever happened before:
+  apps/web/src/lib/debits/debit-run.ts:194-208.
+- The notice rule checks a debit's items only, and steps aside for any
+  item that is a rent week (migration 0064:176-178, `check_debit_item`);
+  this debit's only item is the rent week. The one-per-week rule only
+  stops a second debit when a first exists (migration 0063:93).
+- The bank sees "Rent [rego], week from …"
+  (packages/core/src/weekly-debits.ts:176-184).
+- The plan expected the cap only to make a debit smaller when "the rest
+  was already paid another way" (docs/plans/phase-4-slice-5.md:295-298).
+  It did not consider a week left open.
+- Not run as a test (this review changes no code or tests).
+- **Checkers:** both traced the $350 / $200 example through the code and
+  could not stop Wednesday's debit. Both also read the two plans and found
+  nothing saying this is intended; the existing test covers a Renter in
+  credit on the night, never a charge added afterwards.
+
+**Fix.** Measure each part of a debit against what is still owing on that
+charge, not on the whole rental: the ledger already works out which
+charges are paid, oldest first. Then a week whose rent is paid takes
+nothing however much else is owing. And when a week is found to need no
+debit, record that it was dealt with, so it is not looked at again. This
+is the same root as leftovers W2, N6 and N14, and should be settled with
+them before slice 6, because "debit what is owing now" in slice 6 needs
+the same per-charge sums.
+
+**Test that would catch it.** In `weekly-debits.test.ts`: a rental out,
+the second week's rent paid in cash before the run; run (expect no
+debit); add a one-off charge left as invoice only; run again the next
+night; expect still no debit.
+
+### A-01 · High · Confirmed
+
+**A Stripe hiccup at debit time means that week's rent is never collected
+automatically, and nobody is told.**
+
+**What is wrong.** When Stripe does not answer a debit request (a
+timeout, a network error, Stripe having trouble, or our own run stopping
+between saving the debit and asking), the design is to ask again with the
+same key within 23 hours. But the debit run happens once every 24 hours.
+By the next run the debit is an hour too old to ask again, so the run
+only looks for it at Stripe, finds nothing, and marks it "Failed: not
+sent to Stripe". Nothing ever tries that week again. "No answer" and "not
+sent" are not counted as problems, so the alert email to AGS does not go
+and the business is not told.
+
+**How it happens.** Tuesday 18:00 UTC: the run asks Stripe for a $350
+weekly debit; Stripe times out. The debit stays "Waiting for the bank"
+with one line in the server log. Wednesday 18:00 UTC: the debit is 24
+hours old; the limit for asking again is 23 hours; the run looks it up,
+Stripe has no such debit, and it becomes "Failed: not sent". The $350
+stays owing. Next Tuesday the next week's $350 is debited as usual, so
+the Renter is a week behind and nobody has been told. If Stripe has
+trouble for ten minutes at 18:00 UTC, this happens to every debit asked
+for in those ten minutes, in every business.
+
+**Evidence.**
+- The windows: packages/core/src/weekly-debits.ts:199-220 (15 minutes,
+  23 hours).
+- The schedule: apps/web/vercel.json (`0 18 * * *`); the scheduled route
+  is the only caller (apps/web/src/app/api/cron/debits/route.ts).
+- Recovery: apps/web/src/lib/debits/debit-run.ts:75-100 (ask again only
+  inside the window; otherwise look up), :120-133 (none found → "not
+  sent").
+- No answer is only logged: debit-send.ts:79-93, 116-119; the result of
+  sending is thrown away at debit-run.ts:262-264, so it never counts as a
+  failure.
+- Never retried: the week's slot and its parts are used
+  (debit-reserve.ts:181-186; migration 0063, one per rental, week and
+  attempt, and `debit_items_one_per_part`); nothing raises the attempt.
+- The existing tests prove this is what the code does: the ask-again test
+  runs the job a second time 20 minutes later, which production never
+  does (weekly-debits.test.ts:371-385); the 24-hour test expects "not
+  sent and never sends it" (:387-408).
+- **Checkers:** neither could find another path that asks again, a retry
+  of a "not sent" week, or an alert. One asked whether a late-firing
+  scheduler could land inside the window: no. Even if the scheduler may
+  fire anywhere in the hour, two runs are never less than 23 hours 1
+  minute apart.
+
+**Fix.** Three parts. (1) Make "ask again" reachable: try the unanswered
+ones once more at the end of the same run, and add a second debit run a
+few hours after the first, so every unanswered request is asked again
+inside the 23 hours. (2) Treat "not sent" as ours, not the Renter's: it
+should be tried again as a fresh attempt while the week is still inside
+its 7 days. That needs the same answer as leftover W3 (how a retry is
+numbered), so settle both in slice 6's plan. (3) Count "no answer" and
+"not sent" in the run's problems, so AGS's alert email goes, and show the
+business that a debit was not sent.
+
+**Test that would catch it.** Lose Stripe's answer in the stand-in, run
+at 18:00, run again at 18:00 the next day (the real schedule, nothing in
+between): expect the debit to have been asked for again, and the run to
+report a problem.
+
+### A-02 · Medium · Confirmed
+
+**The nightly run can be cut off part-way, or not happen at all, without
+anyone being told.**
+
+**What is wrong.** The run has 5 minutes. It checks its clock only
+between businesses, never between rentals or between calls to Stripe. The
+Stripe library is left on its defaults: wait up to 80 seconds, try three
+times in all, so one stuck call can take about 4 minutes in the worst
+case. A big business, or Stripe being slow, can take the run past 5
+minutes, where Vercel stops it dead. The alert email is sent by the run
+itself as its last step, so a run that is stopped, or that never starts
+(a wrong secret, a scheduler fault), tells nobody. Nothing records that a
+run started or finished.
+
+**How it happens.** Stripe is slow at 18:00 UTC. The first rental's debit
+request hangs: 80 seconds, three tries, about 240 seconds. The run moves
+to the second rental, saves its debit, asks Stripe, and at 300 seconds
+Vercel stops it. That debit is left half-made and becomes "not sent" the
+next night (A-01). Every other business is skipped. No email goes. Or,
+with no fault at all: one business with 400 cars out at about 0.7 seconds
+a debit is 280 seconds, and every business after it in the list is never
+reached, night after night (the list has no fixed order or rotation,
+review G3-2). A week not debited within 7 days is never debited.
+
+**Evidence.**
+- The budget and where it is checked: apps/web/src/lib/jobs/nightly-run.ts:13-20,
+  30-33; apps/web/src/lib/jobs/due-operators.ts:48-53.
+- No check inside a business: apps/web/src/lib/debits/debit-run.ts:289-300,
+  262-264.
+- The 5 minutes: apps/web/src/app/api/cron/debits/route.ts:15.
+- Stripe's defaults used: apps/web/src/lib/payments/stripe-provider.ts:332;
+  the installed library, `stripe/cjs/stripe.core.js:102` (80 seconds) and
+  `platform/PlatformFunctions.js:52-54` (2 retries).
+- The alert is the run's own last step: nightly-run.ts (`reportProblems`),
+  route.ts:38. No heartbeat, last-run record or monitor anywhere in the
+  code, docs/launch-checklist.md or docs/runbooks.
+- **Checkers:** both confirmed each part. One pointed out that 240
+  seconds is the worst case for one call (every try timing out), not the
+  usual case; the text above says so.
+
+**Fix.** Check the clock between rentals as well, and stop cleanly. Give
+the run's Stripe calls a short time limit of their own. Write a row when
+each run starts and when it finishes, and have something separate (a
+second small scheduled check, or an outside monitor) email AGS when last
+night's run has no "finished". Visit businesses in a fair order, starting
+after where last night stopped.
+
+**Test that would catch it.** A run with two rentals where the first
+Stripe call uses up the budget: expect the second not to be started and
+the run to report it as not reached. And: a run record with a start and
+no finish makes the check send the alert.
+
+### A-03 · Low · Confirmed (my reading only)
+
+**Every refusal reads "The bank did not pay it", even one that never
+reached the bank.**
+
+**What is wrong.** When Stripe refuses a debit request outright (for
+example the direct debit was cancelled, or the Renter's Stripe record is
+missing), no bank was ever asked. The screen still says "The bank did not
+pay it" for any code it does not know.
+**How it happens.** A Renter's direct debit is cancelled at Stripe
+between the nightly tidy-up and the debit run. Stripe refuses the $350
+request with a code such as `resource_missing`. The rental page shows
+"Failed: The bank did not pay it", and the business rings the Renter
+about a bounced payment that never left.
+**Evidence.** apps/web/src/lib/payments/stripe-provider.ts:320-324,
+546-554; packages/core/src/weekly-debits.ts:233-250.
+**Fix.** Keep whether a failure was a refusal by Stripe or a bounce by
+the bank, and word them differently. Slice 6 must use this: a refusal by
+Stripe or over the business's own limit must never send the Renter a
+"your payment failed" email or a late fee.
+**Test.** A refused debit with an unknown code shows wording that does
+not blame the bank.
+
+### A-04 · Low · Confirmed (my reading only)
+
+**A payment we learn about late is dated the day we noticed, not the day
+it cleared.**
+
+**What is wrong.** When Stripe's "succeeded" message arrives, the payment
+line is dated by Stripe's own time. When we learn it from the look-up or
+the 7-day sweep, it is dated "now".
+**How it happens.** A $350 debit asked for on Tuesday 1 December clears
+on Friday 4 December, but Stripe's message is lost. The sweep reads it on
+Wednesday 9 December and the ledger, the statement and the receipt say it
+was paid on 9 December. In slice 6 a late fee worked out from that date
+would be charged for a payment that was on time.
+**Evidence.** apps/web/src/lib/debits/debit-run.ts:130;
+debit-send.ts:126; compare payment-accounts.ts (`occurredAt:
+notice.occurredAt`).
+**Fix.** Read the time the money cleared from Stripe's record of the
+debit and date the line by that.
+**Test.** The 7-day sweep test, with the stand-in's debit cleared five
+days earlier: expect the line dated the day it cleared.
+
+### A-06 · Low · Confirmed (my reading only)
+
+**About a dozen money queries lean on the database's second layer
+alone.** Written up in A3 with every line. Fix: add the business to each
+of those queries, and add a lint or test that fails on a money query
+without it. Test: the structural tenancy test extended to these files.
+
+### A-07 · Low · Confirmed (my reading only)
+
+**Holes in the activity log.** Written up in A6: Stripe's ID and fee
+saved with no entry; a bounced debit's entry has no failure code; Stripe
+page records, and details re-sent to Stripe, are not logged; a bond paid
+on Stripe's page is logged as "system" where the direct debit set up in
+the same visit is "renter_link"; the failure code is free text. Fix: log
+each, add the code to the bounce entry, pick one actor for a Renter's
+visit to Stripe's page, and check the code's shape before saving it.
+Test: one test per change asserting its log entry.
+
+### A-08 · Low · Confirmed (my reading only)
+
+**Renters are told the business "never sees" their bank details; it can,
+in Stripe.** packages/core/src/privacy-notice.ts:45, shown on the payments
+step of the Renter's link. The business's Stripe dashboard shows the BSB,
+the last digits and the account name. The matching sentence on the
+Operator's page was corrected on 4 Nov (review KS-9). Fix: the same
+wording as that correction ("sees only the bank's code and the last
+digits; nobody can take money with them"). Lawyer to confirm the wording
+(Package C). Added to docs/legal-notes.md. Test: the privacy notice test
+asserts the new sentence.
+
+### A-09 · Low · Confirmed (my reading only)
+
+**Currency is never read back from Stripe.** See A4. No scenario exists
+today in which it differs, so this is a missing safety check, not a bug.
+Fix: read the currency on a debit, a refund and a dispute and refuse
+anything that is not AUD. Test: a stand-in message in another currency is
+refused.
+
+### A-10 · Note · Needs sandbox
+
+**Nothing checks that Stripe is set to send us the messages we rely on.**
+Which messages Stripe sends is chosen by hand in Stripe's dashboard. If
+"payment succeeded" were left off, every debit would wait 7 days for the
+sweep before showing as paid, and nothing would say why. Add to the
+launch list: tick the exact list of messages in production, and prove it
+in the sandbox with one real debit. A related note: because the business
+has the full Stripe dashboard, every payment it makes there for anything
+else also reaches us and costs one read from Stripe before being ignored.
+Harmless; worth knowing if Stripe's logs look noisy.
+
+### A-11 · Question
+
+**Should the weekly debit ever be smaller than the week's rent because
+of the whole-rental cap?** Today, if a Renter owes $500 for old damage
+(invoice only) and pays this week's $350 rent by transfer before the run,
+the run still debits $350, because $500 is owing overall and the transfer
+is counted against the oldest charge first. Every dollar taken is owed,
+and the amount is the agreed weekly rent, but the Renter will say "I
+already paid my rent". The fix for A-05 (measure against the week's own
+rent) changes this too: the debit would be skipped. Recommended: yes,
+skip it; a debit should only ever collect what it says it is for.
+Tradeoff: old "invoice only" debts are then never swept up by the weekly
+debit, so they need the arrears chasing that slice 6 brings.
