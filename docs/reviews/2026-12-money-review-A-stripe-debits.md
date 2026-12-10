@@ -8,7 +8,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 
 - [x] A1. Map a debit's life
 - [x] A2. Doing it twice, or out of order
-- [ ] A3. Who is it for (tenancy)
+- [x] A3. Who is it for (tenancy)
 - [ ] A4. Money arithmetic
 - [ ] A5. Dates and time
 - [ ] A6. What gets written down
@@ -132,3 +132,61 @@ the project (version 23.0.0), checked 10 Dec 2026. Confirm in the sandbox.
   8 debit and Stripe test files, 124 tests, all pass, including the
   two-connection lock-order tests for debit against cash, pause, a one-off
   charge and Stripe's message against the re-read.
+
+## A3. Who is it for (tenancy, rules 1 to 4)
+
+Short answer: I found no way for one business's Stripe message, payment
+ID or nightly run to touch another business's rows. Two things are
+weaker than the rulebook asks (finding A-06, and known leftover W5).
+
+### Stripe's messages
+
+| Question | Answer | Evidence |
+| --- | --- | --- |
+| Is the business found only from the message's Stripe account? | Yes. The account ID on the signed message is looked up by one narrow database function; nothing inside the message chooses the business | payment-accounts.ts:420-426; migration 0040 (`app.operator_for_stripe_account`) |
+| Are IDs inside the message trusted? | No. Our payment ID on a debit is only a pointer: it is looked up inside the business already chosen, and used only if the amount, the Renter's Stripe customer and the direct debit all match. A Stripe page's rental and Renter IDs are checked too: the rental must be this business's and the Renter must be that rental's. The link ID is tied to the same Renter and business by the database | debit-outcome.ts:38-90; renter-payment-records.ts:440-456; migration 0041:72 |
+| Can business A's message touch business B's rows? | No. Everything runs with the database told "this is business A", and the database itself hides B's rows (forced row-level security). Tested: "never applies an event on one business's account to another's debit" | weekly-debits.test.ts:792 |
+| Unknown Stripe account | Ignored, answered OK so Stripe does not keep sending | payment-accounts.ts:424-426 |
+| Suspended business | Its messages are still applied. Right: the money moved whether or not AGS suspended them | no suspension check in the message path, by design |
+| Archived business | Same as suspended. The nightly debit run does not check "archived" at all (known leftover W8) | migration 0063:321-331 |
+| Disconnected Stripe account | Every message is ignored, so a debit already on its way is never finished in our records (known leftover W5, rated High in A7) | payment-accounts.ts:427-430 |
+| Signature | Checked on the raw text of the message before anything is read from it. Stripe's library applies its usual 5-minute time limit. No signing secret set: 404. No signature: 400. Wrong signature: 400. Any error: 500 and nothing recorded | api/stripe/events/route.ts:24-40; stripe-provider.ts `readEvent`; `stripe/cjs/Webhooks.js:15` |
+
+### The nightly run
+
+| Question | Answer | Evidence |
+| --- | --- | --- |
+| Secret compared safely? | Yes: both sides are hashed and compared in constant time | cron-auth.ts:7-18 |
+| Fails closed when unset? | Yes: the app refuses to start without a secret of at least 32 characters | env.ts:65 |
+| One business at a time, context set explicitly? | Yes: the list of businesses comes from a narrow database function that returns IDs only, then each is worked in its own context | due-operators.ts:14-16, 36-63; debit-run.ts |
+| Can anything else start a debit? | No. The scheduled route is the only caller of the debit run. No screen or button sends a debit | only import of `runDebitJob` is api/cron/debits/route.ts |
+
+### The database
+
+Read in migrations 0040, 0041, 0043, 0063 and 0064: every money table
+(`stripe_accounts`, `stripe_events`, `renter_stripe_customers`,
+`payment_mandates`, `payments`, `stripe_checkouts`, `debit_plans`,
+`debit_items`, `payment_ledger_lines`, `debit_notices`) has row-level
+security both enabled and forced, is granted to the web app's role only
+(read and add, plus a few named columns to change; never delete), and is
+not granted to the admin app at all.
+
+**Tests run today** (10 Dec 2026): `schema-guards`, `tenant-isolation`,
+`admin-app-rights`, `weekly-debits`, `one-off-notice`, `renter-payments`
+and `payment-accounts` in `packages/db`: 7 files, 60 tests, all pass.
+
+### What is weaker than the rulebook
+
+- **Finding A-06 (Low).** Rule 1 says every query names the business.
+  About a dozen money queries name only the row's own ID and lean on the
+  database's row-level security alone, for example locking and updating a
+  debit (debit-outcome.ts:109, 195, 252), pausing a rental's debits
+  (debit-pause.ts:32, 43), updating a plan (debit-plans.ts:170), and the
+  direct debit look-ups by Stripe's ID (renter-payment-records.ts:247,
+  389, 398, 460, 483, 496; stripe-tidy-up.ts:70). Nothing leaks today,
+  because the second layer holds. But the rule exists so that one layer
+  failing is not enough.
+- **Note.** The business has the full Stripe dashboard, so it can make
+  payments on its own Stripe account that carry our labels. The worst it
+  can do is record, in its own books, money that really was paid through
+  its own Stripe. It could already record that by hand. No finding.
