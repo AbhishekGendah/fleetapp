@@ -16,6 +16,7 @@ import { and, eq } from "drizzle-orm";
 import { loadPaymentAccount, type PaymentDependencies } from "../payments/payment-accounts";
 import type { DebitAnswer, DebitRequest } from "../payments/payments-provider";
 import { applyDebitRead, failReservedDebit } from "./debit-outcome";
+import { RENTAL_OF_PAYMENT, VEHICLE_OF_RENTAL } from "./debit-queries";
 import type { ReservedDebit } from "./debit-reserve";
 
 /** What came of asking Stripe for a debit. */
@@ -76,14 +77,8 @@ async function debitRequestOf(
         eq(renterStripeCustomers.operatorId, payments.operatorId),
       ),
     )
-    .innerJoin(
-      rentals,
-      and(eq(rentals.id, payments.rentalId), eq(rentals.operatorId, payments.operatorId)),
-    )
-    .innerJoin(
-      vehicles,
-      and(eq(vehicles.id, rentals.vehicleId), eq(vehicles.operatorId, rentals.operatorId)),
-    )
+    .innerJoin(rentals, RENTAL_OF_PAYMENT)
+    .innerJoin(vehicles, VEHICLE_OF_RENTAL)
     .innerJoin(operators, eq(operators.id, payments.operatorId))
     .where(and(eq(payments.operatorId, operatorId), eq(payments.id, paymentId)));
   if (!row?.requestedAt) {

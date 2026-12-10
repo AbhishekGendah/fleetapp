@@ -6,7 +6,7 @@ import { E2E_CRON_SECRET, PHONE_VIEWPORT } from "./e2e-settings";
 import { connectStripe, openRentalPage, rentalOutAndCharged } from "./money-steps";
 import { expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
-import { recordDebits } from "./test-records";
+import { recordDebits, recordStripeDisconnected } from "./test-records";
 
 /**
  * Weekly debits on the rental page (docs/plans/phase-4-slice-5.md): a debit
@@ -184,5 +184,38 @@ test.describe.serial("weekly debits on the rental page", () => {
     await page.keyboard.press("Enter");
     await expect(form.getByText("Saved.")).toBeVisible();
     await expectNoSidewaysScroll(page);
+  });
+
+  test("lists the debits that were waiting when Stripe was disconnected, each opening its rental, by keyboard", async ({
+    page,
+  }) => {
+    await recordStripeDisconnected(rentalId, true);
+    try {
+      await page.goto("/settings/payments", { waitUntil: "networkidle" });
+      await expect(
+        page.getByText(/These were on their way when Stripe was disconnected/),
+      ).toBeVisible();
+      const toCheck = page.getByRole("list", { name: "Debits to check" });
+      await expect(toCheck.getByRole("listitem")).toHaveCount(1);
+      await expect(toCheck).toContainText("$350.00");
+      await expect(toCheck).toContainText("Check in Stripe");
+      await expect(toCheck).toContainText(/Weekly debit · week from /);
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+
+      await toCheck.getByRole("link", { name: `${PARTIES.carRego} · ${RENTER.name}` }).focus();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(new RegExp(`/rentals/${rentalId}\\?tab=money`));
+      // The rental says what happened and what to do, in place of "Waiting for the bank".
+      const debits = page.getByRole("list", { name: "Debits from the Renter's bank" });
+      await expect(debits).toContainText(
+        "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it as a payment",
+      );
+      await expect(debits).not.toContainText("Waiting for the bank");
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+    } finally {
+      await recordStripeDisconnected(rentalId, false);
+    }
   });
 });

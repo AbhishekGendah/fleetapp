@@ -19,6 +19,7 @@ import { z } from "zod";
 import type { ActingUser } from "../acting-user";
 import { loadBusinessDetails } from "../settings/business-details";
 import { detachReplacedMandates } from "./stripe-tidy-up";
+import { closeDisconnectedDebits } from "../debits/disconnected-debits";
 import { applyDebitRead, type DebitReadResult } from "../debits/debit-outcome";
 import { isDebitAwaited } from "../debits/debit-queries";
 import { applyMoneyTakenBack, stripePaymentOf } from "./stripe-money-back";
@@ -479,6 +480,15 @@ export async function handlePaymentEvent(
   }
   if (rentalWithLine) {
     await deps.afterLedgerLines?.(operatorId, rentalWithLine);
+  }
+  if (details.kind === "disconnected" || details.kind === "account") {
+    // Nothing more will be heard of its debits still waiting: closed now for the business to check.
+    try {
+      await closeDisconnectedDebits(deps, operatorId);
+    } catch (error) {
+      // The event is saved; the debit follow-up tries again.
+      console.error("Closing a disconnected account's debits failed", describeErrorForLog(error));
+    }
   }
   if (details.kind === "checkout" || details.kind === "mandate") {
     // A newer direct debit may have replaced one: cancel it at Stripe now, not only overnight.

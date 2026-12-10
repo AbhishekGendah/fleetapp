@@ -1,4 +1,5 @@
 import type { PaymentMethod } from "./bonds";
+import { formatDateTimeInTimeZone } from "./format-date-time";
 import { formatCents } from "./money";
 
 /**
@@ -54,6 +55,20 @@ export const PAYMENT_PURPOSE_LABELS: Readonly<Record<PaymentPurpose, string>> = 
   scheduled_debit: "Weekly debit",
   one_off_debit: "One-off debit",
 };
+
+/**
+ * What a debit is called in a list: what it is and, for a week's debit, the
+ * week it is for on the business's own clock ("Weekly debit · week from …").
+ */
+export function debitListTitle(
+  debit: { purpose: PaymentPurpose; periodStartsAt: Date | null },
+  timeZone: string,
+): string {
+  const label = PAYMENT_PURPOSE_LABELS[debit.purpose];
+  return debit.periodStartsAt
+    ? `${label} · week from ${formatDateTimeInTimeZone(debit.periodStartsAt, timeZone)}`
+    : label;
+}
 
 /** What a visit to Stripe's page is for, carried in the session's metadata. */
 export const CHECKOUT_PURPOSES = ["direct_debit", "bond"] as const;

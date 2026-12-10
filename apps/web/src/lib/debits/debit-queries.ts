@@ -16,6 +16,7 @@ import {
   payments,
   rentals,
   renterStripeCustomers,
+  vehicles,
 } from "@fleetapp/db/schema";
 import { qualified } from "@fleetapp/db/qualified";
 import { withTenant } from "@fleetapp/db/tenant-context";
@@ -71,6 +72,18 @@ export async function stripeCustomerOf(
 
 /** Only payments the app debits itself (never a bond on Stripe's page). */
 export const IS_DEBIT = ne(payments.purpose, "bond");
+
+/** Join condition: a payment's rental, inside the payment's business. */
+export const RENTAL_OF_PAYMENT = and(
+  eq(rentals.id, payments.rentalId),
+  eq(rentals.operatorId, payments.operatorId),
+);
+
+/** Join condition: a rental's car, inside the rental's business. */
+export const VEHICLE_OF_RENTAL = and(
+  eq(vehicles.id, rentals.vehicleId),
+  eq(vehicles.operatorId, rentals.operatorId),
+);
 
 /** What the rental's debits still on their way at the bank add up to. */
 export async function pendingDebitCents(

@@ -29,6 +29,7 @@ import type { DebitRead } from "../payments/payments-provider";
 import { NOTICE_OF_PLAN, PARTS_DEALT_WITH } from "./plan-notices";
 import { applyDebitRead, failReservedDebit, NOT_SENT, UNMATCHED } from "./debit-outcome";
 import { IS_DEBIT, stripeCustomerOf } from "./debit-queries";
+import { closeDisconnectedDebits } from "./disconnected-debits";
 import { reserveNoticedOwnDebits, reserveWeeklyDebit, type ReservedDebit } from "./debit-reserve";
 import { debitRoomOf } from "./debit-room";
 import { sendReservedDebit } from "./debit-send";
@@ -298,18 +299,26 @@ async function finishEarlierDebits(
 
 /**
  * The business's own day, when new debits can be made: not suspended
- * (decision 4), its Stripe account ready. Null when they can't.
+ * (decision 4) or archived (leftover W8), its Stripe account ready. Null
+ * when they can't.
  */
 async function debitDayNow(deps: PaymentDependencies, operatorId: string): Promise<string | null> {
   const [operator] = await withTenant(deps.database, operatorId, (tx) =>
     tx
-      .select({ suspendedAt: operators.suspendedAt, timezone: operators.timezone })
+      .select({
+        suspendedAt: operators.suspendedAt,
+        archivedAt: operators.archivedAt,
+        timezone: operators.timezone,
+      })
       .from(operators)
       .where(eq(operators.id, operatorId)),
   );
   const account = await loadPaymentAccount(deps.database, operatorId);
   const canDebit =
-    operator !== undefined && operator.suspendedAt === null && account?.state === "ready";
+    operator !== undefined &&
+    operator.suspendedAt === null &&
+    operator.archivedAt === null &&
+    account?.state === "ready";
   return canDebit ? todayInTimeZone(deps.now(), operator.timezone) : null;
 }
 
@@ -453,8 +462,9 @@ async function debitRentals(
 
 /**
  * What earlier runs left, finished for a business whose Stripe account is
- * still connected; null when it has none, or it was disconnected (Stripe
- * no longer answers for it).
+ * still connected; null when it has none, or it was disconnected: Stripe
+ * no longer answers for it, so its debits still waiting are closed for
+ * the business to check (part 4 of the money fixes).
  */
 async function earlierDebitsFinished(
   deps: PaymentDependencies,
@@ -462,6 +472,9 @@ async function earlierDebitsFinished(
   isOutOfTime: () => boolean,
 ): Promise<EarlierDebits | null> {
   const account = await loadPaymentAccount(deps.database, operatorId);
+  if (account?.state === "disconnected") {
+    await closeDisconnectedDebits(deps, operatorId);
+  }
   if (!account || account.state === "disconnected") {
     return null;
   }
@@ -544,7 +557,9 @@ export async function followUpForOperator(
  * - finishes the whole night's debits of each business a debit run did not
  *   finish (`left`, from the recorded runs: the businesses the latest one
  *   named, or every business with debits due when a nightly run was cut off
- *   before it could say).
+ *   before it could say);
+ * - closes the debits still waiting on a Stripe account that was
+ *   disconnected, in case one was missed when it happened.
  * Most times it has nothing to do. Safe to run at any time and again:
  * nothing is debited twice (rule 20).
  */
@@ -560,8 +575,12 @@ export async function runDebitFollowUp(
     deps.database,
     sql`SELECT operator_id FROM app.operators_with_debits_unanswered() AS operator_id`,
   );
+  const disconnected = await findDueOperators(
+    deps.database,
+    sql`SELECT operator_id FROM app.operators_with_debits_to_close() AS operator_id`,
+  );
   return forEachOperator(
-    [...new Set([...toFinish, ...unanswered])],
+    [...new Set([...toFinish, ...unanswered, ...disconnected])],
     "The debit follow-up",
     (operatorId) =>
       toFinish.has(operatorId)

@@ -1,4 +1,4 @@
-import { DEBIT_NOT_SENT_CODE, DEBIT_UNMATCHED_CODE } from "@fleetapp/core";
+import { DEBIT_DISCONNECTED_CODE, DEBIT_NOT_SENT_CODE, DEBIT_UNMATCHED_CODE } from "@fleetapp/core";
 import { recordActivity } from "@fleetapp/db/activity";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import {
@@ -240,6 +240,34 @@ export async function applyDebitRead(
   return { rentalWithLine: isAdded ? debit.rentalId : null, problem: null };
 }
 
+/** Marks a debit failed and logs it; the caller holds its rental's lock and has checked the debit. */
+async function markDebitFailed(
+  tx: AnyTransaction,
+  operatorId: string,
+  debitId: string,
+  failure: { failureCode: string | null; paymentIntentId: string | null },
+  now: Date,
+): Promise<void> {
+  await tx
+    .update(payments)
+    .set({
+      status: "failed",
+      failureCode: failure.failureCode,
+      settledAt: now,
+      updatedAt: now,
+      ...(failure.paymentIntentId ? { stripePaymentIntentId: failure.paymentIntentId } : {}),
+    })
+    .where(eq(payments.id, debitId));
+  await recordActivity(tx, {
+    operatorId,
+    actor: SYSTEM_ACTOR,
+    entityType: ACTIVITY_ENTITY_TYPES.payment,
+    entityId: debitId,
+    action: ACTIVITY_ACTIONS.statusChanged,
+    valuesAfter: { status: "failed", failureCode: failure.failureCode },
+  });
+}
+
 /**
  * A reserved debit that never became one at Stripe: refused at once (with
  * Stripe's reason, and its ID if it gave one), or never made at all
@@ -261,27 +289,37 @@ export async function failReservedDebit(
   if (!locked || locked.status !== "pending" || locked.stripePaymentIntentId !== null) {
     return;
   }
-  await tx
-    .update(payments)
-    .set({
-      status: "failed",
-      failureCode: failure.failureCode,
-      settledAt: now,
-      updatedAt: now,
-      ...(failure.paymentIntentId ? { stripePaymentIntentId: failure.paymentIntentId } : {}),
-    })
-    .where(eq(payments.id, debit.id));
-  await recordActivity(tx, {
-    operatorId,
-    actor: SYSTEM_ACTOR,
-    entityType: ACTIVITY_ENTITY_TYPES.payment,
-    entityId: debit.id,
-    action: ACTIVITY_ACTIONS.statusChanged,
-    valuesAfter: { status: "failed", failureCode: failure.failureCode },
-  });
+  await markDebitFailed(tx, operatorId, debit.id, failure, now);
+}
+
+/**
+ * A debit still waiting when the business's Stripe account was
+ * disconnected (docs/plans/money-fixes-before-slice-6.md, part 4): Stripe
+ * no longer tells us how it ended, so it is closed as failed with our own
+ * reason for the business to check in Stripe, whether or not Stripe had
+ * given it an ID. Ours, not the Renter's, like "not sent". The rental is
+ * locked first, then the debit. Whether it was closed now.
+ */
+export async function failDisconnectedDebit(
+  tx: AnyTransaction,
+  operatorId: string,
+  debit: { id: string; rentalId: string },
+  now: Date,
+): Promise<boolean> {
+  if (!(await lockPaymentRental(tx, operatorId, debit.rentalId))) {
+    return false;
+  }
+  const locked = await lockDebit(tx, debit.id);
+  if (!locked || locked.status !== "pending") {
+    return false;
+  }
+  await markDebitFailed(tx, operatorId, debit.id, DISCONNECTED, now);
+  return true;
 }
 
 /** The "not sent" failure recovery records. */
 export const NOT_SENT = { failureCode: DEBIT_NOT_SENT_CODE, paymentIntentId: null } as const;
 /** The failure a look-up records for a debit found at Stripe that does not match ours. */
 export const UNMATCHED = { failureCode: DEBIT_UNMATCHED_CODE, paymentIntentId: null } as const;
+/** The failure a debit still waiting gets when its business's Stripe account is disconnected. */
+const DISCONNECTED = { failureCode: DEBIT_DISCONNECTED_CODE, paymentIntentId: null } as const;

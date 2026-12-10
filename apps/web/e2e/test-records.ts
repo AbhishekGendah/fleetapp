@@ -322,3 +322,33 @@ export async function recordDebits(rentalId: string): Promise<void> {
     await client.end();
   }
 }
+
+/**
+ * The business's Stripe account as a disconnect leaves it, the rental's
+ * debits still waiting closed for the business to check (the closing itself
+ * is proven in the app's own tests); or connected again, so later tests
+ * find Stripe ready.
+ */
+export async function recordStripeDisconnected(
+  rentalId: string,
+  isDisconnected: boolean,
+): Promise<void> {
+  const client = new Client({ connectionString: process.env.E2E_SUPERUSER_URL });
+  await client.connect();
+  try {
+    await client.query(
+      `UPDATE stripe_accounts SET disconnected_at = CASE WHEN $2::boolean THEN now() END
+       WHERE operator_id = (SELECT operator_id FROM rentals WHERE id = $1)`,
+      [rentalId, isDisconnected],
+    );
+    if (isDisconnected) {
+      await client.query(
+        `UPDATE payments SET status = 'failed', failure_code = 'stripe_disconnected', settled_at = now()
+         WHERE rental_id = $1 AND status = 'pending'`,
+        [rentalId],
+      );
+    }
+  } finally {
+    await client.end();
+  }
+}

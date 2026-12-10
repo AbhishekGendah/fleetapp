@@ -25,11 +25,19 @@ import {
   runDebitFollowUp,
   runDebitJob,
 } from "../src/lib/debits/debit-run";
+import {
+  closeDisconnectedDebits,
+  loadDisconnectedDebits,
+} from "../src/lib/debits/disconnected-debits";
 import { loadRentalDebitState } from "../src/lib/debits/rental-debits";
 import { listChargeTypes } from "../src/lib/ledger/charge-types";
 import { loadRentalLedger } from "../src/lib/ledger/ledger-queries";
 import { addCharge, recordPayment, reverseLine } from "../src/lib/ledger/ledger-records";
-import { handlePaymentEvent, type PaymentDependencies } from "../src/lib/payments/payment-accounts";
+import {
+  handlePaymentEvent,
+  loadPaymentAccount,
+  type PaymentDependencies,
+} from "../src/lib/payments/payment-accounts";
 import {
   createStandInPayments,
   type SignedEvent,
@@ -941,6 +949,130 @@ describe("weekly debits", () => {
         await Promise.all(rentalIds.map((rentalId) => debitsOf(rentalId, business)))
       ).flat();
       expect(debits.filter((debit) => debit.stripePaymentIntentId !== null)).toHaveLength(1);
+    });
+  });
+
+  describe("a disconnected Stripe account (leftover W5)", () => {
+    /** A business with one debit at the bank and one reserved with no answer, then disconnected. */
+    async function businessWithWaitingDebits(name: string) {
+      const business = await seedOperatorWithUser(admin, name);
+      await kit.connectStripe(business);
+      const sent = await rentalOut(business);
+      await runAt(new Date(), business);
+      const unanswered = await rentalOut(business);
+      stripe.failNextDebitRequests(1);
+      await runAt(new Date(), business);
+      const account = (await loadPaymentAccount(web.db, business.operatorId))!;
+      const disconnect = stripe.signedEvent({
+        id: `evt_test_disconnect_${randomUUID()}`,
+        type: "v1.account.application.deauthorized",
+        accountId: account.stripeAccountId,
+      });
+      return { business, rentalIds: [sent.rentalId, unanswered.rentalId], disconnect };
+    }
+
+    async function waitingOf(business: ActingUser, rentalIds: readonly string[]) {
+      return (await Promise.all(rentalIds.map((rentalId) => debitsOf(rentalId, business)))).flat();
+    }
+
+    it("closes its debits still waiting as failed for the business to check, and tells AGS", async () => {
+      const { business, rentalIds, disconnect } =
+        await businessWithWaitingDebits("Disconnected Pty Ltd");
+      const before = await waitingOf(business, rentalIds);
+      expect(before.map((debit) => debit.status)).toEqual(["pending", "pending"]);
+
+      const { deps, problems } = collectingAt(new Date());
+      expect(await handlePaymentEvent(deps, disconnect.payload, disconnect.signature)).toBe(
+        "handled",
+      );
+      const after = await waitingOf(business, rentalIds);
+      for (const debit of after) {
+        expect(debit).toMatchObject({ status: "failed", failureCode: "stripe_disconnected" });
+        expect(debit.settledAt).toBeInstanceOf(Date);
+      }
+      // Stripe's ID for the one it had made is kept; nothing went on the ledger.
+      expect(after.map((debit) => debit.stripePaymentIntentId)).toEqual(
+        before.map((debit) => debit.stripePaymentIntentId),
+      );
+      expect(problems).toHaveLength(2);
+      expect(problems).toEqual(
+        expect.arrayContaining(
+          after.map((debit) => ({
+            kind: "closed_on_disconnect",
+            operatorId: business.operatorId,
+            id: debit.id,
+          })),
+        ),
+      );
+      // Each change is in the activity log as the system's (rule 19).
+      const logged = await withTenant(web.db, business.operatorId, (tx) =>
+        tx
+          .select({ actorType: activityLog.actorType, valuesAfter: activityLog.valuesAfter })
+          .from(activityLog)
+          .where(
+            and(
+              eq(activityLog.operatorId, business.operatorId),
+              eq(activityLog.entityId, after[0]!.id),
+            ),
+          ),
+      );
+      expect(logged).toContainEqual({
+        actorType: "system",
+        valuesAfter: { status: "failed", failureCode: "stripe_disconnected" },
+      });
+      // The business sees them in Settings → Payments, by car and Renter, never bank details.
+      const listed = await loadDisconnectedDebits(web.db, business.operatorId);
+      expect(listed.map((debit) => debit.id).sort()).toEqual(after.map((debit) => debit.id).sort());
+      expect(listed[0]).toMatchObject({ amountCents: RENT_CENTS, purpose: "scheduled_debit" });
+      expect(await loadDisconnectedDebits(web.db, otherActor.operatorId)).toEqual([]);
+
+      // Done once: the follow-up finds nothing more to close and reports nothing again.
+      const again = collectingAt(new Date());
+      await runDebitFollowUp(again.deps);
+      expect(
+        again.problems.filter((problem) => problem.operatorId === business.operatorId),
+      ).toEqual([]);
+    });
+
+    it("is caught by the follow-up when closing them was missed at the time", async () => {
+      const { business, rentalIds } = await businessWithWaitingDebits("Missed Disconnect Pty Ltd");
+      // Disconnected, as an account read finds it, with nothing closing its debits then.
+      await superuser.db.execute(
+        sql`update stripe_accounts set disconnected_at = now() where operator_id = ${business.operatorId}`,
+      );
+      expect((await waitingOf(business, rentalIds)).map((debit) => debit.status)).toEqual([
+        "pending",
+        "pending",
+      ]);
+      const { deps, problems } = collectingAt(new Date());
+      await runDebitFollowUp(deps);
+      expect((await waitingOf(business, rentalIds)).map((debit) => debit.failureCode)).toEqual([
+        "stripe_disconnected",
+        "stripe_disconnected",
+      ]);
+      expect(problems.filter((problem) => problem.operatorId === business.operatorId)).toHaveLength(
+        2,
+      );
+    });
+
+    it("never closes a debit of a business still connected", async () => {
+      const { rentalId } = await rentalOut();
+      await runAt(new Date());
+      expect(await closeDisconnectedDebits(depsAt(new Date()), actor.operatorId)).toBe(0);
+      expect((await onlyDebit(rentalId)).status).toBe("pending");
+    });
+  });
+
+  describe("an archived business (leftover W8)", () => {
+    it("gets no new debit, like a suspended one", async () => {
+      const business = await seedOperatorWithUser(admin, "Archived Debits Pty Ltd");
+      await kit.connectStripe(business);
+      const { rentalId } = await rentalOut(business);
+      await superuser.db.execute(
+        sql`update operators set archived_at = now() where id = ${business.operatorId}`,
+      );
+      expect(await runAt(new Date(), business)).toEqual({ done: 0, isCutShort: false });
+      expect(await debitsOf(rentalId, business)).toEqual([]);
     });
   });
 

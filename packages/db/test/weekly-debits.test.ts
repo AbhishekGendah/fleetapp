@@ -567,4 +567,68 @@ describe("weekly debits", () => {
       ),
     ).toBe(POSTGRES_ERROR_CODES.insufficientPrivilege);
   });
+
+  it("never names an archived business for new debits (leftover W8)", async () => {
+    const due = async () =>
+      (
+        (await web.db.execute(sql`SELECT app.operators_with_debits_due() AS id`)) as unknown as {
+          rows: { id: string }[];
+        }
+      ).rows.map((row) => row.id);
+    const superuser = connectAs(inject("superuserUrl"));
+    const setB = (suspended: boolean, archived: boolean) =>
+      superuser.db.execute(
+        sql`UPDATE operators SET suspended_at = ${suspended ? sql`now()` : sql`NULL`},
+          archived_at = ${archived ? sql`now()` : sql`NULL`} WHERE id = ${operatorBId}`,
+      );
+    try {
+      // B has a long-term car out on a ready account (the test above), and no debit made yet.
+      await setB(false, false);
+      expect(await due()).toContain(operatorBId);
+      await setB(false, true);
+      expect(await due()).not.toContain(operatorBId);
+      // A's debit already made is still finished, archived or not: that money really moved.
+      await superuser.db.execute(
+        sql`UPDATE operators SET archived_at = now() WHERE id = ${operatorAId}`,
+      );
+      expect(await due()).toContain(operatorAId);
+    } finally {
+      await superuser.db.execute(
+        sql`UPDATE operators SET archived_at = NULL WHERE id = ${operatorAId}`,
+      );
+      await setB(true, false);
+      await superuser.close();
+    }
+  });
+
+  it("names for closing only the businesses with a debit still waiting on a disconnected account", async () => {
+    const toClose = async () =>
+      (
+        (await web.db.execute(
+          sql`SELECT app.operators_with_debits_to_close() AS id`,
+        )) as unknown as { rows: { id: string }[] }
+      ).rows.map((row) => row.id);
+    const superuser = connectAs(inject("superuserUrl"));
+    const setDisconnected = (operatorId: string, isDisconnected: boolean) =>
+      superuser.db.execute(
+        sql`UPDATE stripe_accounts SET disconnected_at = ${isDisconnected ? sql`now()` : sql`NULL`}
+          WHERE operator_id = ${operatorId}`,
+      );
+    try {
+      // A has debits still waiting; B has none. Neither is named while connected.
+      await reserveDebit({ periodStartsAt: new Date("2027-03-14T01:00:00Z") });
+      expect(await toClose()).toEqual(expect.not.arrayContaining([operatorAId, operatorBId]));
+      await setDisconnected(operatorAId, true);
+      await setDisconnected(operatorBId, true);
+      expect(await toClose()).toContain(operatorAId);
+      expect(await toClose()).not.toContain(operatorBId);
+    } finally {
+      await setDisconnected(operatorAId, false);
+      await setDisconnected(operatorBId, false);
+      await superuser.close();
+    }
+    expect(
+      await postgresErrorCodeOf(admin.db.execute(sql`SELECT app.operators_with_debits_to_close()`)),
+    ).toBe(POSTGRES_ERROR_CODES.insufficientPrivilege);
+  });
 });

@@ -1,10 +1,10 @@
 import {
   DEBIT_LEFT_OUT_REASON_LABELS,
   debitFailureText,
+  debitListTitle,
   debitPlanLabelOn,
   DIRECT_DEBIT_STATE_LABELS,
   formatCents,
-  PAYMENT_PURPOSE_LABELS,
   formatDateTimeInTimeZone,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
@@ -131,11 +131,8 @@ function PaymentRecords(props: { payments: RentalPayments; timeZone: string }) {
  * does ("Charges"), so it never reads as the week's rent.
  */
 function debitTitle(debit: RentalDebitRow, timeZone: string): string {
-  if (!debit.periodStartsAt) {
-    return PAYMENT_PURPOSE_LABELS[debit.purpose];
-  }
-  const week = `${PAYMENT_PURPOSE_LABELS[debit.purpose]} · week from ${formatDateTimeInTimeZone(debit.periodStartsAt, timeZone)}`;
-  return debit.isChargesOnly ? `${week} · one-off charges only` : week;
+  const title = debitListTitle(debit, timeZone);
+  return debit.isChargesOnly ? `${title} · one-off charges only` : title;
 }
 
 /**
