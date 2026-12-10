@@ -126,16 +126,6 @@ function PaymentRecords(props: { payments: RentalPayments; timeZone: string }) {
 }
 
 /**
- * What a debit was for: the rent week it is for, or a one-off charge. A
- * week's debit that took no rent says so, as Stripe's description of it
- * does ("Charges"), so it never reads as the week's rent.
- */
-function debitTitle(debit: RentalDebitRow, timeZone: string): string {
-  const title = debitListTitle(debit, timeZone);
-  return debit.isChargesOnly ? `${title} · one-off charges only` : title;
-}
-
-/**
  * A one-off charge still waiting for its debit (docs/plans/one-off-charge-notice.md):
  * from its day once its invoice was emailed, or not at all until it is.
  */
@@ -187,7 +177,7 @@ function LeftOutPart({ part, timeZone }: { part: LeftOutPartRow; timeZone: strin
 function DebitRecord({ debit, timeZone }: { debit: RentalDebitRow; timeZone: string }) {
   return (
     <RecordItem
-      title={debitTitle(debit, timeZone)}
+      title={debitListTitle(debit, timeZone)}
       amount={formatCents(debit.amountCents)}
       details={
         <>

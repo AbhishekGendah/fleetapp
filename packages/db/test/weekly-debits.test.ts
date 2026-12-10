@@ -617,7 +617,8 @@ describe("weekly debits", () => {
     try {
       // A has debits still waiting; B has none. Neither is named while connected.
       await reserveDebit({ periodStartsAt: new Date("2027-03-14T01:00:00Z") });
-      expect(await toClose()).toEqual(expect.not.arrayContaining([operatorAId, operatorBId]));
+      expect(await toClose()).not.toContain(operatorAId);
+      expect(await toClose()).not.toContain(operatorBId);
       await setDisconnected(operatorAId, true);
       await setDisconnected(operatorBId, true);
       expect(await toClose()).toContain(operatorAId);

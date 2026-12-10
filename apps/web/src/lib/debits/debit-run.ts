@@ -23,12 +23,17 @@ import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, eq, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
 
 import { lockPaymentRental } from "../bonds/bond-records";
-import { findDueOperators, forEachOperator, type OperatorRun } from "../jobs/due-operators";
+import {
+  findDueOperators,
+  forEachOperator,
+  type OperatorRun,
+  OperatorWorkFailed,
+} from "../jobs/due-operators";
 import { loadPaymentAccount, type PaymentDependencies } from "../payments/payment-accounts";
 import type { DebitRead } from "../payments/payments-provider";
 import { NOTICE_OF_PLAN, PARTS_DEALT_WITH } from "./plan-notices";
 import { applyDebitRead, failReservedDebit, NOT_SENT, UNMATCHED } from "./debit-outcome";
-import { IS_DEBIT, stripeCustomerOf } from "./debit-queries";
+import { canMakeNewDebits, IS_DEBIT, stripeCustomerOf } from "./debit-queries";
 import { closeDisconnectedDebits } from "./disconnected-debits";
 import { reserveNoticedOwnDebits, reserveWeeklyDebit, type ReservedDebit } from "./debit-reserve";
 import { debitRoomOf } from "./debit-room";
@@ -314,15 +319,12 @@ async function debitDayNow(deps: PaymentDependencies, operatorId: string): Promi
       .where(eq(operators.id, operatorId)),
   );
   const account = await loadPaymentAccount(deps.database, operatorId);
-  const canDebit =
-    operator !== undefined &&
-    operator.suspendedAt === null &&
-    operator.archivedAt === null &&
-    account?.state === "ready";
-  return canDebit ? todayInTimeZone(deps.now(), operator.timezone) : null;
+  return operator && canMakeNewDebits(operator, account)
+    ? todayInTimeZone(deps.now(), operator.timezone)
+    : null;
 }
 
-/** Whether new debits can be made: not suspended (decision 4), its Stripe account ready. */
+/** Whether new debits can be made: not suspended (decision 4) or archived, its Stripe account ready. */
 async function canDebitNow(deps: PaymentDependencies, operatorId: string): Promise<boolean> {
   return (await debitDayNow(deps, operatorId)) !== null;
 }
@@ -415,9 +417,36 @@ async function debitRental(
     deps.reportDebitProblem?.({ kind: "one_off_refused", operatorId, id: rentalId });
   }
   for (const debit of reserved) {
-    await sendReservedDebit(deps, operatorId, debit);
+    if ((await sendReservedDebit(deps, operatorId, debit)) === "not_sendable") {
+      await markUnsentOnDisconnect(deps, operatorId, debit);
+    }
   }
   return reserved.length;
+}
+
+/**
+ * A debit reserved a moment ago that could not be sent because the
+ * business's Stripe account was disconnected in between: it was never
+ * made at Stripe, so it is marked "not sent" now. Left reserved, the
+ * disconnect's close-out would list it as one to check in Stripe, where
+ * it does not exist. AGS is told.
+ */
+async function markUnsentOnDisconnect(
+  deps: PaymentDependencies,
+  operatorId: string,
+  debit: { id: string; rentalId: string },
+): Promise<void> {
+  const account = await loadPaymentAccount(deps.database, operatorId);
+  if (account?.state !== "disconnected") {
+    return;
+  }
+  const isMarked = await withTenant(deps.database, operatorId, (tx) =>
+    failReservedDebit(tx, operatorId, debit, NOT_SENT, deps.now()),
+  );
+  // Not when the disconnect's own close-out got to it first: that reports it.
+  if (isMarked) {
+    deps.reportDebitProblem?.({ kind: "not_sent", operatorId, id: debit.id });
+  }
 }
 
 /** What a business's new debits for the night came to. */
@@ -433,7 +462,9 @@ interface NewDebits {
  * Tonight's new debits for the business's rentals, one rental at a time so
  * one failure never stops the rest. The run's clock is checked before each
  * rental (money review A-02): a business with many rentals, or a slow
- * answer from Stripe, stops cleanly and is finished by the follow-up.
+ * answer from Stripe, stops cleanly and is finished by the follow-up. So
+ * is whether the business can still debit: one suspended, archived or
+ * disconnected from Stripe part-way through gets no further debit.
  */
 async function debitRentals(
   deps: PaymentDependencies,
@@ -445,6 +476,10 @@ async function debitRentals(
   for (const rentalId of await rentalsToDebit(deps, operatorId, today)) {
     if (isOutOfTime()) {
       return { ...tonight, isCutShort: true };
+    }
+    // Suspended or disconnected since the run reached this business: no more new debits.
+    if (!(await canDebitNow(deps, operatorId))) {
+      return tonight;
     }
     try {
       tonight.asked += await debitRental(deps, operatorId, rentalId, today);
@@ -505,10 +540,14 @@ export async function debitsForOperator(
   const today = earlier.isCutShort ? null : await debitDayNow(deps, operatorId);
   const tonight = today ? await debitRentals(deps, operatorId, today, isOutOfTime) : NO_NEW_DEBITS;
   const failed = earlier.failed + tonight.failed;
+  const isCutShort = earlier.isCutShort || tonight.isCutShort;
   if (failed > 0) {
-    throw new Error(`${failed} rentals or earlier debits could not be finished`);
+    throw new OperatorWorkFailed(
+      `${failed} rentals or earlier debits could not be finished`,
+      isCutShort,
+    );
   }
-  return { done: tonight.asked, isCutShort: earlier.isCutShort || tonight.isCutShort };
+  return { done: tonight.asked, isCutShort };
 }
 
 const DEBITS_DUE = sql`SELECT operator_id FROM app.operators_with_debits_due() AS operator_id`;
@@ -543,7 +582,10 @@ export async function followUpForOperator(
 ): Promise<{ done: number; isCutShort: boolean }> {
   const earlier = await earlierDebitsFinished(deps, operatorId, isOutOfTime);
   if (earlier && earlier.failed > 0) {
-    throw new Error(`${earlier.failed} earlier debits could not be finished`);
+    throw new OperatorWorkFailed(
+      `${earlier.failed} earlier debits could not be finished`,
+      earlier.isCutShort,
+    );
   }
   return { done: earlier?.unanswered ?? 0, isCutShort: earlier?.isCutShort ?? false };
 }

@@ -24,7 +24,7 @@ import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import type { ActingUser } from "../acting-user";
-import { stripeCustomerOf, usableMandateOf } from "../debits/debit-queries";
+import { canMakeNewDebits, stripeCustomerOf, usableMandateOf } from "../debits/debit-queries";
 import {
   coveredOnRental,
   currentNoticeOf,
@@ -398,8 +398,10 @@ async function emailUntoldInvoice(
 }
 
 /**
- * One business's part of the notice run, while it can debit (not suspended,
- * its Stripe account ready): each rental with a charge awaiting notice.
+ * One business's part of the notice run, while it can debit (not suspended
+ * or archived, its Stripe account ready, as the debit run itself asks):
+ * each rental with a charge awaiting notice. A Renter is never told of a
+ * debit that would not go.
  */
 export async function sendMissingChargeNotices(
   deps: BillingDependencies,
@@ -411,11 +413,11 @@ export async function sendMissingChargeNotices(
   ]);
   const [operator] = await withTenant(deps.database, operatorId, (tx) =>
     tx
-      .select({ suspendedAt: operators.suspendedAt })
+      .select({ suspendedAt: operators.suspendedAt, archivedAt: operators.archivedAt })
       .from(operators)
       .where(eq(operators.id, operatorId)),
   );
-  if (!business || account?.state !== "ready" || !operator || operator.suspendedAt) {
+  if (!business || !operator || !canMakeNewDebits(operator, account)) {
     return 0;
   }
   const today = todayInTimeZone(deps.now(), business.timezone);

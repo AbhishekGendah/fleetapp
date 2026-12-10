@@ -59,15 +59,20 @@ export const PAYMENT_PURPOSE_LABELS: Readonly<Record<PaymentPurpose, string>> = 
 /**
  * What a debit is called in a list: what it is and, for a week's debit, the
  * week it is for on the business's own clock ("Weekly debit · week from …").
+ * A week's debit that took no rent (it was already paid) says so, as
+ * Stripe's description of it does, so it never reads as the week's rent;
+ * a one-off debit is only ever one-off charges, so it is never marked.
  */
 export function debitListTitle(
-  debit: { purpose: PaymentPurpose; periodStartsAt: Date | null },
+  debit: { purpose: PaymentPurpose; periodStartsAt: Date | null; isChargesOnly?: boolean },
   timeZone: string,
 ): string {
   const label = PAYMENT_PURPOSE_LABELS[debit.purpose];
-  return debit.periodStartsAt
-    ? `${label} · week from ${formatDateTimeInTimeZone(debit.periodStartsAt, timeZone)}`
-    : label;
+  if (!debit.periodStartsAt) {
+    return label;
+  }
+  const title = `${label} · week from ${formatDateTimeInTimeZone(debit.periodStartsAt, timeZone)}`;
+  return debit.isChargesOnly ? `${title} · one-off charges only` : title;
 }
 
 /** What a visit to Stripe's page is for, carried in the session's metadata. */

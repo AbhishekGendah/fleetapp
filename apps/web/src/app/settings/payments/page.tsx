@@ -29,9 +29,8 @@ import { rentalMoneyPath, SETTINGS_PATH } from "../../../lib/paths";
 import { requireUser } from "../../../lib/require-user";
 import { wasRefusedOverLimitRecently } from "../../../lib/debits/debit-queries";
 import {
-  DISCONNECTED_DEBITS_SHOWN,
   loadDisconnectedDebits,
-  type DisconnectedDebitRow,
+  type DisconnectedDebits,
 } from "../../../lib/debits/disconnected-debits";
 import { choiceSettingValue } from "../../../lib/settings/choice-setting-input";
 import { loadOperatorSettings } from "../../../lib/settings/operator-settings";
@@ -105,11 +104,9 @@ function laterRequirementsText(count: number): string {
  * heard how each ended, so the business checks them in Stripe. Each opens
  * its rental's Money tab, where a payment can be recorded.
  */
-function DisconnectedDebitsCard(props: {
-  debits: readonly DisconnectedDebitRow[];
-  timeZone: string;
-}) {
-  if (props.debits.length === 0) {
+function DisconnectedDebitsCard(props: { listed: DisconnectedDebits; timeZone: string }) {
+  const { debits, total } = props.listed;
+  if (debits.length === 0) {
     return null;
   }
   return (
@@ -120,14 +117,12 @@ function DisconnectedDebitsCard(props: {
           These were on their way when Stripe was disconnected, so we never heard whether they were
           paid. Check each in your Stripe account. If it was paid, record it as a payment on the
           rental.
-          {props.debits.length === DISCONNECTED_DEBITS_SHOWN
-            ? ` Showing the newest ${DISCONNECTED_DEBITS_SHOWN}.`
-            : null}
+          {total > debits.length ? ` Showing the newest ${debits.length} of ${total}.` : null}
         </CardDescription>
       </CardHeader>
       <CardContent>
         <RecordList label="Debits to check">
-          {props.debits.map((debit) => (
+          {debits.map((debit) => (
             <RecordItem
               key={debit.id}
               title={
@@ -234,7 +229,7 @@ export default async function PaymentSettingsPage() {
           )}
         </CardContent>
       </Card>
-      <DisconnectedDebitsCard debits={disconnectedDebits} timeZone={user.operatorTimezone} />
+      <DisconnectedDebitsCard listed={disconnectedDebits} timeZone={user.operatorTimezone} />
       <Card>
         <CardHeader>
           <CardTitle>Direct debits</CardTitle>

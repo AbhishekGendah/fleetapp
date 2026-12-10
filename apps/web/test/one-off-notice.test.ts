@@ -327,6 +327,34 @@ describe("one-off charge notice", () => {
       expect((await noticeOf(rentalId, lineId))?.noticeDate).toBe(addDays(todayInPerth(), 3));
     });
 
+    it("tells no Renter of a debit while the business is archived: it would never go (review of the fix)", async () => {
+      const { rentalId } = await rentalOut();
+      const lineId = await addCleaning(rentalId, "own_debit");
+      const setDebits = (state: string) =>
+        superuser.db.execute(
+          sql`update stripe_accounts set becs_debit_payments = ${state} where operator_id = ${actor.operatorId}`,
+        );
+      const setArchived = (isArchived: boolean) =>
+        superuser.db.execute(
+          sql`update operators set archived_at = ${isArchived ? sql`now()` : sql`null`} where id = ${actor.operatorId}`,
+        );
+      // The invoice goes without a debit date; the notice run would give one later.
+      await setDebits("pending");
+      await issuePendingDocuments(deps(), actor, rentalId);
+      await setDebits("active");
+      sentEmails.length = 0;
+      await setArchived(true);
+      try {
+        await sendMissingChargeNotices(deps(), actor.operatorId);
+        expect(sentEmails).toEqual([]);
+        expect((await noticeOf(rentalId, lineId))?.noticeDate).toBeNull();
+      } finally {
+        await setArchived(false);
+      }
+      await sendMissingChargeNotices(deps(), actor.operatorId);
+      expect((await noticeOf(rentalId, lineId))?.noticeDate).toBe(addDays(todayInPerth(), 3));
+    });
+
     it("logs Email again as sent only when it went", async () => {
       const { rentalId } = await rentalOut();
       const lineId = await addCleaning(rentalId, "own_debit");

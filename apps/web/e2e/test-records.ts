@@ -344,7 +344,7 @@ export async function recordStripeDisconnected(
     if (isDisconnected) {
       await client.query(
         `UPDATE payments SET status = 'failed', failure_code = 'stripe_disconnected', settled_at = now()
-         WHERE rental_id = $1 AND status = 'pending'`,
+         WHERE rental_id = $1 AND status = 'pending' AND purpose <> 'bond'`,
         [rentalId],
       );
     }

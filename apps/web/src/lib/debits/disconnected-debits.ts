@@ -7,7 +7,7 @@ import {
 import type { AnyDatabase } from "@fleetapp/db/client";
 import { payments, rentals, renters, stripeAccounts, vehicles } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, count, desc, eq, isNotNull, type SQL } from "drizzle-orm";
 
 import type { PaymentDependencies } from "../payments/payment-accounts";
 import { failDisconnectedDebit } from "./debit-outcome";
@@ -86,8 +86,24 @@ export interface DisconnectedDebitRow {
   requestedAt: Date | null;
 }
 
-/** The most the page lists; the count beside it is of them all. */
+/** The most the page lists; it says how many there are in all when there are more. */
 export const DISCONNECTED_DEBITS_SHOWN = 50;
+
+/** The debits closed because Stripe was disconnected: the newest, and how many there are in all. */
+export interface DisconnectedDebits {
+  debits: DisconnectedDebitRow[];
+  total: number;
+}
+
+/** A business's debits that were closed because its Stripe account was disconnected. */
+function isClosedOnDisconnect(operatorId: string): SQL | undefined {
+  return and(
+    eq(payments.operatorId, operatorId),
+    IS_DEBIT,
+    eq(payments.status, "failed"),
+    eq(payments.failureCode, DEBIT_DISCONNECTED_CODE),
+  );
+}
 
 /**
  * The business's debits that were closed because its Stripe account was
@@ -97,9 +113,14 @@ export const DISCONNECTED_DEBITS_SHOWN = 50;
 export async function loadDisconnectedDebits(
   database: AnyDatabase,
   operatorId: string,
-): Promise<DisconnectedDebitRow[]> {
-  const rows = await withTenant(database, operatorId, (tx) =>
-    tx
+): Promise<DisconnectedDebits> {
+  const { rows, total } = await withTenant(database, operatorId, async (tx) => ({
+    total: await tx
+      .select({ total: count() })
+      .from(payments)
+      .where(isClosedOnDisconnect(operatorId))
+      .then(([row]) => row?.total ?? 0),
+    rows: await tx
       .select({
         id: payments.id,
         rentalId: payments.rentalId,
@@ -120,19 +141,13 @@ export async function loadDisconnectedDebits(
         renters,
         and(eq(renters.id, payments.renterId), eq(renters.operatorId, payments.operatorId)),
       )
-      .where(
-        and(
-          eq(payments.operatorId, operatorId),
-          IS_DEBIT,
-          eq(payments.status, "failed"),
-          eq(payments.failureCode, DEBIT_DISCONNECTED_CODE),
-        ),
-      )
+      .where(isClosedOnDisconnect(operatorId))
       .orderBy(desc(payments.requestedAt), desc(payments.id))
       .limit(DISCONNECTED_DEBITS_SHOWN),
-  );
-  return rows.map(({ renterKind, fullName, preferredName, tradingName, ...row }) => ({
+  }));
+  const debits = rows.map(({ renterKind, fullName, preferredName, tradingName, ...row }) => ({
     ...row,
     renterName: renterShownName({ kind: renterKind, fullName, preferredName, tradingName }),
   }));
+  return { debits, total };
 }

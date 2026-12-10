@@ -11,7 +11,7 @@ import {
 } from "@fleetapp/db/schema";
 import { connectAs, type TestConnection } from "@fleetapp/db/testing";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 
@@ -154,8 +154,8 @@ describe("weekly debits", () => {
     return stripe.debitsMade().filter((debit) => debit.request.paymentId === paymentId);
   }
 
-  async function typeId(label: string): Promise<string> {
-    return (await listChargeTypes(web.db, actor.operatorId)).find((type) => type.label === label)!
+  async function typeId(label: string, owner: ActingUser = actor): Promise<string> {
+    return (await listChargeTypes(web.db, owner.operatorId)).find((type) => type.label === label)!
       .id;
   }
 
@@ -163,9 +163,10 @@ describe("weekly debits", () => {
     rentalId: string,
     collection: Parameters<typeof addCharge>[3]["collection"],
     amountCents = 120_00,
+    owner: ActingUser = actor,
   ) {
-    const added = await addCharge(web.db, actor, rentalId, {
-      chargeTypeId: await typeId("Cleaning"),
+    const added = await addCharge(web.db, owner, rentalId, {
+      chargeTypeId: await typeId("Cleaning", owner),
       amountCents,
       description: "Interior cleaning",
       effectiveOn: todayInTimeZone(new Date(), "Australia/Perth"),
@@ -841,6 +842,37 @@ describe("weekly debits", () => {
       await setSuspended(false);
     });
 
+    it("says a business was also cut short when one of its debits failed first (review of the fix)", async () => {
+      const business = await seedOperatorWithUser(admin, "Failed And Cut Short Pty Ltd");
+      await kit.connectStripe(business);
+      const now = new Date();
+      // Two debits to look up (their rentals paused), with Stripe down for the look-ups.
+      for (const debit of [
+        await unansweredDebit(now, business),
+        await unansweredDebit(now, business),
+      ]) {
+        await setDebitsPaused(web.db, business, debit.rentalId, { reason: "Arrangement" });
+      }
+      const lookUp = vi
+        .spyOn(stripe, "findDebitByReference")
+        .mockRejectedValue(new Error("The stand-in's Stripe is down."));
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        // Time runs out after the first, so the second is never reached: failed and unfinished.
+        await expect(
+          followUpForOperator(
+            depsAt(new Date(now.getTime() + HOUR_MS)),
+            business.operatorId,
+            () => lookUp.mock.calls.length > 0,
+          ),
+        ).rejects.toMatchObject({ name: "OperatorWorkFailed", isCutShort: true });
+        expect(lookUp).toHaveBeenCalledTimes(1);
+      } finally {
+        lookUp.mockRestore();
+        logged.mockRestore();
+      }
+    });
+
     it("carries on with a business's other debits when one can't be read, and reports the business", async () => {
       const business = await seedOperatorWithUser(admin, "Follow-up Debits Pty Ltd");
       await kit.connectStripe(business);
@@ -994,6 +1026,13 @@ describe("weekly debits", () => {
       expect(after.map((debit) => debit.stripePaymentIntentId)).toEqual(
         before.map((debit) => debit.stripePaymentIntentId),
       );
+      const ledgerLinks = await withTenant(web.db, business.operatorId, (tx) =>
+        tx
+          .select({ id: paymentLedgerLines.id })
+          .from(paymentLedgerLines)
+          .where(inArray(paymentLedgerLines.rentalId, [...rentalIds])),
+      );
+      expect(ledgerLinks).toEqual([]);
       expect(problems).toHaveLength(2);
       expect(problems).toEqual(
         expect.arrayContaining(
@@ -1004,34 +1043,61 @@ describe("weekly debits", () => {
           })),
         ),
       );
-      // Each change is in the activity log as the system's (rule 19).
-      const logged = await withTenant(web.db, business.operatorId, (tx) =>
-        tx
-          .select({ actorType: activityLog.actorType, valuesAfter: activityLog.valuesAfter })
-          .from(activityLog)
-          .where(
-            and(
-              eq(activityLog.operatorId, business.operatorId),
-              eq(activityLog.entityId, after[0]!.id),
+      // Each change is in the activity log once, as the system's (rule 19).
+      const closingsLogged = async () =>
+        Promise.all(
+          after.map(async (debit) =>
+            (
+              await withTenant(web.db, business.operatorId, (tx) =>
+                tx
+                  .select({
+                    actorType: activityLog.actorType,
+                    valuesAfter: activityLog.valuesAfter,
+                  })
+                  .from(activityLog)
+                  .where(
+                    and(
+                      eq(activityLog.operatorId, business.operatorId),
+                      eq(activityLog.entityId, debit.id),
+                    ),
+                  ),
+              )
+            ).filter(
+              (entry) =>
+                (entry.valuesAfter as { failureCode?: string } | null)?.failureCode ===
+                "stripe_disconnected",
             ),
           ),
-      );
-      expect(logged).toContainEqual({
-        actorType: "system",
-        valuesAfter: { status: "failed", failureCode: "stripe_disconnected" },
-      });
+        );
+      const CLOSED_ONCE = [
+        {
+          actorType: "system",
+          valuesAfter: { status: "failed", failureCode: "stripe_disconnected" },
+        },
+      ];
+      expect(await closingsLogged()).toEqual([CLOSED_ONCE, CLOSED_ONCE]);
       // The business sees them in Settings → Payments, by car and Renter, never bank details.
       const listed = await loadDisconnectedDebits(web.db, business.operatorId);
-      expect(listed.map((debit) => debit.id).sort()).toEqual(after.map((debit) => debit.id).sort());
-      expect(listed[0]).toMatchObject({ amountCents: RENT_CENTS, purpose: "scheduled_debit" });
-      expect(await loadDisconnectedDebits(web.db, otherActor.operatorId)).toEqual([]);
+      expect(listed.total).toBe(2);
+      expect(listed.debits.map((debit) => debit.id).sort()).toEqual(
+        after.map((debit) => debit.id).sort(),
+      );
+      expect(listed.debits[0]).toMatchObject({
+        amountCents: RENT_CENTS,
+        purpose: "scheduled_debit",
+      });
+      expect(await loadDisconnectedDebits(web.db, otherActor.operatorId)).toEqual({
+        debits: [],
+        total: 0,
+      });
 
-      // Done once: the follow-up finds nothing more to close and reports nothing again.
+      // Done once (rule 20): the follow-up closes nothing more, logs nothing more, reports nothing.
       const again = collectingAt(new Date());
       await runDebitFollowUp(again.deps);
       expect(
         again.problems.filter((problem) => problem.operatorId === business.operatorId),
       ).toEqual([]);
+      expect(await closingsLogged()).toEqual([CLOSED_ONCE, CLOSED_ONCE]);
     });
 
     it("is caught by the follow-up when closing them was missed at the time", async () => {
@@ -1052,6 +1118,71 @@ describe("weekly debits", () => {
       ]);
       expect(problems.filter((problem) => problem.operatorId === business.operatorId)).toHaveLength(
         2,
+      );
+    });
+
+    /** The payments code with the business's Stripe account disconnected straight after its next debit is made. */
+    function disconnectingAfterNextDebit(business: ActingUser) {
+      const { deps, problems } = collectingAt(new Date());
+      let isDone = false;
+      const createDebit: PaymentDependencies["payments"]["createDebit"] = async (...request) => {
+        const answer = await stripe.createDebit(...request);
+        if (!isDone) {
+          isDone = true;
+          await superuser.db.execute(
+            sql`update stripe_accounts set disconnected_at = now() where operator_id = ${business.operatorId}`,
+          );
+        }
+        return answer;
+      };
+      return { deps: { ...deps, payments: { ...stripe, createDebit } }, problems };
+    }
+
+    it("makes no further debit once the account is disconnected part-way through a run (review of the fix)", async () => {
+      const business = await seedOperatorWithUser(admin, "Mid Run Disconnect Pty Ltd");
+      await kit.connectStripe(business);
+      const rentalIds = [
+        (await rentalOut(business)).rentalId,
+        (await rentalOut(business)).rentalId,
+      ];
+      const { deps } = disconnectingAfterNextDebit(business);
+      await debitsForOperator(deps, business.operatorId);
+      // One rental's debit went before the disconnect; the other's was never reserved.
+      const debits = await waitingOf(business, rentalIds);
+      expect(debits).toHaveLength(1);
+      expect(debits[0]!.stripePaymentIntentId).not.toBeNull();
+    });
+
+    it("marks a debit reserved just before the disconnect as not sent, never as one to check in Stripe (review of the fix)", async () => {
+      const business = await seedOperatorWithUser(admin, "Reserved Then Disconnected Pty Ltd");
+      await kit.connectStripe(business);
+      const { rentalId } = await rentalOut(business);
+      // A second debit in the same rental's turn: a "Debit on [date]" charge whose day has come.
+      const lineId = await addCleaning(
+        rentalId,
+        { plan: "own_debit", weeks: null, isStripeReady: true },
+        120_00,
+        business,
+      );
+      await giveNotice(lineId, 0, business);
+      const { deps, problems } = disconnectingAfterNextDebit(business);
+      await debitsForOperator(deps, business.operatorId);
+
+      const debits = await debitsOf(rentalId, business);
+      expect(debits).toHaveLength(2);
+      const unsent = debits.filter((debit) => debit.stripePaymentIntentId === null);
+      expect(unsent).toHaveLength(1);
+      expect(unsent[0]).toMatchObject({ status: "failed", failureCode: "not_sent" });
+      expect(problems).toContainEqual({
+        kind: "not_sent",
+        operatorId: business.operatorId,
+        id: unsent[0]!.id,
+      });
+      // The close-out then closes only the one Stripe did make.
+      await closeDisconnectedDebits(depsAt(new Date()), business.operatorId);
+      const listed = await loadDisconnectedDebits(web.db, business.operatorId);
+      expect(listed.debits.map((debit) => debit.id)).toEqual(
+        debits.filter((debit) => debit.stripePaymentIntentId !== null).map((debit) => debit.id),
       );
     });
 

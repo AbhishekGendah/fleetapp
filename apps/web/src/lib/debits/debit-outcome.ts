@@ -273,7 +273,8 @@ async function markDebitFailed(
  * Stripe's reason, and its ID if it gave one), or never made at all
  * (recovery found none after a day: "not sent", ours, not the Renter's, so
  * slice 6 sends no "your payment failed" email). Failed, never sent again.
- * Left alone if Stripe's news already gave it a Stripe ID.
+ * Left alone if Stripe's news already gave it a Stripe ID, or it is no
+ * longer waiting. Whether it was marked failed now.
  */
 export async function failReservedDebit(
   tx: AnyTransaction,
@@ -281,15 +282,16 @@ export async function failReservedDebit(
   debit: { id: string; rentalId: string },
   failure: { failureCode: string | null; paymentIntentId: string | null },
   now: Date,
-): Promise<void> {
+): Promise<boolean> {
   if (!(await lockPaymentRental(tx, operatorId, debit.rentalId))) {
-    return;
+    return false;
   }
   const locked = await lockDebit(tx, debit.id);
   if (!locked || locked.status !== "pending" || locked.stripePaymentIntentId !== null) {
-    return;
+    return false;
   }
   await markDebitFailed(tx, operatorId, debit.id, failure, now);
+  return true;
 }
 
 /**

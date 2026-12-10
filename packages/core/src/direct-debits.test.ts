@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   bondPayableOnlineCents,
   bondToCollectCents,
+  debitListTitle,
   directDebitState,
   isDirectDebitMissingForHandover,
   isOvertakenMandate,
@@ -109,5 +110,34 @@ describe("Stripe's IDs", () => {
     expect(STRIPE_ID_PATTERNS.checkoutSession.test("cs_test_a1B2")).toBe(true);
     expect(STRIPE_ID_PATTERNS.mandate.test("mandate_1Ab")).toBe(true);
     expect(STRIPE_ID_PATTERNS.paymentIntent.test("pi_1Ab; drop table")).toBe(false);
+  });
+});
+
+describe("what a debit is called in a list", () => {
+  const WEEK = new Date("2026-12-07T00:00:00+08:00");
+  const PERTH = "Australia/Perth";
+
+  it("names a week's debit by its week, on the business's own clock", () => {
+    const title = debitListTitle({ purpose: "scheduled_debit", periodStartsAt: WEEK }, PERTH);
+    expect(title).toMatch(/^Weekly debit · week from .*7 Dec/);
+    expect(title).not.toContain("one-off charges only");
+  });
+
+  it("says when a week's debit took no rent", () => {
+    expect(
+      debitListTitle(
+        { purpose: "scheduled_debit", periodStartsAt: WEEK, isChargesOnly: true },
+        PERTH,
+      ),
+    ).toMatch(/^Weekly debit · week from .* · one-off charges only$/);
+  });
+
+  it("never marks a one-off debit, which is only ever one-off charges (review of the fix)", () => {
+    expect(
+      debitListTitle(
+        { purpose: "one_off_debit", periodStartsAt: null, isChargesOnly: true },
+        PERTH,
+      ),
+    ).toBe("One-off debit");
   });
 });

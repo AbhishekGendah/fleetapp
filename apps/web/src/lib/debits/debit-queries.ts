@@ -73,6 +73,21 @@ export async function stripeCustomerOf(
 /** Only payments the app debits itself (never a bond on Stripe's page). */
 export const IS_DEBIT = ne(payments.purpose, "bond");
 
+/**
+ * Whether a business may make new debits, or tell a Renter of one: not
+ * suspended (decision 4) or archived (leftover W8), its Stripe account
+ * ready. One rule for the debit run and the notice run, so a Renter is
+ * never told of a debit that would not go.
+ */
+export function canMakeNewDebits(
+  operator: { suspendedAt: Date | null; archivedAt: Date | null },
+  account: { state: string } | null,
+): boolean {
+  return (
+    operator.suspendedAt === null && operator.archivedAt === null && account?.state === "ready"
+  );
+}
+
 /** Join condition: a payment's rental, inside the payment's business. */
 export const RENTAL_OF_PAYMENT = and(
   eq(rentals.id, payments.rentalId),
@@ -173,7 +188,8 @@ export async function loadRentalDebits(
         periodStartsAt: payments.periodStartsAt,
         requestedAt: payments.requestedAt,
         settledAt: payments.settledAt,
-        isChargesOnly: sql<boolean>`exists (${PARTS_OF_DEBIT}) and not exists (${RENT_PARTS_OF_DEBIT})`,
+        isChargesOnly: sql<boolean>`${qualified(payments.periodStartsAt)} is not null
+          and exists (${PARTS_OF_DEBIT}) and not exists (${RENT_PARTS_OF_DEBIT})`,
       })
       .from(payments)
       .where(and(eq(payments.operatorId, operatorId), eq(payments.rentalId, rentalId), IS_DEBIT))
