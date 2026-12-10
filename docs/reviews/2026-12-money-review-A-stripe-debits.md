@@ -14,7 +14,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] A6. What gets written down
 - [x] A7. Triage the known leftovers
 - [x] A8. New findings, then checkers
-- [ ] A9. Gaps in the tests
+- [x] A9. Gaps in the tests
 - [ ] A10. Summary and finish
 
 If this session is cut off: start a new one with the same prompt; it
@@ -670,3 +670,41 @@ rent) changes this too: the debit would be skipped. Recommended: yes,
 skip it; a debit should only ever collect what it says it is for.
 Tradeoff: old "invoice only" debts are then never swept up by the weekly
 debit, so they need the arrears chasing that slice 6 brings.
+
+## A9. Gaps in the tests
+
+What exists is good: 184 tests across the debit, Stripe and database
+files, all passing today, including two-connection lock tests. The gaps
+are mostly "what the real world does that the stand-in does not".
+
+### The test that would have caught each Confirmed finding
+
+| Finding | The test |
+| --- | --- |
+| A-05 | `weekly-debits.test.ts`: second week's rent paid in cash before the run; run (no debit); add a one-off charge left as invoice only; run the next night; expect no debit. A second case with a "Debit on [date]" charge: expect nothing before its date |
+| A-01 | Lose Stripe's answer; run at 18:00; run again exactly 24 hours later with nothing in between; expect the debit asked for again and the run to report a problem. Today's tests run the job 20 minutes later, which production never does, and then assert "never sends it" at 24 hours |
+| A-02 | Two rentals, the first Stripe call uses up the budget: expect the second not started and reported as not reached. And a run record with no finish makes the check send the alert |
+| A-03 | A refusal with a code we do not know shows wording that does not blame the bank |
+| A-04 | The 7-day sweep with the stand-in's debit cleared five days earlier: the payment line is dated the day it cleared |
+| A-06 | A structural test that fails when a query on a money table has no business in its `where` |
+| A-07 | One assertion per change: the log entry exists, with the failure code, with the right actor |
+| A-08 | The privacy notice test asserts the corrected sentence |
+| A-09 | A stand-in debit, refund and dispute in another currency are refused |
+
+### Money paths with no test today
+
+| Path | Why it matters |
+| --- | --- |
+| **The real Stripe error mapping** (`isRefusal`, stripe-provider.ts:320-324, 546-554) | The stand-in decides what is a refusal and what is no answer. Nothing tests that Stripe's real "busy" (409), "too many requests" (429) and server errors count as no answer, and that only true refusals mark a debit Failed. I checked it by reading the library; a library upgrade could change it silently |
+| **Same key, different request** | The stand-in gives back the first answer for a repeated key but does not refuse a changed request as Stripe does (stand-in-provider.ts:315). A car swap or timezone change between ask and ask-again is untested |
+| **Disconnected account with debits on their way** (W5) | Tests cover "no new debits when Stripe can't take them", not what happens to ones already sent |
+| **One Stripe read failing while finishing earlier debits** (W6) | No test that the rest of the business's night still runs |
+| **A debit found at Stripe that does not match ours** (W10) | The matching test covers a match only |
+| **A refund or dispute of a debit arriving before its "succeeded"** | Tested for bonds (`stripe-late-refund.test.ts`), not for debits |
+| **A fee on a failed debit** (W1) | The fee is tested on a cleared debit only |
+| **The Stripe message route's answers** (404, 400, 503, 500) | `handlePaymentEvent` is tested; the route that turns its result into an answer to Stripe is not. A wrong status means Stripe stops retrying, or retries for ever |
+| **The scheduled-run secret check** (`cron-auth.ts`) and the debit route itself | No test that a wrong or missing secret is refused on the debit route |
+| **A business changing timezone with debits and notices in flight** | Reasoned safe in A5; untested |
+| **Pause while a debit is on its way, then its message arrives** | The pause tests cover new debits and the ask-again, not a message for a paused rental |
+| **Archived business** (W8) | No test either way |
+| **The whole flow against real Stripe** | Everything above runs against the stand-in. Six leftovers and one finding can only be settled in the sandbox (list in the summary) |
