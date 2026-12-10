@@ -1449,6 +1449,13 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     24, so the type hints could allow something Node 24 doesn't have. See
     Open items.
 
+- **Brief for a money review and the slice 6 refresh (10 Dec)**
+  (docs/plans/fable-money-review-brief.md): three separate sessions, docs
+  only, each saving as it goes. A: Stripe and debits. B: ledger, invoices and
+  bonds. C: slice 6 plan stress-tested, then Abhi's decisions one at a time.
+  Written so Abhi can start each from his phone. Nothing is built; slice 6
+  still waits for his approval.
+
 ## Next
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
