@@ -1,7 +1,9 @@
 # Plan: money fixes before slice 6
 
-**Status: waiting for Abhi's approval. Nothing is built.** Written 10 Dec
-2026 from docs/reviews/2026-12-money-review-A-stripe-debits.md.
+**Status: approved by Abhi, 10 Dec 2026 ("Do everything you recommend"):
+the plan, the five choices in the table, and question 1 (oldest charge
+first). Being built, part by part.** Written 10 Dec 2026 from
+docs/reviews/2026-12-money-review-A-stripe-debits.md.
 
 ## In one minute
 
@@ -216,7 +218,7 @@ Under your standing instruction of 8 Nov these are the obvious ones:
 | A disconnected account's waiting debits | Closed as failed, with a to-do for the business | A debit the bank does pay shows as failed until the business records it |
 | Noticing a run that never started | Inside the app now; an outside monitor at launch | Until launch, a full host outage would not be noticed by the app itself |
 
-## Question 1 (the one real choice)
+## Question 1 (answered 10 Dec 2026: oldest charge first)
 
 **When a Renter with an older unpaid charge pays by hand, what does that
 payment count against?**
