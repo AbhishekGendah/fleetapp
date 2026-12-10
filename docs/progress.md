@@ -1456,6 +1456,28 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
   Written so Abhi can start each from his phone. Nothing is built; slice 6
   still waits for his approval.
 
+- **Money review A: Stripe and debits (10 Dec)**
+  (docs/reviews/2026-12-money-review-A-stripe-debits.md, on branch
+  `ccr-46704b59-jjyhfo`, docs only, nothing built). All ten steps done:
+  a map of a debit's life for slice 6 to build on, the 44 known leftovers
+  triaged (20 must be settled before slice 6), and 11 new findings: 2 High,
+  1 Medium (each confirmed by two independent checkers), 6 Low, 1 Note, 1
+  Question. No way found to take or record money twice, or to cross
+  businesses; the 184 existing debit, Stripe and database tests pass.
+  - A-05 (High): a week that needed no debit stays open for 7 days, and a
+    later charge marked "Invoice only, don't debit" is debited as rent with
+    no notice.
+  - A-01 (High): a debit Stripe did not answer is never asked for again
+    (the run is every 24 hours, the limit is 23), never retried, and nobody
+    is told.
+  - A-02 (Medium): the nightly run can be cut off or missed with no alert.
+  - Stripe's and Vercel's web pages were blocked in the session, so some
+    facts are marked "unverified"; nine things need the Stripe sandbox
+    (list at the top of the review).
+  - New items on docs/launch-checklist.md ("Money review A") and
+    docs/legal-notes.md. No test checklist rows: no feature, screen, field
+    or button changed.
+
 ## Next
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
@@ -1571,6 +1593,16 @@ metadata generator (about 40 KB off each form page); running the
 generator needs Abhi's say-so.
 
 ## Open items
+
+- From money review A (10 Dec): (1) decision for Abhi: should a weekly
+  debit only ever collect what it says it is for (that week's rent plus
+  noticed charges)? Recommended yes; older "invoice only" debts then wait
+  for slice 6's arrears chasing. (2) A fix slice for A-05, A-01, A-02 and
+  leftover W5 is needed before slice 6 is built; it touches money, so plan
+  first. (3) The branch `ccr-46704b59-jjyhfo` holds the review and is not
+  merged into main. (4) Before Package C, allow Stripe's and the
+  regulators' websites in the cloud environment's network settings, or its
+  law and Stripe facts will all read "unverified".
 
 - Abhi's request (11 Nov, for later, needs a plan and his go): a new
   Operator's first sign-in should take them to an onboarding page where

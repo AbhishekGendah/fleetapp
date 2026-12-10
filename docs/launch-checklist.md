@@ -327,6 +327,31 @@ docs/plans/one-off-charge-notice.md, put off on purpose:
 - [ ] The notice run looks up each awaiting charge's direct debit, Stripe customer and covered state one row at a time; fine for v1 sizes, move into one query if it slows.
 - [ ] Later (not in this slice): an AGS check for a business with unusually many one-off debits or disputes, and a Renter "I dispute this charge" button that pauses the charge's debit.
 
+## Money review A: Stripe and debits (10 Dec 2026)
+
+From docs/reviews/2026-12-money-review-A-stripe-debits.md (a review only;
+nothing was changed). The 44 leftovers above are triaged in its section A7.
+
+Before slice 6 is built (each needs a plan and Abhi's approval first):
+
+- [ ] A-05 (High): a week that needed no debit stays open for 7 days, and a later charge (even "Invoice only, don't debit") is then debited as rent with no notice. Cap each part of a debit against what is owing on that charge, and record a week as dealt with.
+- [ ] A-01 (High): a debit Stripe did not answer is never asked for again on the nightly schedule (24 hours against a 23-hour limit); it ends "not sent", is never retried and nobody is told. Make ask-again reachable, retry "not sent" as a new attempt (with W3), and count both in the run's alert.
+- [ ] A-02 (Medium): the run's time limit is only checked between businesses, the Stripe client is on its default 80-second, three-try limits, and nothing notices a run that was cut off or never started. Check between rentals, set the limits, record each run's start and finish, alert on a missing finish, rotate the business order.
+- [ ] W5 (High, already listed above): debits on their way on a disconnected Stripe account. Raised here because slice 6 would count them as "on their way" for ever.
+
+Before the first real business:
+
+- [ ] A-03: word a refusal by Stripe differently from a bounce by the bank; slice 6 must never email a Renter "payment failed" or add a late fee for a refusal on our or the business's side.
+- [ ] A-04: date a payment learned from the look-up or the 7-day sweep by when it cleared at Stripe, not when we noticed.
+- [ ] A-06: add the business to the dozen money queries that name only a row's ID (listed in the review's A3), and a test that fails on a new one.
+- [ ] A-07: activity log entries for Stripe's ID and fee on a debit, the failure code on a bounce, Stripe page records and details re-sent to Stripe; one actor for a Renter's visit to Stripe's page; check the failure code's shape before saving.
+- [ ] A-08: the Renter privacy notice's payments sentence says the business "never sees" bank details (packages/core/src/privacy-notice.ts:45); correct it as the Operator's page was on 4 Nov. Lawyer to confirm the wording (docs/legal-notes.md).
+- [ ] A-09: read the currency on a debit, a refund and a dispute from Stripe and refuse anything but AUD.
+- [ ] A-10: in production's Stripe dashboard, tick the exact list of messages both destinations send; prove in the sandbox with one debit that "succeeded" reaches the app.
+- [ ] Tests named in the review's A9: Stripe's real error answers (409, 429, server errors) counted as no answer; same key with a changed request; the Stripe message route's 404, 400, 503 and 500 answers; a refund or dispute of a debit before its "succeeded".
+- [ ] Sandbox checks not already listed above: the same request key sent twice at once and with a changed request; what Stripe sends when an account with debits on their way is disconnected or removed; how long a bank debit takes to settle.
+- [ ] Facts marked "unverified" in the review (Stripe's and Vercel's pages were blocked in that session): how long Stripe keeps a request key, its pricing for a failed bank debit, and how Vercel times scheduled runs. Check each against the official page and note the address and date.
+
 ## Documents
 
 - [ ] The lawyer confirms 7 years: a Renter's personal details, signed PDFs

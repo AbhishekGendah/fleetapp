@@ -1289,3 +1289,39 @@ lawyer: confirm this, and what a business may write into its own contract.
   (docs/runbooks/database-roles.md). Keep this note as part of the
   security record (APP 11: reasonable steps to protect information).
 
+
+## Money review A: Stripe and debits (10 Dec 2026)
+
+A review only (docs/reviews/2026-12-money-review-A-stripe-debits.md);
+nothing was built or changed. What it means for the legal side:
+
+- **A debit outside what the Renter was told (finding A-05).** As the code
+  stands, a charge marked "Invoice only, don't debit", or one whose notice
+  date has not come, can be collected by the weekly debit when that week's
+  rent was already paid another way. The Renter's invoice said no debit,
+  or a later date. That would go against the notice Stripe's Direct Debit
+  Request service agreement promises and could mislead (consumer law).
+  **To do: fix before any real Renter is debited.** No real Renter exists
+  yet, so nothing has happened and there is nobody to tell.
+- **The Renter privacy notice (finding A-08; APP 5, consumer law).** On
+  the payments step the Renter is told the business "never sees or keeps"
+  their bank or card details. The business can see the bank's code, the
+  last digits and the account name in its own Stripe dashboard. **To do:
+  correct the sentence** as the Operator's page was on 4 Nov; **for the
+  lawyer:** confirm the wording.
+- **Records that could be wrong (finding A-01, leftover W5; record
+  keeping).** A debit never sent is shown as failed with no one told, and
+  a debit that clears after a Stripe account is disconnected is never
+  recorded. The business's books would then differ from its bank and
+  Stripe records, which it must keep right for tax (5 years). To do: the
+  fixes on the launch list.
+- **For slice 6 (finding A-03; consumer law).** A debit refused by Stripe,
+  or over the business's own BECS limit, is not the Renter's failure. No
+  "your payment failed" email and no late fee may follow from one.
+- **Nothing new is sent anywhere.** The review found no bank detail,
+  token or Stripe reply in logs or records, and no new personal
+  information going to Stripe or overseas.
+- **Not checked against the source.** Stripe's own pages (terms, pricing,
+  notice rules) could not be opened in the review session and are marked
+  "unverified" there. Package C of the brief must read them, with the
+  address and date.
