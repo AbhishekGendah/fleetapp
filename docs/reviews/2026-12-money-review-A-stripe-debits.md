@@ -15,14 +15,93 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] A7. Triage the known leftovers
 - [x] A8. New findings, then checkers
 - [x] A9. Gaps in the tests
-- [ ] A10. Summary and finish
+- [x] A10. Summary and finish
 
 If this session is cut off: start a new one with the same prompt; it
 resumes at the first unticked step.
 
 ## Summary for Abhi
 
-(Written at step A10.)
+**In one minute.** The Stripe and debit code is careful. I found no way
+for money to be taken twice, recorded twice, or for one business to touch
+another's records, and all 184 existing tests pass. But three things
+should be fixed before slice 6 is built on top, because slice 6 (failed
+payments and arrears) leans on exactly these parts.
+
+**New findings: 11.** Critical 0 · High 2 · Medium 1 · Low 6 · Note 1 ·
+Question 1. The two High and the Medium were each checked by two
+independent checkers who tried to prove them wrong and could not.
+
+**Known leftovers triaged: 44.** 1 High, 1 High if the sandbox says so,
+11 Medium. 20 of them must be settled before slice 6.
+
+### Confirmed findings, worst first
+
+1. **A-05 (High). A debit can take money for a charge marked "Invoice
+   only, don't debit".** If a week's rent was already paid when it fell
+   due, that week stays open for 7 days. Any charge added in those days
+   is debited as "rent", up to the week's rent, with no notice. Example:
+   Renter in credit, $200 cleaning charge added Wednesday as invoice
+   only, $200 debited Wednesday night.
+2. **A-01 (High). One Stripe hiccup and that week's rent is never
+   collected automatically, and nobody is told.** The "ask Stripe again"
+   safety net needs a second try within 23 hours, but the run is every 24
+   hours, so it never fires. The debit ends as "not sent" and is not
+   tried again.
+3. **A-02 (Medium). The nightly run can be cut off, or not happen, with
+   no alert.** Its clock is only checked between businesses, and only the
+   run itself can send the alert.
+4. **Low:** A-03 wording blames the bank for a refusal that never reached
+   it · A-04 a payment learned late gets the wrong date · A-06 some money
+   queries rely on one tenancy layer, not two · A-07 holes in the activity
+   log · A-08 Renters are told the business "never sees" bank details (it
+   can, in Stripe) · A-09 currency is never checked.
+
+The worst known leftover is **W5 (High): when a business's Stripe account
+is disconnected, debits already on their way are frozen for ever**, even
+if the bank pays them.
+
+### Needs the Stripe sandbox (for Abhi, when you next have it open)
+
+1. Can a bank debit go from succeeded back to failed? (W4, use Stripe's
+   test account numbers)
+2. What does a failed bank debit cost, and where does Stripe show the
+   fee? (W1)
+3. Is the direct debit shown on the debit's latest charge? (W9)
+4. Which code does Stripe send for a debit over the BECS limit? (A4)
+5. The status code straight after onboarding (W15).
+6. Reading the last four digits with Accounts v2 (N10).
+7. Which messages the Stripe destination is set to send; prove with one
+   real test debit that "succeeded" reaches us (A-10).
+8. What Stripe sends, if anything, when an account with debits on their
+   way is disconnected or removed (W5, W14).
+9. The same key sent twice at once, and with a changed request (A2).
+
+### Could not be verified from this session
+
+Stripe's and Vercel's own web pages are blocked here, so these are marked
+"unverified" where they appear: how long Stripe keeps a request key, its
+"busy" answer, its pricing for failed debits, how long a bank debit takes
+to settle, and how exactly Vercel times its scheduled runs. Where I could,
+I read the Stripe library installed in the project instead (10 Dec 2026).
+Package C leans on Stripe's and the regulators' pages, so those sites
+should be allowed in the environment's network settings before it starts.
+
+### What Abhi needs to decide
+
+One question: **should a weekly debit only ever collect what it says it
+is for (that week's rent, plus charges the Renter was given notice of)?**
+Recommended: yes. Tradeoff: older "invoice only" debts are then never
+swept up by a weekly debit, so they wait for the arrears chasing in
+slice 6. (Finding A-11; it also decides how A-05 is fixed.)
+
+### What to do next
+
+1. Run Package B (ledger, invoices and bonds) in a new session.
+2. Before slice 6's plan is refreshed (Package C): a small fix slice for
+   A-05, A-01, A-02 and W5, with a plan for your approval first (it
+   touches money).
+3. The sandbox list above, any time.
 
 ## A1. A debit's life
 
@@ -703,7 +782,7 @@ are mostly "what the real world does that the stand-in does not".
 | **A refund or dispute of a debit arriving before its "succeeded"** | Tested for bonds (`stripe-late-refund.test.ts`), not for debits |
 | **A fee on a failed debit** (W1) | The fee is tested on a cleared debit only |
 | **The Stripe message route's answers** (404, 400, 503, 500) | `handlePaymentEvent` is tested; the route that turns its result into an answer to Stripe is not. A wrong status means Stripe stops retrying, or retries for ever |
-| **The scheduled-run secret check** (`cron-auth.ts`) and the debit route itself | No test that a wrong or missing secret is refused on the debit route |
+| **The debit route itself** | The secret check has its own test (`file-housekeeping.test.ts:156-159`), but nothing calls the debit route with a wrong or missing secret |
 | **A business changing timezone with debits and notices in flight** | Reasoned safe in A5; untested |
 | **Pause while a debit is on its way, then its message arrives** | The pause tests cover new debits and the ask-again, not a message for a paused rental |
 | **Archived business** (W8) | No test either way |
