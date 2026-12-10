@@ -91,6 +91,34 @@ describe("weekly debits", () => {
     );
   }
 
+  /** The rental's debit parts: each in a debit, or left out of one (no debit, nothing taken). */
+  async function partsOf(rentalId: string) {
+    return withTenant(web.db, actor.operatorId, (tx) =>
+      tx
+        .select({
+          ledgerLineId: debitItems.ledgerLineId,
+          paymentId: debitItems.paymentId,
+          instalment: debitItems.instalment,
+          amountCents: debitItems.amountCents,
+          leftOutReason: debitItems.leftOutReason,
+        })
+        .from(debitItems)
+        .where(eq(debitItems.rentalId, rentalId))
+        .orderBy(debitItems.createdAt, debitItems.instalment),
+    );
+  }
+
+  async function payCash(rentalId: string, amountCents: number) {
+    await recordPayment(web.db, actor, rentalId, {
+      amountCents,
+      method: "cash",
+      reference: null,
+      occurredOn: "2026-11-09",
+    });
+  }
+
+  const INVOICE_ONLY = { plan: "not_debited", weeks: null, isStripeReady: true } as const;
+
   async function onlyDebit(rentalId: string) {
     const all = await debitsOf(rentalId);
     expect(all).toHaveLength(1);
@@ -272,6 +300,68 @@ describe("weekly debits", () => {
       await runAt(new Date());
       expect(await debitsOf(tiny.rentalId)).toEqual([]);
       expect(await debitsOf(inCredit.rentalId)).toEqual([]);
+    });
+
+    it("closes a week with nothing left to take, so a charge added later is never debited as rent (review A-05)", async () => {
+      const { rentalId } = await rentalOut();
+      await payCash(rentalId, 2 * RENT_CENTS);
+      await runAt(new Date());
+      expect(await debitsOf(rentalId)).toEqual([]);
+      const [week, ...others] = await partsOf(rentalId);
+      expect(others).toEqual([]);
+      expect(week).toMatchObject({
+        paymentId: null,
+        instalment: 1,
+        amountCents: 0,
+        leftOutReason: "nothing_owing",
+      });
+      const logged = await withTenant(web.db, actor.operatorId, (tx) =>
+        tx
+          .select({ actorType: activityLog.actorType, entityType: activityLog.entityType })
+          .from(activityLog)
+          .where(
+            and(
+              eq(activityLog.entityId, week!.ledgerLineId),
+              eq(activityLog.action, "left_out_of_debit"),
+            ),
+          ),
+      );
+      expect(logged).toEqual([{ actorType: "system", entityType: "ledger_line" }]);
+
+      // An invoice-only charge added while the week is still inside its 7 days.
+      await addCleaning(rentalId, INVOICE_ONLY);
+      await runAt(new Date());
+      await runAt(new Date(Date.now() + DAY_MS));
+      expect(await debitsOf(rentalId)).toEqual([]);
+      expect(await partsOf(rentalId)).toHaveLength(1);
+    });
+
+    it("takes only what is owing for the week itself when a later charge is owing too", async () => {
+      const { rentalId } = await rentalOut();
+      await payCash(rentalId, 2 * RENT_CENTS - 100_00);
+      await addCleaning(rentalId, INVOICE_ONLY);
+      await runAt(new Date());
+      const debit = await onlyDebit(rentalId);
+      expect(debit.amountCents).toBe(100_00);
+      expect(await partsOf(rentalId)).toEqual([
+        expect.objectContaining({ paymentId: debit.id, amountCents: 100_00 }),
+      ]);
+    });
+
+    it("counts what was paid against the oldest charge first, so an older charge leaves the week owing", async () => {
+      const { rentalId } = await rentalOut();
+      const added = await addCharge(web.db, actor, rentalId, {
+        chargeTypeId: await typeId("Cleaning"),
+        amountCents: 120_00,
+        description: "Interior cleaning",
+        // Before the second week began, a day and a half ago.
+        effectiveOn: addDays(todayInTimeZone(new Date(), "Australia/Perth"), -5),
+        collection: INVOICE_ONLY,
+      });
+      expect(added.status).toBe("saved");
+      await payCash(rentalId, 2 * RENT_CENTS);
+      await runAt(new Date());
+      expect((await onlyDebit(rentalId)).amountCents).toBe(120_00);
     });
 
     it("leaves a week over 7 days old owing", async () => {
@@ -655,7 +745,87 @@ describe("weekly debits", () => {
           { rentalId, ledgerLineId: lineId },
           { plan: "not_debited", weeks: null },
         ),
-      ).toBe("already_debited");
+      ).toBe("already_dealt_with");
+    });
+
+    it("records each part at what it takes, and closes a week's rent paid another way", async () => {
+      const { rentalId, vehicleId } = await rentalOut();
+      const lineId = await addCleaning(
+        rentalId,
+        { plan: "split", weeks: 3, isStripeReady: true },
+        100_00,
+      );
+      await giveNotice(lineId);
+      // Both weeks' rent and all but $20 of the charge are paid in cash.
+      await payCash(rentalId, 2 * RENT_CENTS + 80_00);
+      await runAt(new Date());
+      const debit = await onlyDebit(rentalId);
+      expect(debit).toMatchObject({ purpose: "scheduled_debit", amountCents: 20_00 });
+      // It takes no rent, so the Renter's bank statement says charges, not rent.
+      const [car] = await superuser.db
+        .execute<{ rego: string }>(sql`select rego from vehicles where id = ${vehicleId}`)
+        .then((result) => result.rows);
+      expect(madeFor(debit.id)[0]!.request.description).toBe(
+        debitDescription(
+          { kind: "one_off", requestedAt: debit.requestedAt! },
+          car!.rego,
+          "Australia/Perth",
+        ),
+      );
+      const parts = await partsOf(rentalId);
+      expect(parts.filter((part) => part.ledgerLineId === lineId)).toEqual([
+        expect.objectContaining({ paymentId: debit.id, instalment: 1, amountCents: 20_00 }),
+      ]);
+      expect(parts.filter((part) => part.ledgerLineId !== lineId)).toEqual([
+        expect.objectContaining({ paymentId: null, instalment: 1, amountCents: 0 }),
+      ]);
+    });
+
+    it("counts a one-off part with nothing left to take as done, whatever is charged later", async () => {
+      const { rentalId, renterId } = await rentalOut();
+      const split = await addCleaning(
+        rentalId,
+        { plan: "split", weeks: 3, isStripeReady: true },
+        100_00,
+      );
+      const own = await addCleaning(rentalId, {
+        plan: "own_debit",
+        weeks: null,
+        isStripeReady: true,
+      });
+      await giveNotice(split);
+      await giveNotice(own);
+      await payCash(rentalId, 2 * RENT_CENTS + 100_00 + 120_00);
+      await runAt(new Date());
+      await addCleaning(rentalId, INVOICE_ONLY);
+      await runAt(new Date());
+      expect(await debitsOf(rentalId)).toEqual([]);
+      const parts = await partsOf(rentalId);
+      expect(parts).toHaveLength(3);
+      expect(parts.every((part) => part.paymentId === null && part.amountCents === 0)).toBe(true);
+      const state = await loadRentalDebitState(
+        web.db,
+        actor.operatorId,
+        { id: rentalId, renterId, status: "active", settingsSnapshot: {} },
+        { now: new Date(), timeZone: "Australia/Perth" },
+      );
+      expect(
+        state.plans
+          .filter((plan) => plan.plan !== "not_debited")
+          .map((plan) => [plan.plan, plan.partsDealtWith])
+          .sort(),
+      ).toEqual([
+        ["own_debit", 1],
+        ["split", 1],
+      ]);
+      expect(
+        await changeDebitPlan(
+          web.db,
+          actor,
+          { rentalId, ledgerLineId: own },
+          { plan: "not_debited", weeks: null },
+        ),
+      ).toBe("already_dealt_with");
     });
 
     it("leaves an invoice-only charge, and drops one reversed before it is debited", async () => {
@@ -764,14 +934,14 @@ describe("weekly debits", () => {
       const clock = { now: new Date(), timeZone: "Australia/Perth" };
       const rental = { id: rentalId, renterId, status: "active" as const, settingsSnapshot: {} };
       const state = await loadRentalDebitState(web.db, actor.operatorId, rental, clock);
-      expect(state.plans.find((plan) => plan.ledgerLineId === lineId)?.partsDebited).toBe(0);
+      expect(state.plans.find((plan) => plan.ledgerLineId === lineId)?.partsDealtWith).toBe(0);
       const other = await loadRentalDebitState(
         web.db,
         actor.operatorId,
         { ...rental, id: debited.rentalId, renterId: debited.renterId },
         clock,
       );
-      expect(other.plans.find((plan) => plan.ledgerLineId === splitId)?.partsDebited).toBe(1);
+      expect(other.plans.find((plan) => plan.ledgerLineId === splitId)?.partsDealtWith).toBe(1);
     });
 
     it("offers no weekly plan once the car is back, and none without a direct debit", async () => {
@@ -785,6 +955,208 @@ describe("weekly debits", () => {
         collection: { plan: "own_debit", weeks: null, isStripeReady: true },
       });
       expect(refused.status).toBe("collection_not_offered");
+    });
+  });
+
+  describe("what was paid, charge by charge (review of the A-05 fix)", () => {
+    const WEEK_MS = 7 * DAY_MS;
+    const NEXT_DEBIT = { plan: "next_debit", weeks: null, isStripeReady: true } as const;
+    const aWeekAgo = () => new Date(Date.now() - WEEK_MS);
+    const soon = () => new Date(Date.now() + MINUTE_MS);
+    /** Out for fifteen and a half days: week 2 began eight and a half days ago, week 3 a day and a half ago. */
+    const outForThreeWeeks = () =>
+      rentalOut(actor, { handedOverAt: new Date(Date.now() - WEEK_MS - OUT_FOR_MS) });
+
+    /** A cleaning charge dated ten days ago: after the first week's rent, before the second's. */
+    async function addOldCleaning(
+      rentalId: string,
+      collection: Parameters<typeof addCharge>[3]["collection"],
+      amountCents: number,
+    ) {
+      const added = await addCharge(web.db, actor, rentalId, {
+        chargeTypeId: await typeId("Cleaning"),
+        amountCents,
+        description: "Interior cleaning",
+        effectiveOn: addDays(todayInTimeZone(new Date(), "Australia/Perth"), -10),
+        collection,
+      });
+      if (added.status !== "saved") {
+        throw new Error(added.status);
+      }
+      return added.lineId;
+    }
+
+    /** Week 2's debit as the run made it a week ago. */
+    async function debitWeekTwo(rentalId: string) {
+      await runAt(aWeekAgo());
+      return onlyDebit(rentalId);
+    }
+
+    const partsFor = async (rentalId: string, ledgerLineId: string) =>
+      (await partsOf(rentalId)).filter((part) => part.ledgerLineId === ledgerLineId);
+
+    it("keeps the rest of a split owing once its first part's debit cleared", async () => {
+      const { rentalId } = await outForThreeWeeks();
+      // The first week was paid by hand; an older $100 charge is split over three weekly debits.
+      await payCash(rentalId, RENT_CENTS);
+      const lineId = await addOldCleaning(
+        rentalId,
+        { plan: "split", weeks: 3, isStripeReady: true },
+        100_00,
+      );
+      await giveNotice(lineId, -7);
+      const first = await debitWeekTwo(rentalId);
+      expect(first.amountCents).toBe(RENT_CENTS + 33_34);
+      await deliver(stripe.settleDebit(first.stripePaymentIntentId!, true));
+
+      // Its money is for week 2 and the first part, not for the oldest charge on the ledger.
+      await runAt(new Date());
+      const debits = await debitsOf(rentalId);
+      expect(debits.map((debit) => debit.amountCents).sort()).toEqual([
+        RENT_CENTS + 33_33,
+        RENT_CENTS + 33_34,
+      ]);
+      expect(await partsFor(rentalId, lineId)).toEqual([
+        expect.objectContaining({ paymentId: first.id, instalment: 1, amountCents: 33_34 }),
+        expect.objectContaining({ instalment: 2, amountCents: 33_33, leftOutReason: null }),
+      ]);
+    });
+
+    it("still takes a charge waiting for the next weekly debit after an earlier week's debit cleared", async () => {
+      const { rentalId } = await outForThreeWeeks();
+      await payCash(rentalId, RENT_CENTS);
+      const lineId = await addOldCleaning(rentalId, NEXT_DEBIT, 120_00);
+      const second = await debitWeekTwo(rentalId);
+      expect(second.amountCents).toBe(RENT_CENTS);
+      await deliver(stripe.settleDebit(second.stripePaymentIntentId!, true));
+      await giveNotice(lineId);
+      await runAt(new Date());
+      expect(await partsFor(rentalId, lineId)).toEqual([
+        expect.objectContaining({ instalment: 1, amountCents: 120_00, leftOutReason: null }),
+      ]);
+      expect((await debitsOf(rentalId)).map((debit) => debit.amountCents).sort()).toEqual([
+        RENT_CENTS,
+        RENT_CENTS + 120_00,
+      ]);
+    });
+
+    it("leaves a week waiting while money on its way covers it, and debits it if that money bounces", async () => {
+      const { rentalId } = await outForThreeWeeks();
+      const second = await debitWeekTwo(rentalId);
+      // Weeks 1 and 2 are then paid by hand while week 2's debit is still at the bank.
+      await payCash(rentalId, 2 * RENT_CENTS);
+      await runAt(new Date());
+      // $350 owing (week 3) and $350 on its way: nothing is asked for, and week 3 is not closed.
+      expect(await debitsOf(rentalId)).toHaveLength(1);
+      expect(await partsOf(rentalId)).toHaveLength(1);
+
+      await deliver(stripe.settleDebit(second.stripePaymentIntentId!, false));
+      await runAt(soon());
+      const debits = await debitsOf(rentalId);
+      expect(debits).toHaveLength(2);
+      const third = debits.find((debit) => debit.id !== second.id)!;
+      expect(third).toMatchObject({ status: "pending", amountCents: RENT_CENTS });
+      expect(third.periodStartsAt!.getTime()).toBe(second.periodStartsAt!.getTime() + WEEK_MS);
+    });
+
+    it("closes that week as paid when the money on its way arrives instead", async () => {
+      const { rentalId } = await outForThreeWeeks();
+      const second = await debitWeekTwo(rentalId);
+      await payCash(rentalId, 2 * RENT_CENTS);
+      await deliver(stripe.settleDebit(second.stripePaymentIntentId!, true));
+      await runAt(new Date());
+      expect(await debitsOf(rentalId)).toHaveLength(1);
+      expect((await partsOf(rentalId)).at(-1)).toMatchObject({
+        paymentId: null,
+        amountCents: 0,
+        leftOutReason: "nothing_owing",
+      });
+      expect((await ledgerOf(rentalId)).balanceCents).toBe(0);
+    });
+
+    it("keeps a closed week closed when the payment that covered it is taken back", async () => {
+      const { rentalId } = await rentalOut();
+      await payCash(rentalId, 2 * RENT_CENTS);
+      await runAt(new Date());
+      expect(await partsOf(rentalId)).toHaveLength(1);
+      const cash = (await ledgerOf(rentalId)).lines.find((line) => line.kind === "payment")!;
+      const reversed = await reverseLine(
+        web.db,
+        actor,
+        { rentalId, lineId: cash.id },
+        { note: "Cheque bounced" },
+        "2026-11-10",
+      );
+      expect(reversed.status).toBe("saved");
+      // The week's rent is owing again, and stays owing: its turn has been and gone.
+      expect((await ledgerOf(rentalId)).balanceCents).toBe(2 * RENT_CENTS);
+      await runAt(soon());
+      expect(await debitsOf(rentalId)).toEqual([]);
+      expect(await partsOf(rentalId)).toHaveLength(1);
+    });
+
+    it("keeps a closed week closed when an older charge is added afterwards", async () => {
+      const { rentalId } = await rentalOut();
+      await payCash(rentalId, 2 * RENT_CENTS);
+      await runAt(new Date());
+      // Dated before week 2, so counted oldest first the cash now pays it and leaves the week owing.
+      await addOldCleaning(rentalId, INVOICE_ONLY, 120_00);
+      await runAt(soon());
+      expect(await debitsOf(rentalId)).toEqual([]);
+      expect(await partsOf(rentalId)).toHaveLength(1);
+    });
+
+    it("closes a week once when two runs meet", async () => {
+      const { rentalId } = await rentalOut();
+      await payCash(rentalId, 2 * RENT_CENTS);
+      const now = new Date();
+      await Promise.all([runAt(now), runAt(now)]);
+      expect(await debitsOf(rentalId)).toEqual([]);
+      expect(await partsOf(rentalId)).toHaveLength(1);
+    });
+
+    it("closes a week with under 50c left as too small, not as paid", async () => {
+      const { rentalId } = await rentalOut();
+      await payCash(rentalId, 2 * RENT_CENTS - 49);
+      await runAt(new Date());
+      expect(await debitsOf(rentalId)).toEqual([]);
+      expect(await partsOf(rentalId)).toEqual([
+        expect.objectContaining({ paymentId: null, leftOutReason: "under_minimum" }),
+      ]);
+    });
+
+    it('never closes a paid "Debit on [date]" charge before its date', async () => {
+      const { rentalId } = await rentalOut();
+      const own = await addCleaning(rentalId, {
+        plan: "own_debit",
+        weeks: null,
+        isStripeReady: true,
+      });
+      await giveNotice(own, 1);
+      await payCash(rentalId, 2 * RENT_CENTS + 120_00);
+      await runAt(new Date());
+      expect(await partsFor(rentalId, own)).toEqual([]);
+      // Its day comes.
+      await notices.ageNotice(own, 1);
+      await runAt(soon());
+      expect(await partsFor(rentalId, own)).toEqual([
+        expect.objectContaining({ paymentId: null, leftOutReason: "nothing_owing" }),
+      ]);
+      expect(await debitsOf(rentalId)).toEqual([]);
+    });
+
+    it("still closes a paid week when its one-off part is refused, as by a clock running ahead", async () => {
+      const { rentalId } = await rentalOut();
+      const lineId = await addCleaning(rentalId, NEXT_DEBIT);
+      await giveNotice(lineId);
+      await payCash(rentalId, 2 * RENT_CENTS);
+      // Ten minutes ahead of the database: the one-off part is refused, the week is dealt with alone.
+      await runAt(new Date(Date.now() + 10 * MINUTE_MS));
+      expect(await debitsOf(rentalId)).toEqual([]);
+      expect(await partsOf(rentalId)).toEqual([
+        expect.objectContaining({ paymentId: null, leftOutReason: "nothing_owing" }),
+      ]);
+      expect(await partsFor(rentalId, lineId)).toEqual([]);
     });
   });
 

@@ -1,4 +1,5 @@
 import {
+  DEBIT_LEFT_OUT_REASON_LABELS,
   debitFailureText,
   debitPlanLabelOn,
   DIRECT_DEBIT_STATE_LABELS,
@@ -30,6 +31,7 @@ import {
   isWaitingForDebit,
   loadRentalDebitState,
   type ChargePlanRow,
+  type LeftOutPartRow,
   type RentalDebitState,
 } from "../../../lib/debits/rental-debits";
 import { appPaymentsLinkDependencies } from "../../../lib/payments/app-payments-links";
@@ -136,7 +138,7 @@ function debitTitle(debit: RentalDebitRow, timeZone: string): string {
  */
 function WaitingDebit({ plan, today }: { plan: ChargePlanRow; today: string }) {
   const parts =
-    plan.plan === "split" ? ` · ${(plan.weeks ?? 0) - plan.partsDebited} weekly parts left` : "";
+    plan.plan === "split" ? ` · ${(plan.weeks ?? 0) - plan.partsDealtWith} weekly parts left` : "";
   return (
     <RecordItem
       title={`One-off charge · ${plan.description}`}
@@ -156,39 +158,73 @@ function WaitingDebit({ plan, today }: { plan: ChargePlanRow; today: string }) {
 }
 
 /**
- * Every debit the business asked Stripe for on this rental, newest first,
- * after the one-off charges still waiting for theirs.
+ * A rent week or one-off charge that was never debited because nothing was
+ * left to take for it when its turn came (paid another way): said plainly,
+ * so a week with no debit is never a puzzle.
+ */
+function LeftOutPart({ part, timeZone }: { part: LeftOutPartRow; timeZone: string }) {
+  return (
+    <RecordItem
+      title={
+        part.weekStartsAt
+          ? `${PAYMENT_PURPOSE_LABELS.scheduled_debit} · week from ${formatDateTimeInTimeZone(part.weekStartsAt, timeZone)}`
+          : `One-off charge · ${part.description}`
+      }
+      aside={<Badge>Not debited</Badge>}
+      details={
+        <>
+          {part.reason ? <span>{DEBIT_LEFT_OUT_REASON_LABELS[part.reason]}</span> : null}
+          <span>Checked {formatDateTimeInTimeZone(part.leftOutAt, timeZone)}</span>
+        </>
+      }
+    />
+  );
+}
+
+function DebitRecord({ debit, timeZone }: { debit: RentalDebitRow; timeZone: string }) {
+  return (
+    <RecordItem
+      title={debitTitle(debit, timeZone)}
+      amount={formatCents(debit.amountCents)}
+      details={
+        <>
+          <span>{PAYMENT_STATUS_LABELS[debit.status]}</span>
+          <span>Asked for {formatDateTimeInTimeZone(debit.requestedAt, timeZone)}</span>
+          {debit.feeCents !== null ? <span>Stripe fee {formatCents(debit.feeCents)}</span> : null}
+          {debit.status === "failed" ? <span>{debitFailureText(debit.failureCode)}</span> : null}
+        </>
+      }
+    />
+  );
+}
+
+/**
+ * Every debit the business asked Stripe for on this rental and every part
+ * it left out, newest first, after the one-off charges still waiting for
+ * theirs.
  */
 function DebitRecords(props: { state: RentalDebitState; timeZone: string }) {
-  const { debits } = props.state;
+  const { debits, leftOut } = props.state;
   const waiting = props.state.plans.filter(isWaitingForDebit);
-  if (debits.length === 0 && waiting.length === 0) {
+  if (debits.length === 0 && waiting.length === 0 && leftOut.length === 0) {
     return null;
   }
+  const records = [
+    ...debits.map((debit) => ({
+      at: debit.requestedAt,
+      item: <DebitRecord key={debit.id} debit={debit} timeZone={props.timeZone} />,
+    })),
+    ...leftOut.map((part) => ({
+      at: part.leftOutAt,
+      item: <LeftOutPart key={part.id} part={part} timeZone={props.timeZone} />,
+    })),
+  ].sort((first, second) => second.at.getTime() - first.at.getTime());
   return (
     <RecordList label="Debits from the Renter's bank">
       {waiting.map((plan) => (
         <WaitingDebit key={plan.ledgerLineId} plan={plan} today={props.state.notice.today} />
       ))}
-      {debits.map((debit) => (
-        <RecordItem
-          key={debit.id}
-          title={debitTitle(debit, props.timeZone)}
-          amount={formatCents(debit.amountCents)}
-          details={
-            <>
-              <span>{PAYMENT_STATUS_LABELS[debit.status]}</span>
-              <span>Asked for {formatDateTimeInTimeZone(debit.requestedAt, props.timeZone)}</span>
-              {debit.feeCents !== null ? (
-                <span>Stripe fee {formatCents(debit.feeCents)}</span>
-              ) : null}
-              {debit.status === "failed" ? (
-                <span>{debitFailureText(debit.failureCode)}</span>
-              ) : null}
-            </>
-          }
-        />
-      ))}
+      {records.map((record) => record.item)}
     </RecordList>
   );
 }
@@ -287,6 +323,7 @@ export async function PaymentsCard(props: {
   const hasRecords =
     payments.payments.length > 0 ||
     debits.debits.length > 0 ||
+    debits.leftOut.length > 0 ||
     debits.plans.some(isWaitingForDebit) ||
     payments.directDebit !== "not_set_up";
   if (!hasRecords) {

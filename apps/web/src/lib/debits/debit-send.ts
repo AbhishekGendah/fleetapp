@@ -1,6 +1,8 @@
 import { debitDescription, describeErrorForLog } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import {
+  debitItems,
+  ledgerLines,
   operators,
   paymentMandates,
   payments,
@@ -18,6 +20,31 @@ import type { ReservedDebit } from "./debit-reserve";
 
 /** What came of asking Stripe for a debit. */
 export type DebitSendResult = "sent" | "refused" | "no_answer" | "not_sendable";
+
+/**
+ * Whether a week's debit takes any of the week's rent. One that takes only
+ * one-off charges (the rent was already paid) is described to the Renter as
+ * charges, never as rent. A debit from before its parts were recorded
+ * (none at all) is the week's rent.
+ */
+async function takesRent(
+  tx: AnyTransaction,
+  operatorId: string,
+  paymentId: string,
+): Promise<boolean> {
+  const parts = await tx
+    .select({ weekStartsAt: ledgerLines.periodStartsAt })
+    .from(debitItems)
+    .innerJoin(
+      ledgerLines,
+      and(
+        eq(ledgerLines.id, debitItems.ledgerLineId),
+        eq(ledgerLines.operatorId, debitItems.operatorId),
+      ),
+    )
+    .where(and(eq(debitItems.operatorId, operatorId), eq(debitItems.paymentId, paymentId)));
+  return parts.length === 0 || parts.some((part) => part.weekStartsAt !== null);
+}
 
 /**
  * What Stripe is asked for, from our reserved row: the Renter's customer,
@@ -62,9 +89,10 @@ async function debitRequestOf(
   if (!row?.requestedAt) {
     return null;
   }
-  const debit = row.periodStartsAt
-    ? ({ kind: "rent", weekStartsAt: row.periodStartsAt } as const)
-    : ({ kind: "one_off", requestedAt: row.requestedAt } as const);
+  const debit =
+    row.periodStartsAt && (await takesRent(tx, operatorId, paymentId))
+      ? ({ kind: "rent", weekStartsAt: row.periodStartsAt } as const)
+      : ({ kind: "one_off", requestedAt: row.requestedAt } as const);
   return {
     paymentId,
     customerId: row.customerId,

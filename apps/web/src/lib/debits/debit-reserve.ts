@@ -3,10 +3,7 @@ import {
   isCheckViolation,
   isWithinNotice,
   isRentWeekDebitable,
-  ledgerBalanceCents,
   rentWeekCents,
-  scheduledDebitCents,
-  type PeriodLedgerLine,
 } from "@fleetapp/core";
 import { recordActivity } from "@fleetapp/db/activity";
 import type { AnyTransaction } from "@fleetapp/db/client";
@@ -16,55 +13,26 @@ import {
   debitItems,
   debitNotices,
   debitPlans,
-  ledgerLines,
   payments,
   rentals,
 } from "@fleetapp/db/schema";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
 
 import { currentNoticeOf, NOTICE_OF_PLAN, PLAN_NOTICE_COLUMNS } from "./plan-notices";
-import {
-  debitsResumedAt,
-  pendingDebitCents,
-  stripeCustomerOf,
-  usableMandateOf,
-} from "./debit-queries";
+import { debitsResumedAt, stripeCustomerOf, usableMandateOf } from "./debit-queries";
+import { debitRoomOf, type DebitLedgerLine, type DebitPart, type DebitRoom } from "./debit-room";
 
 const SYSTEM_ACTOR = { type: "system", id: null } as const;
 
-/** One part of what a debit takes: a charge line (or one instalment of a split). */
-interface PlannedItem {
-  ledgerLineId: string;
-  instalment: number;
-  amountCents: number;
-}
-
-type RentalLine = PeriodLedgerLine & { isCorrection: boolean };
-
-async function rentalLines(
+/**
+ * How many parts of each of the rental's charges are dealt with: in a debit,
+ * or left out of one for good (nothing was left to take for it).
+ */
+async function partsDealtWith(
   tx: AnyTransaction,
   operatorId: string,
   rentalId: string,
-): Promise<RentalLine[]> {
-  return tx
-    .select({
-      id: ledgerLines.id,
-      kind: ledgerLines.kind,
-      amountCents: ledgerLines.amountCents,
-      reversesId: ledgerLines.reversesId,
-      periodStartsAt: ledgerLines.periodStartsAt,
-      isCorrection: ledgerLines.isCorrection,
-    })
-    .from(ledgerLines)
-    .where(and(eq(ledgerLines.operatorId, operatorId), eq(ledgerLines.rentalId, rentalId)));
-}
-
-/** How many parts of each of the rental's charges are already in a debit. */
-async function partsDebited(
-  tx: AnyTransaction,
-  operatorId: string,
-  rentalId: string,
-): Promise<Map<string, number>> {
+): Promise<ReadonlyMap<string, number>> {
   const rows = await tx
     .select({ lineId: debitItems.ledgerLineId, parts: sql<number>`count(*)`.mapWith(Number) })
     .from(debitItems)
@@ -84,6 +52,7 @@ async function noticedPlans(
   operatorId: string,
   rentalId: string,
   today: string,
+  dealtWith: ReadonlyMap<string, number>,
 ) {
   const plans = await tx
     .select({
@@ -95,57 +64,40 @@ async function noticedPlans(
     .from(debitPlans)
     .leftJoin(debitNotices, NOTICE_OF_PLAN)
     .where(and(eq(debitPlans.operatorId, operatorId), eq(debitPlans.rentalId, rentalId)));
-  const debited = await partsDebited(tx, operatorId, rentalId);
   return plans.filter((plan) => {
-    const done = debited.get(plan.lineId) ?? 0;
+    const done = dealtWith.get(plan.lineId) ?? 0;
     return isWithinNotice(currentNoticeOf(plan, done, today), done + 1, today);
   });
 }
 
+type NoticedPlan = Awaited<ReturnType<typeof noticedPlans>>[number];
+
 /**
  * The one-off charges planned for the next weekly debit, and the next
- * instalment of each split, inside their notice: a charge
- * reversed before it is debited drops out (its reversal stands on the ledger).
+ * instalment of each split, inside their notice, oldest charge first: a
+ * charge reversed before it is debited drops out (its reversal stands on
+ * the ledger).
  */
-async function oneOffItemsDue(
-  tx: AnyTransaction,
-  operatorId: string,
-  rentalId: string,
-  lines: readonly RentalLine[],
-  today: string,
-): Promise<PlannedItem[]> {
-  const plans = await noticedPlans(tx, operatorId, rentalId, today);
-  const debited = await partsDebited(tx, operatorId, rentalId);
+function oneOffPartsDue(
+  plans: readonly NoticedPlan[],
+  lines: readonly DebitLedgerLine[],
+  dealtWith: ReadonlyMap<string, number>,
+): DebitPart[] {
   const reversed = new Set(lines.flatMap((line) => (line.reversesId ? [line.reversesId] : [])));
-  const amounts = new Map(lines.map((line) => [line.id, line.amountCents]));
-  return plans.flatMap((plan): PlannedItem[] => {
-    const amountCents = amounts.get(plan.lineId);
-    const done = debited.get(plan.lineId) ?? 0;
-    if (amountCents === undefined || reversed.has(plan.lineId)) {
+  const plansByLine = new Map(plans.map((plan) => [plan.lineId, plan]));
+  return lines.flatMap((line): DebitPart[] => {
+    const plan = plansByLine.get(line.id);
+    const done = dealtWith.get(line.id) ?? 0;
+    if (!plan || reversed.has(line.id)) {
       return [];
     }
     if (plan.plan === "next_debit" && done === 0) {
-      return [{ ledgerLineId: plan.lineId, instalment: 1, amountCents }];
+      return [{ ledgerLineId: line.id, instalment: 1, plannedCents: line.amountCents }];
     }
     const shares =
-      plan.plan === "split" && plan.weeks ? instalmentShares(amountCents, plan.weeks) : [];
+      plan.plan === "split" && plan.weeks ? instalmentShares(line.amountCents, plan.weeks) : [];
     const next = shares[done];
-    return next ? [{ ledgerLineId: plan.lineId, instalment: done + 1, amountCents: next }] : [];
-  });
-}
-
-/** What the debit can take: what is planned, capped at what is owing on the rental less what is pending. */
-async function cappedCents(
-  tx: AnyTransaction,
-  operatorId: string,
-  rentalId: string,
-  plannedCents: number,
-  lines: readonly RentalLine[],
-): Promise<number> {
-  return scheduledDebitCents({
-    plannedCents,
-    owingCents: ledgerBalanceCents(lines),
-    pendingCents: await pendingDebitCents(tx, operatorId, rentalId),
+    return next ? [{ ledgerLineId: line.id, instalment: done + 1, plannedCents: next }] : [];
   });
 }
 
@@ -168,17 +120,82 @@ export interface ReservedDebit {
   rentalId: string;
 }
 
+/** What a debit is asked with, apart from its amount: the total of its parts. */
+type DebitDetails = Omit<
+  typeof payments.$inferInsert,
+  "operatorId" | "method" | "status" | "amountCents"
+>;
+
 /**
- * Reserves the debit with its items: the payments row (pending, no Stripe
- * ID yet, the direct debit it will use) and what it was planned from. The
- * one-per-week rule refuses a second for the same week, so two runs can't
- * both reserve it (rule 20): then nothing is reserved here.
+ * Deals with these parts, once: each takes what is left for its own charge
+ * (docs/plans/money-fixes-before-slice-6.md, part 1) and is recorded at
+ * that amount in one debit, reserved here before Stripe is asked (the
+ * payments row: pending, no Stripe ID yet, the direct debit it will use).
+ * A part with nothing left to take is recorded as left out, with no debit
+ * and why, and logged: it is never looked at again, so a charge added later
+ * is not collected under its name. A part held back only by money on its
+ * way for something else is not recorded at all: it is looked at again
+ * next time. The one-per-week rule refuses a second debit for the same
+ * week, so two runs can't both reserve it (rule 20): then nothing is
+ * recorded here. Null when no debit was reserved.
  */
+async function reserveParts(
+  tx: AnyTransaction,
+  operatorId: string,
+  debit: DebitDetails,
+  parts: readonly DebitPart[],
+  room: DebitRoom,
+): Promise<ReservedDebit | null> {
+  const outcomes = room.outcomes(parts);
+  const taken = parts.flatMap((part, index) => {
+    const outcome = outcomes[index];
+    return outcome?.kind === "taken" ? [{ ...part, amountCents: outcome.cents }] : [];
+  });
+  const leftOut = parts.flatMap((part, index) => {
+    const outcome = outcomes[index];
+    return outcome?.kind === "left_out" ? [{ ...part, reason: outcome.reason }] : [];
+  });
+  const amountCents = taken.reduce((total, part) => total + part.amountCents, 0);
+  const reserved =
+    amountCents > 0 ? await insertDebit(tx, operatorId, { ...debit, amountCents }) : null;
+  if (amountCents > 0 && !reserved) {
+    return null;
+  }
+  const partOf = (part: DebitPart) => ({
+    operatorId,
+    rentalId: debit.rentalId,
+    ledgerLineId: part.ledgerLineId,
+    instalment: part.instalment,
+  });
+  const rows = [
+    ...taken.map((part) => ({
+      ...partOf(part),
+      paymentId: reserved?.id ?? null,
+      amountCents: part.amountCents,
+    })),
+    ...leftOut.map((part) => ({ ...partOf(part), amountCents: 0, leftOutReason: part.reason })),
+  ];
+  if (rows.length > 0) {
+    await tx.insert(debitItems).values(rows);
+  }
+  for (const part of leftOut) {
+    await recordActivity(tx, {
+      operatorId,
+      actor: SYSTEM_ACTOR,
+      entityType: ACTIVITY_ENTITY_TYPES.ledgerLine,
+      entityId: part.ledgerLineId,
+      action: ACTIVITY_ACTIONS.leftOutOfDebit,
+      valuesAfter: { rentalId: debit.rentalId, instalment: part.instalment, reason: part.reason },
+    });
+  }
+  return reserved;
+}
+
+/** The debit's own row, logged; none when the one-per-week rule refuses it. */
 async function insertDebit(
   tx: AnyTransaction,
   operatorId: string,
-  debit: Omit<typeof payments.$inferInsert, "operatorId" | "method" | "status">,
-  items: readonly PlannedItem[],
+  debit: DebitDetails & { amountCents: number },
 ): Promise<ReservedDebit | null> {
   const [reserved] = await tx
     .insert(payments)
@@ -187,17 +204,6 @@ async function insertDebit(
     .returning({ id: payments.id, rentalId: payments.rentalId });
   if (!reserved) {
     return null;
-  }
-  const parts = items.filter((item) => item.amountCents > 0);
-  if (parts.length > 0) {
-    await tx.insert(debitItems).values(
-      parts.map((item) => ({
-        ...item,
-        operatorId,
-        rentalId: reserved.rentalId,
-        paymentId: reserved.id,
-      })),
-    );
   }
   await recordActivity(tx, {
     operatorId,
@@ -239,13 +245,36 @@ async function debitableRental(tx: AnyTransaction, operatorId: string, rentalId:
 }
 
 /**
+ * The rent week to debit now, if any: the one that started in the last 7
+ * days (not the first, not one begun while paused) and is not dealt with yet.
+ */
+function rentWeekDue(
+  lines: readonly DebitLedgerLine[],
+  dealtWith: ReadonlyMap<string, number>,
+  times: { handedOverAt: Date; now: Date; resumedAt: Date | null },
+): { id: string; startsAt: Date } | null {
+  for (const line of lines) {
+    const isOpenWeek =
+      line.kind === "charge" &&
+      !line.isCorrection &&
+      line.periodStartsAt !== null &&
+      !dealtWith.has(line.id) &&
+      isRentWeekDebitable({ weekStartsAt: line.periodStartsAt, ...times });
+    if (isOpenWeek && line.periodStartsAt) {
+      return { id: line.id, startsAt: line.periodStartsAt };
+    }
+  }
+  return null;
+}
+
+/**
  * The week's debit for one long-term rental that is out, with the rental
- * already locked by the caller: the rent week that started in the last 7
- * days (not the first, not one begun while paused) and has no debit yet,
- * plus the one-off charges due with it (their notice date come by `today`,
- * the business's day), capped at what is owing less what is pending,
- * skipped under 50c. Only the scheduled amount, never the whole balance
- * (design 06). Null when there is nothing to debit.
+ * already locked by the caller: the rent week due now, plus the one-off
+ * charges due with it (their notice date come by `today`, the business's
+ * day). Each part takes only what is left for its own charge; nothing
+ * under 50c. Only the scheduled amount, never the whole balance (design
+ * 06). A week with nothing left to take is closed all the same, so it is
+ * dealt with once. Null when no debit was reserved.
  */
 export async function reserveWeeklyDebit(
   tx: AnyTransaction,
@@ -253,72 +282,67 @@ export async function reserveWeeklyDebit(
   rentalId: string,
   clock: { now: Date; today: string },
 ): Promise<ReservedDebit | null> {
-  const { now, today } = clock;
   const rental = await debitableRental(tx, operatorId, rentalId);
   const mandate = rental ? await debitableMandateOf(tx, operatorId, rental.renterId) : null;
   if (!rental || !mandate) {
     return null;
   }
-  const lines = await rentalLines(tx, operatorId, rentalId);
-  const resumedAt = await debitsResumedAt(tx, operatorId, rentalId);
-  const week = lines.find(
-    (line) =>
-      line.kind === "charge" &&
-      !line.isCorrection &&
-      line.periodStartsAt !== null &&
-      isRentWeekDebitable({
-        weekStartsAt: line.periodStartsAt,
-        handedOverAt: rental.handedOverAt,
-        now,
-        resumedAt,
-      }),
-  );
-  if (!week?.periodStartsAt) {
+  const room = await debitRoomOf(tx, operatorId, rentalId);
+  const dealtWith = await partsDealtWith(tx, operatorId, rentalId);
+  const week = rentWeekDue(room.lines, dealtWith, {
+    handedOverAt: rental.handedOverAt,
+    now: clock.now,
+    resumedAt: await debitsResumedAt(tx, operatorId, rentalId),
+  });
+  if (!week) {
     return null;
   }
-  const rentItem = {
-    ledgerLineId: week.id,
-    instalment: 1,
-    amountCents: rentWeekCents(lines, week.periodStartsAt),
-  };
-  const reserve = async (on: AnyTransaction, items: readonly PlannedItem[]) => {
-    const plannedCents = items.reduce((total, item) => total + item.amountCents, 0);
-    const amountCents = await cappedCents(on, operatorId, rentalId, plannedCents, lines);
-    if (amountCents === 0) {
-      return null;
-    }
-    return insertDebit(
-      on,
-      operatorId,
-      {
-        renterId: rental.renterId,
-        rentalId,
-        purpose: "scheduled_debit",
-        amountCents,
-        mandateId: mandate.id,
-        periodStartsAt: week.periodStartsAt,
-        requestedAt: now,
-      },
-      items,
-    );
-  };
-  const oneOffs = await oneOffItemsDue(tx, operatorId, rentalId, lines, today);
-  if (oneOffs.length === 0) {
-    return reserve(tx, [rentItem]);
+  const plans = await noticedPlans(tx, operatorId, rentalId, clock.today, dealtWith);
+  return reserveWeekParts(tx, operatorId, room, {
+    debit: {
+      renterId: rental.renterId,
+      rentalId,
+      purpose: "scheduled_debit",
+      mandateId: mandate.id,
+      periodStartsAt: week.startsAt,
+      requestedAt: clock.now,
+    },
+    rentPart: {
+      ledgerLineId: week.id,
+      instalment: 1,
+      plannedCents: rentWeekCents(room.lines, week.startsAt),
+    },
+    oneOffs: oneOffPartsDue(plans, room.lines, dealtWith),
+  });
+}
+
+/**
+ * A week's debit reserved from its parts: the rent first, then the one-off
+ * charges, oldest first, so when the whole rental's ceiling bites the
+ * week's rent is kept and the newest one-off gives way first. A one-off
+ * part the database refuses (its notice, or a clock running ahead) drops
+ * out on its own: the week's rent is still debited.
+ */
+async function reserveWeekParts(
+  tx: AnyTransaction,
+  operatorId: string,
+  room: DebitRoom,
+  week: { debit: DebitDetails; rentPart: DebitPart; oneOffs: readonly DebitPart[] },
+): Promise<ReservedDebit | null> {
+  if (week.oneOffs.length === 0) {
+    return reserveParts(tx, operatorId, week.debit, [week.rentPart], room);
   }
-  // A one-off part the database refuses (its notice, or a clock running
-  // ahead) drops out on its own: the week's rent is still debited.
   const withOneOffs = await unlessRefused(tx, (savepoint) =>
-    reserve(savepoint, [rentItem, ...oneOffs]),
+    reserveParts(savepoint, operatorId, week.debit, [week.rentPart, ...week.oneOffs], room),
   );
   if (withOneOffs !== REFUSED) {
     return withOneOffs;
   }
   console.error("A week's one-off parts were refused; its rent is debited alone", {
     operatorId,
-    rentalId,
+    rentalId: week.debit.rentalId,
   });
-  return reserve(tx, [rentItem]);
+  return reserveParts(tx, operatorId, week.debit, [week.rentPart], room);
 }
 
 /** What `unlessRefused` gives back when the database refused the work by a check. */
@@ -346,10 +370,11 @@ async function unlessRefused<Result>(
 /**
  * The rental's "Debit on [date]" charges whose day has come, each debited on
  * its own by the nightly run (never at once: docs/plans/one-off-charge-notice.md),
- * with the rental already locked by the caller: its amount, capped at what
- * is owing less what is pending. None when the Renter has no usable direct
- * debit; a charge reversed, already in a debit, or with nothing left to
- * take is left. The rental must not be paused (the caller checks).
+ * with the rental already locked by the caller: what is left to take for
+ * the charge itself. None when the Renter has no usable direct debit; a
+ * charge reversed or already dealt with is left, and one with nothing left
+ * to take is closed without a debit. The rental must not be paused (the
+ * caller checks).
  */
 export async function reserveNoticedOwnDebits(
   tx: AnyTransaction,
@@ -357,8 +382,9 @@ export async function reserveNoticedOwnDebits(
   rental: { id: string; renterId: string },
   clock: { now: Date; today: string },
 ): Promise<ReservedDebit[]> {
-  const plans = (await noticedPlans(tx, operatorId, rental.id, clock.today)).filter(
-    (plan) => plan.plan === "own_debit",
+  const dealtWith = await partsDealtWith(tx, operatorId, rental.id);
+  const plans = (await noticedPlans(tx, operatorId, rental.id, clock.today, dealtWith)).filter(
+    (plan) => plan.plan === "own_debit" && !dealtWith.has(plan.lineId),
   );
   const mandate =
     plans.length > 0 ? await debitableMandateOf(tx, operatorId, rental.renterId) : null;
@@ -383,7 +409,7 @@ export async function reserveNoticedOwnDebits(
   return reserved;
 }
 
-/** One "Debit on [date]" charge reserved on its own, read afresh so the cap counts the ones before it. */
+/** One "Debit on [date]" charge dealt with on its own, read afresh so its room counts the ones before it. */
 async function reserveOwnDebit(
   tx: AnyTransaction,
   operatorId: string,
@@ -392,28 +418,23 @@ async function reserveOwnDebit(
   ledgerLineId: string,
   now: Date,
 ): Promise<ReservedDebit | null> {
-  const lines = await rentalLines(tx, operatorId, rental.id);
-  const charge = lines.find((line) => line.id === ledgerLineId && line.kind === "charge");
-  const isReversed = lines.some((line) => line.reversesId === ledgerLineId);
-  const isDebited = (await partsDebited(tx, operatorId, rental.id)).has(ledgerLineId);
-  if (!charge || isReversed || isDebited) {
+  const room = await debitRoomOf(tx, operatorId, rental.id);
+  const charge = room.lines.find((line) => line.id === ledgerLineId && line.kind === "charge");
+  const isReversed = room.lines.some((line) => line.reversesId === ledgerLineId);
+  if (!charge || isReversed) {
     return null;
   }
-  const amountCents = await cappedCents(tx, operatorId, rental.id, charge.amountCents, lines);
-  if (amountCents === 0) {
-    return null;
-  }
-  return insertDebit(
+  return reserveParts(
     tx,
     operatorId,
     {
       renterId: rental.renterId,
       rentalId: rental.id,
       purpose: "one_off_debit",
-      amountCents,
       mandateId: mandate.id,
       requestedAt: now,
     },
-    [{ ledgerLineId, instalment: 1, amountCents: charge.amountCents }],
+    [{ ledgerLineId, instalment: 1, plannedCents: charge.amountCents }],
+    room,
   );
 }

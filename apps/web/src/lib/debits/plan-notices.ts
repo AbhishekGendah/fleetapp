@@ -1,16 +1,15 @@
 import {
   instalmentShares,
   isNoticeLapsed,
-  ledgerBalanceCents,
-  scheduledDebitCents,
   type ChargeNoticeTerms,
   type DebitCollectionPlan,
 } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
-import { debitNotices, debitPlans, ledgerLines } from "@fleetapp/db/schema";
-import { and, eq } from "drizzle-orm";
+import { qualified } from "@fleetapp/db/qualified";
+import { debitItems, debitNotices, debitPlans } from "@fleetapp/db/schema";
+import { and, eq, sql } from "drizzle-orm";
 
-import { pendingDebitCents } from "./debit-queries";
+import { debitRoomOf } from "./debit-room";
 
 /**
  * A one-off charge's plan's current notice (docs/plans/one-off-charge-notice.md):
@@ -29,6 +28,15 @@ export const PLAN_NOTICE_COLUMNS = {
   partsBefore: debitNotices.partsBefore,
 };
 
+/**
+ * How many parts of a plan's charge are dealt with (in a debit, or left out
+ * of one with nothing left to take), for a query that selects from the
+ * plans: within the plan's own business (rule 1).
+ */
+export const PARTS_DEALT_WITH = sql<number>`(select count(*) from ${debitItems}
+  where ${qualified(debitItems.ledgerLineId)} = ${qualified(debitPlans.ledgerLineId)}
+    and ${qualified(debitItems.operatorId)} = ${qualified(debitPlans.operatorId)})`.mapWith(Number);
+
 /** A plan's notice as selected with PLAN_NOTICE_COLUMNS (all null when it has none). */
 export interface SelectedNotice {
   noticeId: string | null;
@@ -43,7 +51,7 @@ export interface SelectedNotice {
  */
 export function currentNoticeOf(
   selected: SelectedNotice,
-  partsDebited: number,
+  partsDealtWith: number,
   today: string,
 ): (ChargeNoticeTerms & { id: string }) | null {
   if (!selected.noticeId || !selected.noticeDate || selected.partsBefore === null) {
@@ -54,42 +62,34 @@ export function currentNoticeOf(
     noticeDate: selected.noticeDate,
     partsBefore: selected.partsBefore,
   };
-  return isNoticeLapsed(notice, partsDebited + 1, today) ? null : notice;
+  return isNoticeLapsed(notice, partsDealtWith + 1, today) ? null : notice;
 }
 
 /** What a planned charge's next part would take: the whole charge, or a split's next share. */
 export function nextPartCents(
-  plan: { plan: DebitCollectionPlan; weeks: number | null; partsDebited: number },
+  plan: { plan: DebitCollectionPlan; weeks: number | null; partsDealtWith: number },
   amountCents: number,
 ): number {
   if (plan.plan !== "split") {
-    return plan.partsDebited === 0 ? amountCents : 0;
+    return plan.partsDealtWith === 0 ? amountCents : 0;
   }
-  return instalmentShares(amountCents, plan.weeks ?? 0)[plan.partsDebited] ?? 0;
+  return instalmentShares(amountCents, plan.weeks ?? 0)[plan.partsDealtWith] ?? 0;
 }
 
 /**
- * Whether a part of this many cents would take nothing on the rental now:
- * what is owing, less its debits on their way, leaves nothing (or under 50c)
- * for it, as the debit run would cap it. Such a charge is covered (paid
- * another way): no debit, so no notice is emailed for it.
+ * Whether a charge's part of this many cents would take nothing now, as the
+ * debit run would size it: what is still owing on the charge itself, less
+ * what is already on its way, leaves nothing (or under 50c) for it, or
+ * money on its way for something else covers it for now. Such a charge is
+ * covered (paid another way): no debit tonight, so no notice is emailed
+ * for it.
  */
 export async function coveredOnRental(
   tx: AnyTransaction,
   operatorId: string,
   rentalId: string,
-): Promise<(partCents: number) => boolean> {
-  const lines = await tx
-    .select({
-      id: ledgerLines.id,
-      kind: ledgerLines.kind,
-      amountCents: ledgerLines.amountCents,
-      reversesId: ledgerLines.reversesId,
-    })
-    .from(ledgerLines)
-    .where(and(eq(ledgerLines.operatorId, operatorId), eq(ledgerLines.rentalId, rentalId)));
-  const owingCents = ledgerBalanceCents(lines);
-  const pendingCents = await pendingDebitCents(tx, operatorId, rentalId);
-  return (partCents) =>
-    scheduledDebitCents({ plannedCents: partCents, owingCents, pendingCents }) === 0;
+): Promise<(ledgerLineId: string, partCents: number) => boolean> {
+  const room = await debitRoomOf(tx, operatorId, rentalId);
+  return (ledgerLineId, partCents) =>
+    room.outcomes([{ ledgerLineId, plannedCents: partCents }])[0]?.kind !== "taken";
 }

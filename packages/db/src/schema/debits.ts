@@ -1,5 +1,6 @@
 import {
   DEBIT_COLLECTION_PLANS,
+  DEBIT_LEFT_OUT_REASONS,
   MAXIMUM_SPLIT_WEEKS,
   MINIMUM_SPLIT_WEEKS,
   PAYMENT_LINE_REASONS,
@@ -32,6 +33,7 @@ import { users } from "./users";
 
 export const debitCollectionPlanEnum = pgEnum("debit_collection_plan", DEBIT_COLLECTION_PLANS);
 export const paymentLineReasonEnum = pgEnum("payment_line_reason", PAYMENT_LINE_REASONS);
+export const debitLeftOutReasonEnum = pgEnum("debit_left_out_reason", DEBIT_LEFT_OUT_REASONS);
 
 /** A link from a row to a ledger line of the same rental (and business). */
 function ledgerLineLink(
@@ -161,9 +163,13 @@ export const debitNotices = pgTable(
 );
 
 /**
- * What each debit was planned from: a rent week's charge, or a one-off
- * charge (or one instalment of a split). A part goes into one debit only,
- * whatever happens to it. Added to, never changed.
+ * What each debit takes, part by part: a rent week's charge, or a one-off
+ * charge (or one instalment of a split), at the amount asked for it. A part
+ * is dealt with once, whatever happens to it: in one debit, or, when its
+ * turn came and nothing was left to take for it, left out for good (no
+ * debit, nothing taken, and why), so a charge added later is never
+ * collected under its name (docs/plans/money-fixes-before-slice-6.md,
+ * part 1). Added to, never changed.
  */
 export const debitItems = pgTable(
   "debit_items",
@@ -171,11 +177,15 @@ export const debitItems = pgTable(
     ...primaryKeyColumn,
     ...operatorIdColumn,
     rentalId: uuid("rental_id").notNull(),
-    paymentId: uuid("payment_id").notNull(),
+    /** The debit the part is in; none for a part left out. */
+    paymentId: uuid("payment_id"),
     ledgerLineId: uuid("ledger_line_id").notNull(),
     /** 1 for rent and a whole charge; 1 to N for a split's instalments. */
     instalment: integer("instalment").notNull(),
+    /** What the debit asks for this part; nothing for a part left out. */
     amountCents: integer("amount_cents").notNull(),
+    /** Why a part left out was: only for one with no debit. */
+    leftOutReason: debitLeftOutReasonEnum("left_out_reason"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .default(sql`now()`),
@@ -187,7 +197,11 @@ export const debitItems = pgTable(
     unique("debit_items_one_per_part").on(table.ledgerLineId, table.instalment),
     index("debit_items_payment_idx").on(table.operatorId, table.paymentId),
     check("debit_items_instalment", sql`${table.instalment} >= 1`),
-    check("debit_items_amount", sql`${table.amountCents} > 0`),
+    check(
+      "debit_items_amount",
+      sql`(${table.paymentId} is null and ${table.amountCents} = 0 and ${table.leftOutReason} is not null)
+        or (${table.paymentId} is not null and ${table.amountCents} > 0 and ${table.leftOutReason} is null)`,
+    ),
   ],
 );
 

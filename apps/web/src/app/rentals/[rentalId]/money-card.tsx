@@ -187,7 +187,7 @@ export async function MoneyCard(props: {
   const reversedIds = new Set(ledger.lines.flatMap((line) => line.reversesId ?? []));
   const changeablePlans = new Map(
     debits.plans
-      .filter((plan) => plan.partsDebited === 0 && !reversedIds.has(plan.ledgerLineId))
+      .filter((plan) => plan.partsDealtWith === 0 && !reversedIds.has(plan.ledgerLineId))
       .map((plan) => [plan.ledgerLineId, plan]),
   );
   if (!hasMoneyToShow(rental.status, ledger.lines.length)) {

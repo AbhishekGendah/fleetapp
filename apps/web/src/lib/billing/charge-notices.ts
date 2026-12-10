@@ -22,14 +22,12 @@ import {
   ACTIVITY_ACTIONS,
   ACTIVITY_ENTITY_TYPES,
   billingDocuments,
-  debitItems,
   debitNotices,
   debitPlans,
 } from "@fleetapp/db/schema";
-import { qualified } from "@fleetapp/db/qualified";
 import { ROW_LOCK } from "@fleetapp/db/row-lock";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import { lockPaymentRental } from "../bonds/bond-records";
 import { recordEmailTries } from "../contracts/document-copies";
@@ -37,6 +35,7 @@ import { stripeCustomerOf, usableMandateOf } from "../debits/debit-queries";
 import {
   currentNoticeOf,
   NOTICE_OF_PLAN,
+  PARTS_DEALT_WITH,
   PLAN_NOTICE_COLUMNS,
   type SelectedNotice,
 } from "../debits/plan-notices";
@@ -51,7 +50,7 @@ interface ChargePlan extends SelectedNotice {
   id: string;
   plan: DebitCollectionPlan;
   weeks: number | null;
-  partsDebited: number;
+  partsDealtWith: number;
 }
 
 /** A one-off charge on an invoice, with its plan. */
@@ -105,10 +104,7 @@ async function loadInvoiceCharges(
       plan: debitPlans.plan,
       weeks: debitPlans.weeks,
       ...PLAN_NOTICE_COLUMNS,
-      partsDebited: sql<number>`(select count(*) from ${debitItems}
-        where ${qualified(debitItems.ledgerLineId)} = ${qualified(debitPlans.ledgerLineId)})`.mapWith(
-        Number,
-      ),
+      partsDealtWith: PARTS_DEALT_WITH,
     })
     .from(debitPlans)
     .leftJoin(debitNotices, NOTICE_OF_PLAN)
@@ -132,7 +128,7 @@ async function loadInvoiceCharges(
 /** The parts of a charge still to be debited: none once it is all in debits. */
 function partsLeft(plan: ChargePlan): number {
   const parts = plan.plan === "split" ? (plan.weeks ?? 0) : 1;
-  return Math.max(parts - plan.partsDebited, 0);
+  return Math.max(parts - plan.partsDealtWith, 0);
 }
 
 /** A charge that will be debited: planned for a debit, not reversed, with parts still to take. */
@@ -245,8 +241,12 @@ function chargeWordingOf(
       return text;
     }
     const { plan } = charge;
-    const current: ChargeNoticeTerms | null = currentNoticeOf(plan, plan.partsDebited, debit.today);
-    const terms = current ?? { noticeDate: debit.newNoticeDate, partsBefore: plan.partsDebited };
+    const current: ChargeNoticeTerms | null = currentNoticeOf(
+      plan,
+      plan.partsDealtWith,
+      debit.today,
+    );
+    const terms = current ?? { noticeDate: debit.newNoticeDate, partsBefore: plan.partsDealtWith };
     if (!current) {
       noticed.push({
         planId: plan.id,
@@ -254,18 +254,18 @@ function chargeWordingOf(
         plan: plan.plan,
         weeks: plan.weeks,
         noticeDate: terms.noticeDate,
-        partsBefore: plan.partsDebited,
+        partsBefore: plan.partsDealtWith,
       });
     }
     // Stated for the next part, in its own window: a split told again partway gives that part's week.
-    const nextPart = plan.partsDebited + 1;
+    const nextPart = plan.partsDealtWith + 1;
     const window = noticeWindow(terms, nextPart)!;
     debitDays.push(window.from);
     const debitText = chargeDebitNoticeText({
       plan: plan.plan,
       weeks: partsLeft(plan),
       window,
-      isFirstPart: plan.partsDebited === 0,
+      isFirstPart: plan.partsDealtWith === 0,
       accountEnding: debit.accountEnding,
     });
     return debitText ? `${text} ${debitText}` : text;
@@ -302,10 +302,7 @@ async function recordNoticesGiven(
         .select({
           plan: debitPlans.plan,
           weeks: debitPlans.weeks,
-          partsDebited: sql<number>`(select count(*) from ${debitItems}
-            where ${qualified(debitItems.ledgerLineId)} = ${qualified(debitPlans.ledgerLineId)})`.mapWith(
-            Number,
-          ),
+          partsDealtWith: PARTS_DEALT_WITH,
         })
         .from(debitPlans)
         .where(and(eq(debitPlans.operatorId, operatorId), eq(debitPlans.id, notice.planId)))
@@ -313,7 +310,7 @@ async function recordNoticesGiven(
       const isAsStated =
         plan?.plan === notice.plan &&
         plan.weeks === notice.weeks &&
-        plan.partsDebited === notice.partsBefore;
+        plan.partsDealtWith === notice.partsBefore;
       if (!isAsStated) {
         continue;
       }

@@ -142,6 +142,11 @@ export const ACTIVITY_ACTIONS = {
   debitsPaused: "debits_paused",
   debitsResumed: "debits_resumed",
   /**
+   * A part of a debit left out for good when its turn came: nothing was left
+   * to take for its charge (docs/plans/money-fixes-before-slice-6.md, part 1).
+   */
+  leftOutOfDebit: "left_out_of_debit",
+  /**
    * A one-off charge's invoice emailed with its debit stated: its notice date
    * set (docs/plans/one-off-charge-notice.md).
    */

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   debitDescription,
   debitFailureText,
+  debitPartOutcomes,
   debitPlansOffered,
   debitRecoveryStep,
   firstWeekAfterNotice,
@@ -10,8 +11,8 @@ import {
   isRateRise,
   isRentWeekDebitable,
   rentWeekCents,
-  scheduledDebitCents,
   signedRateChangeStartBlock,
+  type DebitPartOutcome,
   type PeriodLedgerLine,
 } from "./weekly-debits";
 
@@ -114,28 +115,104 @@ describe("a rent week's rent as it stands", () => {
   });
 });
 
-describe("the scheduled amount of a debit", () => {
-  it("takes what was planned when that much is owing", () => {
-    expect(scheduledDebitCents({ plannedCents: 350_00, owingCents: 700_00, pendingCents: 0 })).toBe(
-      350_00,
-    );
+describe("what comes of each part of a debit", () => {
+  const rental = { owingCents: 10_000_00, pendingCents: 0 };
+  const rent = { plannedCents: 350_00, owingCents: 350_00, pendingCents: 0 };
+  const taken = (cents: number): DebitPartOutcome => ({ kind: "taken", cents });
+  const PAID: DebitPartOutcome = { kind: "left_out", reason: "nothing_owing" };
+  const TOO_SMALL: DebitPartOutcome = { kind: "left_out", reason: "under_minimum" };
+  const WAITS: DebitPartOutcome = { kind: "waits" };
+
+  it("takes what was planned when that much is owing on the part's own charge", () => {
+    expect(debitPartOutcomes({ parts: [rent], ...rental })).toEqual([taken(350_00)]);
   });
 
-  it("is capped at what is owing less what is pending (the Renter paid cash)", () => {
-    expect(scheduledDebitCents({ plannedCents: 350_00, owingCents: 200_00, pendingCents: 0 })).toBe(
-      200_00,
-    );
+  it("is capped at what is owing on its own charge, whatever else is owing (finding A-05)", () => {
+    // The week's rent was paid another way; $200 is owing for something else.
     expect(
-      scheduledDebitCents({ plannedCents: 350_00, owingCents: 500_00, pendingCents: 350_00 }),
-    ).toBe(150_00);
+      debitPartOutcomes({
+        parts: [{ ...rent, owingCents: 0 }],
+        owingCents: 200_00,
+        pendingCents: 0,
+      }),
+    ).toEqual([PAID]);
+    expect(debitPartOutcomes({ parts: [{ ...rent, owingCents: 100_00 }], ...rental })).toEqual([
+      taken(100_00),
+    ]);
   });
 
-  it("is nothing under 50c, and nothing for a Renter in credit", () => {
-    expect(scheduledDebitCents({ plannedCents: 350_00, owingCents: 49, pendingCents: 0 })).toBe(0);
-    expect(scheduledDebitCents({ plannedCents: 350_00, owingCents: 50, pendingCents: 0 })).toBe(50);
+  it("leaves out what is already on its way for the same charge", () => {
+    const split = { plannedCents: 33_33, owingCents: 100_00, pendingCents: 33_34 };
+    expect(debitPartOutcomes({ parts: [split], ...rental })).toEqual([taken(33_33)]);
+    expect(debitPartOutcomes({ parts: [{ ...split, pendingCents: 90_00 }], ...rental })).toEqual([
+      taken(10_00),
+    ]);
+    expect(debitPartOutcomes({ parts: [{ ...split, pendingCents: 120_00 }], ...rental })).toEqual([
+      PAID,
+    ]);
+  });
+
+  it("caps each part on its own, so one paid another way never lowers the other", () => {
+    const paid = { plannedCents: 120_00, owingCents: 0, pendingCents: 0 };
+    expect(debitPartOutcomes({ parts: [rent, paid], ...rental })).toEqual([taken(350_00), PAID]);
+    expect(debitPartOutcomes({ parts: [paid, rent], ...rental })).toEqual([PAID, taken(350_00)]);
+  });
+
+  it("never takes more than is owing on the rental less what is on its way, the last part first to give way", () => {
+    const charge = { plannedCents: 120_00, owingCents: 120_00, pendingCents: 0 };
     expect(
-      scheduledDebitCents({ plannedCents: 350_00, owingCents: -100_00, pendingCents: 0 }),
-    ).toBe(0);
+      debitPartOutcomes({ parts: [rent, charge], owingCents: 470_00, pendingCents: 70_00 }),
+    ).toEqual([taken(350_00), taken(50_00)]);
+    expect(
+      debitPartOutcomes({ parts: [charge, rent], owingCents: 470_00, pendingCents: 200_00 }),
+    ).toEqual([taken(120_00), taken(150_00)]);
+  });
+
+  it("leaves a part held back only by money on its way for something else to wait, never closed", () => {
+    const charge = { plannedCents: 120_00, owingCents: 120_00, pendingCents: 0 };
+    // A debit is made for the rent; the charge has its own $120 to take but no room is left tonight.
+    expect(
+      debitPartOutcomes({ parts: [rent, charge], owingCents: 470_00, pendingCents: 200_00 }),
+    ).toEqual([taken(270_00), WAITS]);
+    // No debit at all: both still have their own money to take, so both wait.
+    expect(
+      debitPartOutcomes({ parts: [rent, charge], owingCents: 470_00, pendingCents: 500_00 }),
+    ).toEqual([WAITS, WAITS]);
+    // Cut to under 50c by the money on its way: not a debit, and not closed either.
+    expect(debitPartOutcomes({ parts: [rent], owingCents: 350_00, pendingCents: 349_70 })).toEqual([
+      WAITS,
+    ]);
+    // One with nothing of its own left is closed even while the other waits.
+    expect(
+      debitPartOutcomes({
+        parts: [{ ...rent, owingCents: 0 }, charge],
+        owingCents: 120_00,
+        pendingCents: 200_00,
+      }),
+    ).toEqual([PAID, WAITS]);
+  });
+
+  it("makes no debit under 50c, and closes parts that small for good", () => {
+    expect(debitPartOutcomes({ parts: [{ ...rent, owingCents: 49 }], ...rental })).toEqual([
+      TOO_SMALL,
+    ]);
+    expect(debitPartOutcomes({ parts: [{ ...rent, owingCents: 50 }], ...rental })).toEqual([
+      taken(50),
+    ]);
+    const small = { plannedCents: 30, owingCents: 30, pendingCents: 0 };
+    expect(debitPartOutcomes({ parts: [small, { ...small, owingCents: 19 }], ...rental })).toEqual([
+      TOO_SMALL,
+      TOO_SMALL,
+    ]);
+    expect(debitPartOutcomes({ parts: [small, small], ...rental })).toEqual([taken(30), taken(30)]);
+  });
+
+  it("takes nothing for a Renter in credit, and nothing when there are no parts", () => {
+    // In credit overall while the week itself reads owing: it waits, it is not called paid.
+    expect(debitPartOutcomes({ parts: [rent], owingCents: -100_00, pendingCents: 0 })).toEqual([
+      WAITS,
+    ]);
+    expect(debitPartOutcomes({ parts: [], ...rental })).toEqual([]);
   });
 });
 

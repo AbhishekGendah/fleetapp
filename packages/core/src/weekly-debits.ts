@@ -8,7 +8,8 @@ import { MILLISECONDS_PER_DAY, MILLISECONDS_PER_MINUTE } from "./time-units";
  * Weekly debits (docs/plans/phase-4-slice-5.md): the business asks Stripe
  * to take each rent week from the Renter's bank under their direct debit,
  * once the week is charged. Only the scheduled amount, never the balance,
- * and never more than is owing on that rental.
+ * and never more than is still owing for that week's own rent (or, for a
+ * one-off charge, for that charge).
  */
 
 /**
@@ -98,19 +99,95 @@ export function rentWeekCents(lines: readonly PeriodLedgerLine[], weekStartsAt: 
   return Math.max(ledgerBalanceCents([...ofWeek, ...reversals]), 0);
 }
 
-/**
- * What a debit takes: what it was planned from, capped at what is owing on
- * the rental now less its debits still on their way (never more than is
- * owing), or nothing at all when that is under Stripe's 50c minimum.
- */
-export function scheduledDebitCents(input: {
+/** One part of a debit as planned, with what is left to take for its own charge. */
+export interface DebitPartRoom {
+  /** What the part was planned to take: the week's rent, a charge, or a split's share. */
   plannedCents: number;
+  /** What is still owing on the part's own charge. */
   owingCents: number;
+  /** What debits still on their way are already taking for that charge. */
   pendingCents: number;
-}): number {
-  const room = Math.max(input.owingCents - input.pendingCents, 0);
-  const amount = Math.min(input.plannedCents, room);
-  return amount >= STRIPE_MINIMUM_CHARGE_CENTS ? amount : 0;
+}
+
+/**
+ * Why a part was left out of its debit for good: nothing was left to take
+ * for its own charge (paid, credited, or already on its way), or what was
+ * left is under Stripe's 50c minimum.
+ */
+export const DEBIT_LEFT_OUT_REASONS = ["nothing_owing", "under_minimum"] as const;
+export type DebitLeftOutReason = (typeof DEBIT_LEFT_OUT_REASONS)[number];
+
+/** What the business reads beside a part marked "Not debited". */
+export const DEBIT_LEFT_OUT_REASON_LABELS: Readonly<Record<DebitLeftOutReason, string>> = {
+  nothing_owing: "Already paid, so nothing was taken",
+  under_minimum: "Less than 50c was left to pay, so nothing was taken",
+};
+
+/**
+ * What comes of one part when its turn comes: taken in the debit at this
+ * amount, left out for good, or left to wait (it has something to take, but
+ * money already on its way for something else covers it for now, so it is
+ * looked at again next time).
+ */
+export type DebitPartOutcome =
+  | { kind: "taken"; cents: number }
+  | { kind: "left_out"; reason: DebitLeftOutReason }
+  | { kind: "waits" };
+
+/**
+ * What comes of each part of a debit (docs/plans/money-fixes-before-slice-6.md,
+ * part 1): a debit collects only what it says it is for, so each part is
+ * capped at what is still owing on its own charge less what is already on
+ * its way for it, never at the rental's whole balance (a charge added
+ * later must not be collected under the week's name). As a second ceiling
+ * the debit never exceeds everything owing on the rental less everything on
+ * its way; the last parts give way first (the caller lists the oldest
+ * charge first). A debit under Stripe's 50c minimum is not made at all.
+ *
+ * A part with nothing left for its own charge is left out for good, and so
+ * is one stopped only by the 50c minimum. A part held back by the second
+ * ceiling waits: if the money on its way never arrives, it is still owed.
+ */
+export function debitPartOutcomes(input: {
+  parts: readonly DebitPartRoom[];
+  /** Everything owing on the rental now. */
+  owingCents: number;
+  /** Everything of the rental's still on its way. */
+  pendingCents: number;
+}): DebitPartOutcome[] {
+  const ownRoom = input.parts.map((part) =>
+    Math.max(Math.min(part.plannedCents, part.owingCents - part.pendingCents), 0),
+  );
+  const ceiling = Math.max(input.owingCents - input.pendingCents, 0);
+  const excessCents = Math.max(sumOf(ownRoom) - ceiling, 0);
+  const fitted = cutNewestFirst(ownRoom, excessCents);
+  const isDebitMade = sumOf(fitted) >= STRIPE_MINIMUM_CHARGE_CENTS;
+  return ownRoom.map((roomCents, index): DebitPartOutcome => {
+    const cents = isDebitMade ? (fitted[index] ?? 0) : 0;
+    if (cents > 0) {
+      return { kind: "taken", cents };
+    }
+    if (roomCents === 0) {
+      return { kind: "left_out", reason: "nothing_owing" };
+    }
+    return excessCents === 0 ? { kind: "left_out", reason: "under_minimum" } : { kind: "waits" };
+  });
+}
+
+/** The amounts with `excessCents` taken off them, the last (newest) part first. */
+function cutNewestFirst(amounts: readonly number[], excessCents: number): number[] {
+  const cut = amounts.reduceRight<{ excess: number; kept: number[] }>(
+    (state, cents) => {
+      const off = Math.min(cents, state.excess);
+      return { excess: state.excess - off, kept: [cents - off, ...state.kept] };
+    },
+    { excess: excessCents, kept: [] },
+  );
+  return cut.kept;
+}
+
+function sumOf(amounts: readonly number[]): number {
+  return amounts.reduce((total, cents) => total + cents, 0);
 }
 
 /**

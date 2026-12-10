@@ -20,6 +20,7 @@ import {
 } from "./fixtures";
 
 const CHECK_VIOLATION = "23514";
+const UNIQUE_VIOLATION = "23505";
 const CHARGE_CENTS = 120_00;
 const PERTH = "Australia/Perth";
 /** 1:30 am Sun 2 Nov in Sydney, still 10:30 pm Sat 1 Nov in Perth. */
@@ -466,6 +467,115 @@ describe("one-off charge notice", () => {
         .returning({ id: schema.payments.id }),
     );
     await addItem(payment!.id, rentId);
+  });
+
+  describe("a part left out of its debit (migration 0065)", () => {
+    const leaveOut = (
+      ledgerLineId: string,
+      values: Partial<typeof schema.debitItems.$inferInsert> = {},
+      operatorId = operatorAId,
+    ) =>
+      withTenant(web.db, operatorId, (tx) =>
+        tx.insert(schema.debitItems).values({
+          operatorId: operatorAId,
+          rentalId,
+          paymentId: null,
+          ledgerLineId,
+          instalment: 1,
+          amountCents: 0,
+          leftOutReason: "nothing_owing",
+          ...values,
+        }),
+      );
+    const rentWeek = (weekStartsAt: string) =>
+      addCharge({
+        description: "Rent",
+        periodStartsAt: new Date(weekStartsAt),
+        periodEndsAt: new Date(new Date(weekStartsAt).getTime() + 7 * 24 * 60 * 60 * 1000),
+      });
+
+    it("is recorded once, with no debit and nothing taken; a rent week needs no notice", async () => {
+      const rentId = await rentWeek("2027-02-07T01:00:00Z");
+      await leaveOut(rentId);
+      expect(await postgresErrorCodeOf(leaveOut(rentId))).toBe(UNIQUE_VIOLATION);
+      // Dealt with: it can't go into a debit afterwards either.
+      expect(await postgresErrorCodeOf(addItem(await oneOffDebit(), rentId))).toBe(
+        UNIQUE_VIOLATION,
+      );
+      const otherWeek = await rentWeek("2027-02-14T01:00:00Z");
+      expect(await postgresErrorCodeOf(leaveOut(otherWeek, { amountCents: 1 }))).toBe(
+        CHECK_VIOLATION,
+      );
+      expect(
+        await postgresErrorCodeOf(
+          leaveOut(otherWeek, { paymentId: await oneOffDebit(), amountCents: 0 }),
+        ),
+      ).toBe(CHECK_VIOLATION);
+      // Why it was left out is always recorded, and only for a part left out.
+      expect(await postgresErrorCodeOf(leaveOut(otherWeek, { leftOutReason: null }))).toBe(
+        CHECK_VIOLATION,
+      );
+      expect(
+        await postgresErrorCodeOf(
+          leaveOut(otherWeek, { paymentId: await oneOffDebit(), amountCents: CHARGE_CENTS }),
+        ),
+      ).toBe(CHECK_VIOLATION);
+      await leaveOut(otherWeek, { leftOutReason: "under_minimum" });
+      const paymentLine = await addCharge({ kind: "payment", chargeTypeId: null, method: "cash" });
+      expect(await postgresErrorCodeOf(leaveOut(paymentLine))).toBe(CHECK_VIOLATION);
+    });
+
+    it("closes a one-off part only inside the notice the Renter was emailed, and keeps its plan", async () => {
+      const unnoticed = await plannedCharge();
+      expect(await postgresErrorCodeOf(leaveOut(unnoticed.lineId))).toBe(CHECK_VIOLATION);
+      const early = await plannedCharge();
+      await notice(early.lineId, addDays(todayInPerth(), 1));
+      expect(await postgresErrorCodeOf(leaveOut(early.lineId))).toBe(CHECK_VIOLATION);
+      const lapsed = await plannedCharge();
+      await notice(lapsed.lineId, addDays(todayInPerth(), -8));
+      expect(await postgresErrorCodeOf(leaveOut(lapsed.lineId))).toBe(CHECK_VIOLATION);
+
+      const due = await plannedCharge();
+      await notice(due.lineId, todayInPerth());
+      await leaveOut(due.lineId);
+      // Counted like a part debited: the plan is kept, and no debit takes the part later.
+      expect(
+        await postgresErrorCodeOf(
+          asA((tx) =>
+            tx
+              .update(schema.debitPlans)
+              .set({ plan: "not_debited" })
+              .where(eq(schema.debitPlans.id, due.planId)),
+          ),
+        ),
+      ).toBe(CHECK_VIOLATION);
+      expect(await postgresErrorCodeOf(addItem(await oneOffDebit(), due.lineId))).toBe(
+        UNIQUE_VIOLATION,
+      );
+    });
+
+    it("never lets a debit's parts add up to more than the debit asks for", async () => {
+      const first = await plannedCharge();
+      const second = await plannedCharge();
+      await notice(first.lineId, todayInPerth());
+      await notice(second.lineId, todayInPerth());
+      const paymentId = await oneOffDebit();
+      await addItem(paymentId, first.lineId);
+      expect(await postgresErrorCodeOf(addItem(paymentId, second.lineId))).toBe(CHECK_VIOLATION);
+    });
+
+    it("keeps a business's parts left out to itself", async () => {
+      const rentId = await rentWeek("2027-02-21T01:00:00Z");
+      await leaveOut(rentId);
+      const seenByOther = await withTenant(web.db, operatorBId, (tx) =>
+        tx.select().from(schema.debitItems),
+      );
+      expect(seenByOther).toEqual([]);
+      const otherWeek = await rentWeek("2027-02-28T01:00:00Z");
+      expect(await postgresErrorCodeOf(leaveOut(otherWeek, {}, operatorBId))).toBe(
+        POSTGRES_ERROR_CODES.insufficientPrivilege,
+      );
+    });
   });
 
   it("gives a split's parts a week each, and a new notice for the parts left", async () => {

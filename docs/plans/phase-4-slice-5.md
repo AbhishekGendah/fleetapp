@@ -95,7 +95,9 @@ on rent in 24-hour blocks (batch 1), bond and direct debit (batch 2, slice
      and the next instalment of each split charge due with it;
    - cap it at what is owing on the rental now less its debits still
      pending; skip it if that leaves under 50c
-     (`STRIPE_MINIMUM_CHARGE_CENTS`);
+     (`STRIPE_MINIMUM_CHARGE_CENTS`) (changed 10 Dec 2026: each part is
+     capped at what is owing on its own charge and dealt with once,
+     docs/plans/money-fixes-before-slice-6.md part 1);
    - **reserve the debit**: insert the `payments` row (pending, no Stripe ID
      yet, the direct debit it will use) and its breakdown rows. The unique
      rule (rental, week start, attempt) refuses a second one, so two runs

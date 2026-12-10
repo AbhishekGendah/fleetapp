@@ -88,7 +88,7 @@ export async function recordDebitPlan(
 }
 
 export type DebitPlanChange =
-  "changed" | "not_found" | "already_debited" | "not_offered" | "reversed";
+  "changed" | "not_found" | "already_dealt_with" | "not_offered" | "reversed";
 
 /** Whether a charge was reversed: it is no longer owed, so never collected. */
 async function isLineReversed(
@@ -145,7 +145,7 @@ export async function changeDebitPlan(
       )
       .limit(1);
     if (debited) {
-      return "already_debited";
+      return "already_dealt_with";
     }
     if (await isLineReversed(tx, actor.operatorId, target.ledgerLineId)) {
       return "reversed";

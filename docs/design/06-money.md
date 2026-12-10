@@ -37,10 +37,25 @@
    from the signed handover, docs/plans/review-fixes-batch-1.md), add
    the rent charge in advance (the nightly rent run).
 2. Two hours later the debit run creates a debit for the scheduled
-   amount (NOT the whole balance), capped at what is owing less what is
-   pending, on the Operator's connected account using the Renter's
-   mandate. Only weeks that started in the last 7 days, never the first
-   week (docs/plans/phase-4-slice-5.md).
+   amount (NOT the whole balance) on the Operator's connected account
+   using the Renter's mandate. Only weeks that started in the last 7
+   days, never the first week (docs/plans/phase-4-slice-5.md).
+   A debit only collects what it is for
+   (docs/plans/money-fixes-before-slice-6.md, part 1): each part (the
+   week's rent, a one-off charge, a split's share) takes no more than is
+   still owing on its own charge less what is already on its way for it,
+   and the whole debit no more than is owing on the rental less what is
+   pending (the week's rent is kept first; one-off parts give way, the
+   newest first). What is owing on a charge: money a debit collected
+   counts against the charges that debit named; a rent week's own
+   corrections count against that week; everything else paid by hand or
+   credited pays off the oldest charges first, as on a statement. Each
+   part is dealt with once: when its turn comes and nothing (or under
+   50c) is left to take for it, it is recorded as left out, with why,
+   and never looked at again, so a charge added later is never collected
+   under an earlier week's or charge's name. A part held back only by
+   money already on its way for something else is not closed: it waits,
+   and is debited if that money never arrives.
 3. Pending up to 3 business days; Stripe's messages set succeeded or
    failed. Only a success puts a payment line on the ledger.
 

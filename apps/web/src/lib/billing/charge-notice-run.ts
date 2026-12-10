@@ -11,7 +11,6 @@ import type { AnyDatabase } from "@fleetapp/db/client";
 import {
   billingDocumentLines,
   billingDocuments,
-  debitItems,
   debitNotices,
   debitPlans,
   documentEmails,
@@ -31,6 +30,7 @@ import {
   currentNoticeOf,
   nextPartCents,
   NOTICE_OF_PLAN,
+  PARTS_DEALT_WITH,
   PLAN_NOTICE_COLUMNS,
 } from "../debits/plan-notices";
 import { lockPaymentRental } from "../bonds/bond-records";
@@ -100,7 +100,7 @@ export async function loadChargeNotices(
         weeks: debitPlans.weeks,
         automaticNoticeCount: debitPlans.automaticNoticeCount,
         ...PLAN_NOTICE_COLUMNS,
-        partsDebited: PARTS_DEBITED,
+        partsDealtWith: PARTS_DEALT_WITH,
       })
       .from(ledgerLines)
       .leftJoin(billingDocumentLines, LINE_ON_DOCUMENT)
@@ -126,13 +126,14 @@ export async function loadChargeNotices(
   const today = todayInTimeZone(new Date(), timeZone);
   return new Map(
     rows.map((row) => {
-      const noticeDate = currentNoticeOf(row, row.partsDebited, today)?.noticeDate ?? null;
+      const noticeDate = currentNoticeOf(row, row.partsDealtWith, today)?.noticeDate ?? null;
       const isDebited = row.plan !== null && isDebitingPlan(row.plan);
       const covered =
         isDebited &&
         isCovered(
+          row.ledgerLineId,
           nextPartCents(
-            { plan: row.plan!, weeks: row.weeks, partsDebited: row.partsDebited },
+            { plan: row.plan!, weeks: row.weeks, partsDealtWith: row.partsDealtWith },
             row.amountCents,
           ),
         );
@@ -155,12 +156,6 @@ export async function loadChargeNotices(
     }),
   );
 }
-
-/** How many parts of the selected plan's charge are already in a debit. */
-const PARTS_DEBITED = sql<number>`(select count(*) from ${debitItems}
-  where ${qualified(debitItems.ledgerLineId)} = ${qualified(debitPlans.ledgerLineId)})`.mapWith(
-  Number,
-);
 
 /** Whether a plan's charge could be debited tonight on its rental, were its notice to come. */
 function couldBeDebited(row: {
@@ -206,7 +201,7 @@ async function chargesAwaitingNotice(
         isPaused: sql<boolean>`${qualified(rentals.debitsPausedAt)} is not null`,
         isWeekly: sql<boolean>`${qualified(rentals.rentModel)} = 'blocks' and ${qualified(rentals.isLongTerm)}`,
         ...PLAN_NOTICE_COLUMNS,
-        partsDebited: PARTS_DEBITED,
+        partsDealtWith: PARTS_DEALT_WITH,
       })
       .from(debitPlans)
       .innerJoin(
@@ -226,9 +221,7 @@ async function chargesAwaitingNotice(
           isNotNull(renters.email),
           sql`not exists (select 1 from ${ledgerLines} reversal
             where reversal.reverses_id = ${qualified(debitPlans.ledgerLineId)})`,
-          sql`(select count(*) from ${debitItems}
-            where ${qualified(debitItems.ledgerLineId)} = ${qualified(debitPlans.ledgerLineId)})
-            < coalesce(${qualified(debitPlans.weeks)}, 1)`,
+          sql`${PARTS_DEALT_WITH} < coalesce(${qualified(debitPlans.weeks)}, 1)`,
         ),
       );
     // The run stops after AUTOMATIC_NOTICE_LIMIT emails of a plan: the charge then asks the business.
@@ -236,10 +229,10 @@ async function chargesAwaitingNotice(
       (row) =>
         couldBeDebited(row) &&
         row.automaticNoticeCount < AUTOMATIC_NOTICE_LIMIT &&
-        !currentNoticeOf(row, row.partsDebited, today),
+        !currentNoticeOf(row, row.partsDealtWith, today),
     );
     const debitable: typeof untold = [];
-    const coveredOn = new Map<string, (partCents: number) => boolean>();
+    const coveredOn = new Map<string, Awaited<ReturnType<typeof coveredOnRental>>>();
     for (const row of untold) {
       const isCovered =
         coveredOn.get(row.rentalId) ?? (await coveredOnRental(tx, operatorId, row.rentalId));
@@ -249,7 +242,11 @@ async function chargesAwaitingNotice(
         await stripeCustomerOf(tx, operatorId, row.renterId),
       ];
       // Nothing left owing for it to take: no debit is coming, so no notice promises one.
-      if (mandate && customerId && !isCovered(nextPartCents(row, row.amountCents))) {
+      if (
+        mandate &&
+        customerId &&
+        !isCovered(row.ledgerLineId, nextPartCents(row, row.amountCents))
+      ) {
         debitable.push(row);
       }
     }

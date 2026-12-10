@@ -245,7 +245,7 @@ export async function recordUnpaidCharge(
  * Gives a rental's Renter a working direct debit and three debits on the
  * rental, straight in the test database, as Stripe's stand-in leaves them:
  * one on its way, one cleared (its payment line on the ledger) and one the
- * bank bounced. For the rental page's screens, as the debits themselves are
+ * bank bounced, and a rent week left out of its debit because it was paid. For the rental page's screens, as the debits themselves are
  * proven against the stand-in in the app's own tests (weekly-debits.test.ts).
  */
 export async function recordDebits(rentalId: string): Promise<void> {
@@ -308,6 +308,15 @@ export async function recordDebits(rentalId: string): Promise<void> {
       `INSERT INTO payment_ledger_lines (operator_id, rental_id, payment_id, ledger_line_id, reason)
        VALUES ($1, $2, $3, $4, 'settled')`,
       [rental.operator_id, rentalId, cleared, line.rows[0]!.id],
+    );
+    // A rent week left out of its debit: it was already paid when its turn came.
+    await client.query(
+      `INSERT INTO debit_items (operator_id, rental_id, payment_id, ledger_line_id, instalment,
+         amount_cents, left_out_reason)
+       SELECT operator_id, rental_id, NULL, id, 1, 0, 'nothing_owing' FROM ledger_lines
+       WHERE rental_id = $1 AND kind = 'charge' AND period_starts_at IS NOT NULL
+       ORDER BY effective_on, created_at LIMIT 1`,
+      [rentalId],
     );
   } finally {
     await client.end();

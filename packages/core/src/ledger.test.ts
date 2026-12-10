@@ -8,6 +8,7 @@ import {
   ledgerBalanceCents,
   ledgerTotals,
   owingCharges,
+  owingChargesWith,
   reversibleLineIds,
   statementFigures,
   type DatedLedgerLine,
@@ -96,6 +97,99 @@ describe("the balance", () => {
     expect(owingCharges(bounced).reduce((sum, owing) => sum + owing.owingCents, 0)).toBe(
       ledgerBalanceCents(bounced),
     );
+  });
+});
+
+describe("money a debit collected, counted against the charges it named", () => {
+  const owingOf = (owing: readonly { id: string; owingCents: number }[]) =>
+    Object.fromEntries(owing.map((charge) => [charge.id, charge.owingCents]));
+
+  // Week 1 was never debited (owing), a $100 cleaning charge is split over
+  // three weekly debits, and week 2's debit ($350 rent + $33.34) cleared.
+  const lines = [
+    line("week1", "charge", 350_00, "2026-11-03"),
+    line("clean", "charge", 100_00, "2026-11-05"),
+    line("week2", "charge", 350_00, "2026-11-10"),
+    line("debit2", "payment", 383_34, "2026-11-13"),
+  ];
+  const debit2 = {
+    lineId: "debit2",
+    shares: [
+      { chargeIds: ["clean"], amountCents: 33_34 },
+      { chargeIds: ["week2"], amountCents: 350_00 },
+    ],
+  };
+
+  it("pays its own charges, not the oldest: the rest of a split is still owing", () => {
+    // Oldest first, the debit would read as paying week 1 and part of the cleaning.
+    expect(owingOf(owingCharges(lines))).toEqual({ clean: 66_66, week2: 350_00 });
+    expect(owingOf(owingChargesWith(lines, [debit2]))).toEqual({ week1: 350_00, clean: 66_66 });
+  });
+
+  it("leaves money paid by hand to pay the oldest charges first", () => {
+    const withCash = [...lines, line("cash", "payment", 380_00, "2026-11-14")];
+    expect(owingOf(owingChargesWith(withCash, [debit2]))).toEqual({ clean: 36_66 });
+  });
+
+  it("always adds up to the balance, with or without the debit's parts", () => {
+    const total = (owing: readonly { owingCents: number }[]) =>
+      owing.reduce((sum, charge) => sum + charge.owingCents, 0);
+    expect(total(owingChargesWith(lines, [debit2]))).toBe(ledgerBalanceCents(lines));
+    expect(total(owingCharges(lines))).toBe(ledgerBalanceCents(lines));
+  });
+
+  it("counts what its own charges can't take against the oldest charge", () => {
+    // Week 2 was paid by hand before its debit cleared: the debit's $350 then pays week 1.
+    const paidFirst = [
+      line("week1", "charge", 350_00, "2026-11-03"),
+      line("week2", "charge", 350_00, "2026-11-10"),
+      line("debit2", "payment", 350_00, "2026-11-13"),
+      line("credit2", "credit", 350_00, "2026-11-12"),
+    ];
+    const debit = { lineId: "debit2", shares: [{ chargeIds: ["week2"], amountCents: 350_00 }] };
+    const credit = { lineId: "credit2", shares: [{ chargeIds: ["week2"], amountCents: 350_00 }] };
+    expect(owingChargesWith(paidFirst, [credit, debit])).toEqual([]);
+  });
+
+  it("spreads a share over its charges in order: a rent week with a correction", () => {
+    const week = [
+      line("week2", "charge", 350_00, "2026-11-10"),
+      line("week2-more", "charge", 20_00, "2026-11-10"),
+      line("week3", "charge", 350_00, "2026-11-17"),
+      line("debit2", "payment", 370_00, "2026-11-13"),
+    ];
+    const debit = {
+      lineId: "debit2",
+      shares: [{ chargeIds: ["week2", "week2-more"], amountCents: 370_00 }],
+    };
+    expect(owingOf(owingChargesWith(week, [debit]))).toEqual({ week3: 350_00 });
+  });
+
+  it("never counts more than the payment line holds, or a payment taken back", () => {
+    // Parts recorded as planned ($350 + $100) on a debit cut short to $383.34.
+    const planned = {
+      lineId: "debit2",
+      shares: [
+        { chargeIds: ["week2"], amountCents: 350_00 },
+        { chargeIds: ["clean"], amountCents: 100_00 },
+      ],
+    };
+    expect(owingOf(owingChargesWith(lines, [planned]))).toEqual({ week1: 350_00, clean: 66_66 });
+    const bounced = [...lines, line("bounce", "reversal", 383_34, "2026-11-16", "debit2")];
+    expect(owingOf(owingChargesWith(bounced, [debit2]))).toEqual({
+      week1: 350_00,
+      clean: 100_00,
+      week2: 350_00,
+    });
+    // A line that is not on this ledger, or not money, directs nothing.
+    expect(
+      owingOf(
+        owingChargesWith(lines, [
+          { ...debit2, lineId: "elsewhere" },
+          { ...debit2, lineId: "week1" },
+        ]),
+      ),
+    ).toEqual(owingOf(owingCharges(lines)));
   });
 });
 

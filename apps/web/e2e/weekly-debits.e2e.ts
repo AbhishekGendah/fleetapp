@@ -10,7 +10,8 @@ import { recordDebits } from "./test-records";
 
 /**
  * Weekly debits on the rental page (docs/plans/phase-4-slice-5.md): a debit
- * on its way, one cleared and one bounced; how a one-off charge is
+ * on its way, one cleared and one bounced, and a week not debited because it
+ * was paid; how a one-off charge is
  * collected, each way named with its first day, and the charge waiting for
  * it (docs/plans/one-off-charge-notice.md); pausing and resuming automatic
  * debits; the Record payment warning; the days' notice setting. At phone width, by keyboard, with axe and the page's budget
@@ -53,8 +54,12 @@ test.describe.serial("weekly debits on the rental page", () => {
     ).toBeVisible();
     await expect(page.getByText(/^Last debit \$350\.00 cleared on /)).toBeVisible();
     const debits = page.getByRole("list", { name: "Debits from the Renter's bank" });
-    await expect(debits.getByRole("listitem")).toHaveCount(3);
+    await expect(debits.getByRole("listitem")).toHaveCount(4);
     await expect(debits).toContainText("Not enough money in the account");
+    // A week that was paid another way says so, in place of a debit.
+    const leftOut = debits.getByRole("listitem").filter({ hasText: "Not debited" });
+    await expect(leftOut).toContainText(/^Weekly debit · week from /);
+    await expect(leftOut).toContainText("Already paid, so nothing was taken");
     await expect(debits).toContainText("Stripe fee $1.50");
     await expect(debits).toContainText("Waiting for the bank");
     expect(await scriptKilobytes(page)).toBeLessThanOrEqual(RENTAL_PAGE_BUDGET_KB);
@@ -114,7 +119,7 @@ test.describe.serial("weekly debits on the rental page", () => {
     await expect(waiting).toContainText("One-off charge · Interior cleaning");
     await expect(waiting).toContainText("Waiting");
     await expect(waiting).toContainText(/Split over weekly debits, from \w{3} \d{1,2} \w{3}/);
-    await expect(debits.getByRole("listitem")).toHaveCount(4);
+    await expect(debits.getByRole("listitem")).toHaveCount(5);
     expect(await scriptKilobytes(page)).toBeLessThanOrEqual(RENTAL_PAGE_BUDGET_KB);
     await expectNoSidewaysScroll(page);
     await expectAccessible(page);

@@ -4,25 +4,31 @@ import {
   readSettings,
   todayInTimeZone,
   type DebitCollectionPlan,
+  type DebitLeftOutReason,
   type RentalStatus,
 } from "@fleetapp/core";
-import type { AnyDatabase } from "@fleetapp/db/client";
+import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
 import { debitItems, debitNotices, debitPlans, ledgerLines, rentals } from "@fleetapp/db/schema";
 import { qualified } from "@fleetapp/db/qualified";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { collectionChoicesFor, isStripeReadyFor } from "./debit-plans";
 import { loadRentalDebits, type RentalDebitRow } from "./debit-queries";
-import { currentNoticeOf, NOTICE_OF_PLAN, PLAN_NOTICE_COLUMNS } from "./plan-notices";
+import {
+  currentNoticeOf,
+  NOTICE_OF_PLAN,
+  PARTS_DEALT_WITH,
+  PLAN_NOTICE_COLUMNS,
+} from "./plan-notices";
 
 /** A one-off charge's plan, as the rental's Money card shows and changes it. */
 export interface ChargePlanRow {
   ledgerLineId: string;
   plan: DebitCollectionPlan;
   weeks: number | null;
-  /** Parts already in a debit: none means it can still be changed. */
-  partsDebited: number;
+  /** Parts already dealt with (in a debit, or left out of one with nothing left to take): none means it can still be changed. */
+  partsDealtWith: number;
   /**
    * Its current notice's first debit day; none until its invoice is emailed
    * with this plan's debit stated, after a change of plan, or once it lapsed.
@@ -38,7 +44,53 @@ export interface ChargePlanRow {
 /** A planned charge still to be debited (in part, for a split): planned for a debit, not reversed. */
 export function isWaitingForDebit(plan: ChargePlanRow): boolean {
   const parts = plan.plan === "split" ? (plan.weeks ?? 0) : 1;
-  return plan.plan !== "not_debited" && !plan.isReversed && plan.partsDebited < parts;
+  return plan.plan !== "not_debited" && !plan.isReversed && plan.partsDealtWith < parts;
+}
+
+/**
+ * A part left out of its debit for good (nothing was left to take for it
+ * when its turn came), as the rental's page lists it.
+ */
+export interface LeftOutPartRow {
+  id: string;
+  /** Always set for a part left out; kept loose as the column allows none. */
+  reason: DebitLeftOutReason | null;
+  leftOutAt: Date;
+  /** The rent week it was for; none for a one-off charge. */
+  weekStartsAt: Date | null;
+  /** The charge itself, as the Renter reads it. */
+  description: string;
+}
+
+async function loadLeftOutParts(
+  tx: AnyTransaction,
+  operatorId: string,
+  rentalId: string,
+): Promise<LeftOutPartRow[]> {
+  return tx
+    .select({
+      id: debitItems.id,
+      reason: debitItems.leftOutReason,
+      leftOutAt: debitItems.createdAt,
+      weekStartsAt: ledgerLines.periodStartsAt,
+      description: ledgerLines.description,
+    })
+    .from(debitItems)
+    .innerJoin(
+      ledgerLines,
+      and(
+        eq(ledgerLines.id, debitItems.ledgerLineId),
+        eq(ledgerLines.operatorId, debitItems.operatorId),
+      ),
+    )
+    .where(
+      and(
+        eq(debitItems.operatorId, operatorId),
+        eq(debitItems.rentalId, rentalId),
+        isNull(debitItems.paymentId),
+      ),
+    )
+    .orderBy(desc(debitItems.createdAt));
 }
 
 /** The day a one-off charge added now could first be debited, and today, on the business's clock. */
@@ -63,6 +115,8 @@ function noticeClockOf(
 /** What the rental's page shows about its debits (docs/plans/phase-4-slice-5.md, Screens). */
 export interface RentalDebitState {
   debits: RentalDebitRow[];
+  /** Parts never debited because nothing was left to take for them, newest first. */
+  leftOut: LeftOutPartRow[];
   /** The ways a new one-off charge can be collected; none without a working direct debit. */
   choices: DebitCollectionPlan[];
   /** The rental's default for a one-off charge, from its settings copy (rule 14). */
@@ -90,6 +144,7 @@ export async function loadRentalDebitState(
     loadRentalDebits(database, operatorId, rental.id),
     withTenant(database, operatorId, async (tx) => ({
       choices: await collectionChoicesFor(tx, operatorId, rental, isStripeReady),
+      leftOut: await loadLeftOutParts(tx, operatorId, rental.id),
       paused: await tx
         .select({ at: rentals.debitsPausedAt })
         .from(rentals)
@@ -99,10 +154,7 @@ export async function loadRentalDebitState(
           ledgerLineId: debitPlans.ledgerLineId,
           plan: debitPlans.plan,
           weeks: debitPlans.weeks,
-          partsDebited: sql<number>`(select count(*) from ${debitItems}
-            where ${qualified(debitItems.ledgerLineId)} = ${qualified(debitPlans.ledgerLineId)})`.mapWith(
-            Number,
-          ),
+          partsDealtWith: PARTS_DEALT_WITH,
           ...PLAN_NOTICE_COLUMNS,
           description: ledgerLines.description,
           amountCents: ledgerLines.amountCents,
@@ -125,6 +177,7 @@ export async function loadRentalDebitState(
   const oldestPending = pendingDebits.at(-1);
   return {
     debits,
+    leftOut: inTenant.leftOut,
     choices: inTenant.choices,
     defaultCollection: readSettings(operatorSettingsSchema, rental.settingsSnapshot)
       .oneOffChargeCollection,
@@ -134,7 +187,7 @@ export async function loadRentalDebitState(
       noticeDate:
         currentNoticeOf(
           { noticeId, noticeDate, partsBefore },
-          plan.partsDebited,
+          plan.partsDealtWith,
           todayInTimeZone(clock.now, clock.timeZone),
         )?.noticeDate ?? null,
     })),

@@ -480,6 +480,25 @@ describe("one-off charge notice", () => {
       );
     });
 
+    it("still counts a charge paid another way as covered when a later charge is owing", async () => {
+      const { rentalId } = await rentalOut();
+      const lineId = await addCleaning(rentalId, "own_debit");
+      await issuePendingDocuments(deps(failingSender), actor, rentalId);
+      const owing = (await loadRentalLedger(web.db, actor.operatorId, rentalId)).balanceCents;
+      await recordPayment(web.db, actor, rentalId, {
+        amountCents: owing,
+        method: "cash",
+        reference: null,
+        occurredOn: todayInPerth(),
+      });
+      // Owing again, but for another charge: a debit for this one would collect that one.
+      await addCleaning(rentalId, "not_debited");
+      await sendMissingChargeNotices(deps(), actor.operatorId);
+      expect(await noticeOf(rentalId, lineId)).toMatchObject({ isCovered: true, noticeDate: null });
+      await debitsForOperator(debitDeps(new Date()), actor.operatorId);
+      expect(await oneOffDebitsOf(rentalId)).toEqual([]);
+    });
+
     it("keeps showing a notice already given when the charge becomes covered", async () => {
       const { rentalId } = await rentalOut();
       // The week's rent on its way at the bank.

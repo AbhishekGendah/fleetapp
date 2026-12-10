@@ -227,11 +227,36 @@ export interface OwingCharge {
 }
 
 /**
+ * Money that belongs to particular charges before anything else is counted:
+ * a lowering line (a payment or a credit) and the charges it is for, share
+ * by share, in order. What a share's charges can't take (they are already
+ * paid) is counted like any other money.
+ */
+export interface DirectedMoney {
+  /** The payment or credit line that carries the money. */
+  lineId: string;
+  shares: readonly { chargeIds: readonly string[]; amountCents: number }[];
+}
+
+/**
  * Which charges are still owing, oldest first: everything paid or credited
  * pays off the oldest charges first, so each charge is paid or owing, and
  * owing has an age.
  */
 export function owingCharges(lines: readonly DatedLedgerLine[]): OwingCharge[] {
+  return owingChargesWith(lines, []);
+}
+
+/**
+ * Which charges are still owing, oldest first, when some money is known to
+ * be for particular charges (`directed`: what a direct debit collected for
+ * the charges it named): that money pays its own charges first, and
+ * everything else paid or credited pays off the oldest charges first.
+ */
+export function owingChargesWith(
+  lines: readonly DatedLedgerLine[],
+  directed: readonly DirectedMoney[],
+): OwingCharge[] {
   const reversed = new Set(lines.flatMap((line) => (line.reversesId ? [line.reversesId] : [])));
   const linesById = new Map(lines.map((line) => [line.id, line]));
   // A reversed line and its reversal cancel out: neither counts.
@@ -239,17 +264,38 @@ export function owingCharges(lines: readonly DatedLedgerLine[]): OwingCharge[] {
   const raising = standing
     .filter((line) => balanceEffect(line, linesById) > 0)
     .sort((first, second) => first.effectiveOn.localeCompare(second.effectiveOn));
-  let paidOff = -standing.reduce(
-    (total, line) => total + Math.min(0, balanceEffect(line, linesById)),
-    0,
+  const lowering = new Map(
+    standing.flatMap((line): [string, number][] => {
+      const effect = balanceEffect(line, linesById);
+      return effect < 0 ? [[line.id, -effect]] : [];
+    }),
   );
+  const left = new Map(raising.map((line) => [line.id, balanceEffect(line, linesById)]));
+  const payOff = (chargeId: string, cents: number): number => {
+    const paid = Math.min(left.get(chargeId) ?? 0, cents);
+    if (paid > 0) {
+      left.set(chargeId, (left.get(chargeId) ?? 0) - paid);
+    }
+    return paid;
+  };
+  for (const money of directed) {
+    let budget = lowering.get(money.lineId) ?? 0;
+    for (const share of money.shares) {
+      let cents = Math.min(share.amountCents, budget);
+      for (const chargeId of share.chargeIds) {
+        const paid = payOff(chargeId, cents);
+        cents -= paid;
+        budget -= paid;
+      }
+    }
+    // What its own charges could not take pays the oldest charges, below.
+    lowering.set(money.lineId, budget);
+  }
+  let pool = [...lowering.values()].reduce((total, cents) => total + cents, 0);
   return raising.flatMap((line) => {
-    const owed = balanceEffect(line, linesById);
-    const covered = Math.min(owed, paidOff);
-    paidOff -= covered;
-    return owed > covered
-      ? [{ id: line.id, effectiveOn: line.effectiveOn, owingCents: owed - covered }]
-      : [];
+    pool -= payOff(line.id, pool);
+    const owingCents = left.get(line.id) ?? 0;
+    return owingCents > 0 ? [{ id: line.id, effectiveOn: line.effectiveOn, owingCents }] : [];
   });
 }
 

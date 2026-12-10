@@ -251,8 +251,8 @@ export async function waiveDailyRateAction(
 
 const PLAN_CHANGE_MESSAGES: Readonly<Record<Exclude<DebitPlanChange, "changed">, string>> = {
   not_found: NOT_FOUND_MESSAGE,
-  already_debited:
-    "Part of this charge is already in a debit, so how it is collected stays as it is.",
+  already_dealt_with:
+    "Part of this charge has already had its debit (or was already paid when its debit came up), so how it is collected stays as it is.",
   not_offered: REFUSED_MESSAGES.collection_not_offered,
   reversed: "This charge was reversed, so it is not collected.",
 };

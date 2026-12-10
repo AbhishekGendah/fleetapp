@@ -90,6 +90,32 @@ the smaller parts. A split moves on to the next part after one is
 skipped. Business A cannot read business B's skips. The existing 184
 tests still pass, with the cap tests updated to the new rule.
 
+**As built (10 Dec 2026), where it differs from the above.**
+
+- No new table. A part left out is a row in the existing debit parts
+  table with no debit, nothing taken and why (already paid, or under
+  50c). Every count of a charge's parts already reads that table, so one
+  rule covers "in a debit" and "left out", and the database already
+  refuses a second row for the same part.
+- **Whose money pays what.** The independent review of the first build
+  found that counting everything oldest-first made the rest of a split
+  read as "paid" by another debit's money. As built: money a debit
+  collected counts against the charges that debit named; a rent week's own
+  corrections count against that week; money paid by hand and other
+  credits still pay the oldest charge first (your answer to question 1).
+- A part held back only because money is already on its way for something
+  else is not closed. It waits, and is debited if that money bounces.
+- When the whole-rental ceiling bites, the week's rent is kept and the
+  one-off parts give way, newest first (rent can't be tried again next
+  week; a one-off charge can).
+- A week's debit that takes no rent (the rent was already paid) is
+  described on the Renter's bank statement as charges, not rent.
+- The rental's Payments card lists each part that was not debited, with
+  why.
+- A week that was closed as paid stays closed even if that payment is
+  later reversed: the rent then shows as owing for the business to
+  collect another way.
+
 ## Part 2: a debit Stripe did not answer is asked again
 
 Fixes A-01. Closes W6 and W12.
