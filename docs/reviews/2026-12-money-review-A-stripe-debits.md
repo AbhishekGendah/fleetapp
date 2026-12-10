@@ -10,7 +10,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] A2. Doing it twice, or out of order
 - [x] A3. Who is it for (tenancy)
 - [x] A4. Money arithmetic
-- [ ] A5. Dates and time
+- [x] A5. Dates and time
 - [ ] A6. What gets written down
 - [ ] A7. Triage the known leftovers
 - [ ] A8. New findings, then checkers
@@ -209,3 +209,22 @@ problem is in *what* the cap measures against (finding A-05).
 | **Negative or zero amount reaching Stripe** | Cannot happen: the database refuses a payment of zero or less, and under 50c nothing is reserved. Refund and dispute amounts must be above zero or the message is rejected |
 | **A debit over the business's BECS limit** | Stripe's refusal is saved as Failed with Stripe's code and the reminder in Settings shows again (tested with a stand-in). Which code Stripe really sends is a guess in the code (`amount_too_large`, `payment_method_amount_too_large`, weekly-debits.ts:~227): **needs sandbox**. After the refusal the week is never tried again (known leftover W3), so the business must collect it another way |
 | **The Stripe fee** | The fee is saved the first time Stripe shows one, whatever the debit's state, and never corrected (debit-outcome.ts:122-124). So a failed debit can show the fee of the attempt, which is the 13 Nov "Stripe fee $0.40" finding (known leftover W1). What a failed bank debit really costs the business, and where Stripe reports it, **needs sandbox**. Stripe's pricing page could not be opened from here: **unverified** |
+
+## A5. Dates and time (rule 10)
+
+Short answer: the time handling is sound. Daylight saving and timezone
+changes cannot move a debit to the wrong day. The weak spot is the gap
+between "once a night" and the recovery windows (A-01, A-02).
+
+| Check | Result |
+| --- | --- |
+| **When the run happens** | The debit run is at 18:00 UTC every day (apps/web/vercel.json), two hours after the rent run at 16:00 UTC. That is 2 am in Perth and 4 am or 5 am in Sydney. At that moment every Australian timezone is on the same calendar day, and none is near midnight |
+| **Which day a debit counts for** | "Today" for notice dates is the business's own calendar day at the time of the run (debit-run.ts:177). A cleared debit's payment line is dated the business's day when Stripe says it happened (debit-outcome.ts:217). Exception: when we learn it from the look-up or the 7-day sweep it is dated the day we noticed (debit-run.ts:130): finding A-04 (Low) |
+| **Weeks that start near midnight** | A rent week is an exact 7 × 24 hour block from the moment of handover, compared as exact instants, never as calendar days (weekly-debits.ts:69-80). Midnight does not matter. Exactly one week is ever inside the 7-day look-back |
+| **Daylight saving (Sydney changes, Perth does not)** | No effect on which week is debited (exact instants). The business's "today" at 18:00 UTC is the same date either side of the change. The debit's description shows the week's date in the business's own timezone (tested for Perth and Sydney in one run) |
+| **A business changes timezone** | Notice dates are stored as plain dates and compared with "today" at 18:00 UTC, which is the same date in every Australian timezone, so nothing moves. The description of a debit not yet answered changes, which Stripe refuses as "same key, different request"; we treat that as no answer and look it up (safe, see A2) |
+| **"Two hours after"** | Nothing forces the rent run to have finished first. If it failed for a business, the debit run finds no charge for the week and does nothing; the next night's rent run charges it and the debit follows two hours later. Safe |
+| **The 15-minute and 23-hour windows** | Under 15 minutes old: left alone. 15 minutes to 23 hours: ask Stripe again. After that: look it up only. **The run comes every 24 hours, so "ask again" is never reached**: finding A-01 (High) |
+| **The 7-day windows against a long outage** | A rent week is debited only within 7 days of its start (decision 3: older weeks stay owing and are never debited later). If the nightly run does not happen, or does not reach a business, for 7 nights, that week silently drops out of automatic debit. The run emails AGS when it fails, but **only the run itself can send that email**: if it never starts, or is cut off by the 5-minute limit, nobody is told: finding A-02 (Medium) |
+| **The 7-day sweep** | A debit on its way for over 7 days is read again from Stripe every night until it settles. Safe to repeat. A bank debit normally settles in a few business days (**unverified**, Stripe's page blocked), so this only fires when a message was lost |
+| **The 10-minute clock margin** (known leftover W17) | The look-up asks Stripe for the Renter's debits made since 10 minutes before we reserved ours. It would only miss one if Stripe's clock were more than 10 minutes behind ours, which does not happen with cloud servers that sync their clocks. If it ever did, the debit would be marked "not sent" and then corrected to Paid when Stripe's success message arrives (move 11). Low |
