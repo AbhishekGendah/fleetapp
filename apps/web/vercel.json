@@ -37,6 +37,10 @@
     {
       "path": "/api/cron/debit-follow-up/13",
       "schedule": "30 13 * * *"
+    },
+    {
+      "path": "/api/cron/run-check",
+      "schedule": "0 21 * * *"
     }
   ],
   "git": {

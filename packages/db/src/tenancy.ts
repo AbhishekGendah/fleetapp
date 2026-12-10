@@ -84,6 +84,9 @@ export const NON_TENANT_TABLES = [
   // Stripe's events, recorded before their business is known (rule 20); reached
   // only through app.record_stripe_event, never by an application role.
   "stripe_events",
+  // Each run of a scheduled job: counts and business IDs only, reached only
+  // through the app.* job run functions, never by an application role.
+  "job_runs",
 ] as const;
 
 /**

@@ -1,0 +1,61 @@
+/**
+ * Single things that go wrong with a debit and need a person at AGS to
+ * know (docs/plans/money-fixes-before-slice-6.md, parts 3 and 4): each is
+ * collected by the run or message that met it and goes in the alert email,
+ * by our own IDs only, never a person's details (rule 7).
+ */
+export const DEBIT_PROBLEM_KINDS = [
+  "no_answer",
+  "not_sent",
+  "unreadable",
+  "unmatched",
+  "paid_after_failed",
+  "one_off_refused",
+  "closed_on_disconnect",
+] as const;
+export type DebitProblemKind = (typeof DEBIT_PROBLEM_KINDS)[number];
+
+export interface DebitProblem {
+  kind: DebitProblemKind;
+  operatorId: string;
+  /** Our own ID for it: the payment's, or the rental's for a part that was never reserved. */
+  id: string;
+}
+
+/** What each kind says after its count: "2 debits had no answer…". */
+const DEBIT_PROBLEM_TEXTS: Readonly<Record<DebitProblemKind, string>> = {
+  no_answer: "had no answer from Stripe; the follow-up asks again with the same request",
+  not_sent: "were never made at Stripe and are now marked not sent; each is still owing",
+  unreadable: "could not be read from Stripe; the next run tries again",
+  unmatched:
+    "were found at Stripe but do not match our record (amount, customer or direct debit); check each in the business's Stripe account by hand",
+  paid_after_failed:
+    "are failed in our records but Stripe now says they succeeded; check each in the business's Stripe account and have the payment recorded by hand",
+  one_off_refused:
+    "had a one-off charge refused by the notice rule; the week's rent was still debited",
+  closed_on_disconnect:
+    "were still waiting when the business's Stripe account was disconnected and are closed as failed; the business is asked to check each in Stripe",
+};
+
+/** What is counted for each kind: debits, or rentals for a part never reserved. */
+const RENTAL_PROBLEMS: ReadonlySet<DebitProblemKind> = new Set(["one_off_refused"]);
+/** An alert lists this many IDs for a kind and counts the rest: the server logs have them all. */
+export const DEBIT_PROBLEM_IDS_SHOWN = 10;
+
+/**
+ * The alert email's lines for these problems, one for each kind met, in
+ * the kinds' own order: how many, what happened, and our IDs for them.
+ */
+export function debitProblemNotes(problems: readonly DebitProblem[]): string[] {
+  return DEBIT_PROBLEM_KINDS.flatMap((kind) => {
+    const ids = [...new Set(problems.filter((each) => each.kind === kind).map((each) => each.id))];
+    if (ids.length === 0) {
+      return [];
+    }
+    const thing = RENTAL_PROBLEMS.has(kind) ? "rentals" : "debits";
+    const shown = ids.slice(0, DEBIT_PROBLEM_IDS_SHOWN).join(", ");
+    const more = ids.length - DEBIT_PROBLEM_IDS_SHOWN;
+    const rest = more > 0 ? ` and ${more} more` : "";
+    return [`${ids.length} ${thing} ${DEBIT_PROBLEM_TEXTS[kind]}. Our IDs: ${shown}${rest}.`];
+  });
+}

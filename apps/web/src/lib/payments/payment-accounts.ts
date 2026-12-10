@@ -6,6 +6,7 @@ import {
   storedAccountStatus,
   type PaymentAccountState,
   type PaymentAccountStatus,
+  type DebitProblem,
   operatorDisplayName,
 } from "@fleetapp/core";
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
@@ -18,7 +19,7 @@ import { z } from "zod";
 import type { ActingUser } from "../acting-user";
 import { loadBusinessDetails } from "../settings/business-details";
 import { detachReplacedMandates } from "./stripe-tidy-up";
-import { applyDebitRead } from "../debits/debit-outcome";
+import { applyDebitRead, type DebitReadResult } from "../debits/debit-outcome";
 import { isDebitAwaited } from "../debits/debit-queries";
 import { applyMoneyTakenBack, stripePaymentOf } from "./stripe-money-back";
 import type {
@@ -43,6 +44,12 @@ export interface PaymentDependencies {
    * billing catch-up issues any this missed.
    */
   afterLedgerLines?: (operatorId: string, rentalId: string) => Promise<void>;
+  /**
+   * Told of each single thing that went wrong with a debit and needs a
+   * person at AGS to know (our own IDs only, rule 7): a run or a message
+   * collects them for its alert email. Never throws.
+   */
+  reportDebitProblem?: (problem: DebitProblem) => void;
 }
 
 export interface PaymentAccountView {
@@ -288,19 +295,30 @@ async function readEventDetails(
   return { kind: "other" };
 }
 
-/** Applies what Stripe says; gives back a rental whose ledger it added lines to, for its receipt. */
+/**
+ * Applies what Stripe says; gives back a rental whose ledger it added lines
+ * to, for its receipt, and anything about a debit a person has to check.
+ */
 async function applyEventDetails(
   tx: AnyTransaction,
   operatorId: string,
   details: EventDetails,
   times: { now: Date; occurredAt: Date },
-): Promise<string | null> {
+): Promise<DebitReadResult> {
   const { now } = times;
   if (details.kind === "debit") {
     return applyDebitRead(tx, operatorId, details.debit, times);
   }
   if (details.kind === "taken_back") {
-    return applyMoneyTakenBack(tx, operatorId, details.takenBack, times.occurredAt);
+    return {
+      rentalWithLine: await applyMoneyTakenBack(
+        tx,
+        operatorId,
+        details.takenBack,
+        times.occurredAt,
+      ),
+      problem: null,
+    };
   }
   if (details.kind === "account") {
     await saveStatus(tx, operatorId, details.status, now);
@@ -311,7 +329,7 @@ async function applyEventDetails(
   } else if (details.kind === "disconnected") {
     await markDisconnected(tx, operatorId, now);
   }
-  return null;
+  return { rentalWithLine: null, problem: null };
 }
 
 /** The account can no longer take payments: Renters stop being offered Stripe's page. */
@@ -446,17 +464,21 @@ export async function handlePaymentEvent(
     if (!isNew) {
       return "repeat";
     }
-    const rentalWithLines = await applyEventDetails(tx, operatorId, details, {
+    const applied = await applyEventDetails(tx, operatorId, details, {
       now: deps.now(),
       occurredAt: notice.occurredAt,
     });
-    return { status: "handled" as const, rentalWithLines };
+    return { status: "handled" as const, applied };
   });
   if (typeof result === "string") {
     return result;
   }
-  if (result.rentalWithLines) {
-    await deps.afterLedgerLines?.(operatorId, result.rentalWithLines);
+  const { rentalWithLine, problem } = result.applied;
+  if (problem) {
+    deps.reportDebitProblem?.({ kind: problem.kind, operatorId, id: problem.paymentId });
+  }
+  if (rentalWithLine) {
+    await deps.afterLedgerLines?.(operatorId, rentalWithLine);
   }
   if (details.kind === "checkout" || details.kind === "mandate") {
     // A newer direct debit may have replaced one: cancel it at Stripe now, not only overnight.

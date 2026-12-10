@@ -5,7 +5,9 @@ import {
   renderBillingDocumentEmail,
   renderDocumentCopyEmail,
   renderNewDeviceSignInEmail,
+  renderNightlyRunAlertEmail,
   renderOperatorInviteEmail,
+  renderOpsAlertEmail,
   renderPasswordResetEmail,
   renderRenterDetailsLinkEmail,
   renderRenterDetailsSentBackEmail,
@@ -468,5 +470,36 @@ describe("the contract emails", () => {
     expect(message.text).toContain(
       "The tax invoice from Sam's Cars Pty Ltd to Acme Rideshare Pty Ltd for 1BRT482 Toyota Camry is attached.",
     );
+  });
+});
+
+describe("the alerts to AGS", () => {
+  it("lists each part of a run that did not finish, then each single problem inside one", async () => {
+    const message = await renderNightlyRunAlertEmail({
+      to: "ops@example.test",
+      ranAt: "Thu 10 Dec 2026, 2:00 am",
+      problems: [
+        { part: "weekly debits", failedBusinesses: 1, unreachedBusinesses: 2, didStop: false },
+      ],
+      notes: ["2 debits had no answer from Stripe. Payment IDs: p-1, p-2."],
+    });
+    expect(message.text).toContain(
+      "weekly debits: 1 businesses failed, 2 businesses not reached before the time limit.",
+    );
+    expect(message.text).toContain("2 debits had no answer from Stripe. Payment IDs: p-1, p-2.");
+  });
+
+  it("says what happened, what to look at and what to do, with its heading as the subject", async () => {
+    const message = await renderOpsAlertEmail({
+      to: "ops@example.test",
+      heading: "A scheduled run did not finish",
+      intro: "The daily check found runs that need a look:",
+      lines: ["The nightly debit run started Thu 10 Dec 2026, 2:00 am and never finished."],
+      advice: "Nothing is debited twice: the follow-up finishes what a debit run left.",
+    });
+    expect(message.subject).toBe("A scheduled run did not finish");
+    expect(message.text).toContain("The daily check found runs that need a look:");
+    expect(message.text).toContain("started Thu 10 Dec 2026, 2:00 am and never finished.");
+    expect(message.text).toContain("Nothing is debited twice");
   });
 });

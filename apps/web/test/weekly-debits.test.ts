@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { addDays, debitDescription, todayInTimeZone } from "@fleetapp/core";
+import { addDays, type DebitProblem, debitDescription, todayInTimeZone } from "@fleetapp/core";
 import {
   activityLog,
   debitItems,
@@ -77,6 +77,14 @@ describe("weekly debits", () => {
   });
   const runAt = (now: Date, owner: ActingUser = actor) =>
     debitsForOperator(depsAt(now), owner.operatorId);
+  /** The payments code keeping each debit problem it meets, as a run or Stripe's message does. */
+  function collectingAt(now: Date): { deps: PaymentDependencies; problems: DebitProblem[] } {
+    const problems: DebitProblem[] = [];
+    return {
+      deps: { ...depsAt(now), reportDebitProblem: (problem) => void problems.push(problem) },
+      problems,
+    };
+  }
   const deliver = (event: SignedEvent, now = new Date()) =>
     handlePaymentEvent(depsAt(now), event.payload, event.signature);
 
@@ -418,7 +426,7 @@ describe("weekly debits", () => {
       await superuser.db.execute(
         sql`update operators set suspended_at = now() where id = ${business.operatorId}`,
       );
-      expect(await runAt(new Date(), business)).toBe(0);
+      expect(await runAt(new Date(), business)).toEqual({ done: 0, isCutShort: false });
       expect(await debitsOf(rentalId, business)).toEqual([]);
     });
 
@@ -505,7 +513,7 @@ describe("weekly debits", () => {
     });
 
     /** What Stripe would have been asked for this debit, made at the stand-in only now. */
-    async function makeAtStripeLate(paymentId: string) {
+    async function makeAtStripeLate(paymentId: string, amountCents?: number) {
       const [row] = (
         await superuser.db.execute<{
           account: string;
@@ -527,7 +535,7 @@ describe("weekly debits", () => {
         customerId: row!.customer,
         paymentMethodId: row!.method,
         mandateId: row!.mandate,
-        amountCents: row!.amount,
+        amountCents: amountCents ?? row!.amount,
         description: "Made late",
       });
       if (answer.status !== "sent") {
@@ -561,17 +569,76 @@ describe("weekly debits", () => {
       await runAt(new Date());
       const refused = await onlyDebit(rentalId);
       const paymentIntentId = await makeAtStripeLate(refused.id);
-      const alert = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const message = stripe.settleDebit(paymentIntentId, true);
+      const { deps, problems } = collectingAt(new Date());
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
       try {
-        await deliver(stripe.settleDebit(paymentIntentId, true));
-        expect(alert).toHaveBeenCalledWith(
+        await handlePaymentEvent(deps, message.payload, message.signature);
+        expect(logged).toHaveBeenCalledWith(
           expect.stringContaining("marked failed has succeeded at Stripe"),
-          expect.objectContaining({ paymentId: refused.id, paymentIntentId }),
+          { operatorId: actor.operatorId, paymentId: refused.id },
         );
       } finally {
-        alert.mockRestore();
+        logged.mockRestore();
       }
+      expect(problems).toEqual([
+        { kind: "paid_after_failed", operatorId: actor.operatorId, id: refused.id },
+      ]);
       expect((await onlyDebit(rentalId)).status).toBe("failed");
+    });
+
+    it("tells AGS of a debit with no answer, then of it marked not sent (review A-02)", async () => {
+      const { rentalId } = await rentalOut();
+      const now = new Date();
+      stripe.failNextDebitRequests(1);
+      const first = collectingAt(now);
+      await debitsForOperator(first.deps, actor.operatorId);
+      const debit = await onlyDebit(rentalId);
+      expect(first.problems).toContainEqual({
+        kind: "no_answer",
+        operatorId: actor.operatorId,
+        id: debit.id,
+      });
+
+      const later = collectingAt(new Date(now.getTime() + 24 * HOUR_MS));
+      await debitsForOperator(later.deps, actor.operatorId);
+      expect(later.problems).toContainEqual({
+        kind: "not_sent",
+        operatorId: actor.operatorId,
+        id: debit.id,
+      });
+    });
+
+    it("closes a debit found at Stripe that does not match ours, for a person to check (leftover W10)", async () => {
+      const { rentalId } = await rentalOut();
+      const now = new Date();
+      stripe.failNextDebitRequests(1);
+      await runAt(now);
+      const reserved = await onlyDebit(rentalId);
+      // Under our ID at Stripe, but not for the amount we reserved.
+      await makeAtStripeLate(reserved.id, RENT_CENTS + 1);
+
+      const { deps, problems } = collectingAt(new Date(now.getTime() + 24 * HOUR_MS));
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await debitsForOperator(deps, actor.operatorId);
+      } finally {
+        logged.mockRestore();
+      }
+      expect(problems).toContainEqual({
+        kind: "unmatched",
+        operatorId: actor.operatorId,
+        id: reserved.id,
+      });
+      // Closed, so it no longer counts as money on its way; never applied to the ledger.
+      expect(await onlyDebit(rentalId)).toMatchObject({
+        status: "failed",
+        failureCode: "unmatched",
+        stripePaymentIntentId: null,
+      });
+      expect((await ledgerOf(rentalId)).lines.filter((line) => line.kind === "payment")).toEqual(
+        [],
+      );
     });
 
     it("looks a reserved debit up instead of asking again once its rental is paused", async () => {
@@ -695,14 +762,15 @@ describe("weekly debits", () => {
       const other = await unansweredDebit(now, business);
       // The first is looked up, not asked again (its rental paused), and Stripe is down for that.
       await setDebitsPaused(web.db, business, unreadable.rentalId, { reason: "Arrangement" });
+      const collected = collectingAt(new Date(now.getTime() + HOUR_MS));
       const lookUp = vi
         .spyOn(stripe, "findDebitByReference")
         .mockRejectedValueOnce(new Error("The stand-in's Stripe is down."));
       const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
       try {
-        await expect(
-          followUpForOperator(depsAt(new Date(now.getTime() + HOUR_MS)), business.operatorId),
-        ).rejects.toThrow("1 earlier debits could not be finished");
+        await expect(followUpForOperator(collected.deps, business.operatorId)).rejects.toThrow(
+          "1 earlier debits could not be finished",
+        );
         expect(logged).toHaveBeenCalledWith(
           "One earlier debit could not be finished",
           expect.objectContaining({ paymentId: unreadable.paymentId }),
@@ -711,9 +779,89 @@ describe("weekly debits", () => {
         lookUp.mockRestore();
         logged.mockRestore();
       }
+      expect(collected.problems).toEqual([
+        { kind: "unreadable", operatorId: business.operatorId, id: unreadable.paymentId },
+      ]);
       expect(madeFor(other.paymentId)).toHaveLength(1);
       const [left] = await debitsOf(unreadable.rentalId, business);
       expect(left).toMatchObject({ status: "pending", stripePaymentIntentId: null });
+    });
+  });
+
+  describe("a run that runs out of time (review A-02)", () => {
+    it("stops between rentals when its time is up, and the follow-up finishes the business", async () => {
+      const business = await seedOperatorWithUser(admin, "Slow Stripe Pty Ltd");
+      await kit.connectStripe(business);
+      const rentalIds = [
+        (await rentalOut(business)).rentalId,
+        (await rentalOut(business)).rentalId,
+      ];
+      const debitCount = async () =>
+        (await Promise.all(rentalIds.map((rentalId) => debitsOf(rentalId, business)))).flat()
+          .length;
+      const now = new Date();
+      // The first answer from Stripe takes the whole of the run's time.
+      let isOutOfTime = false;
+      const createDebit = stripe.createDebit.bind(stripe);
+      const slow = vi.spyOn(stripe, "createDebit").mockImplementationOnce((...request) => {
+        isOutOfTime = true;
+        return createDebit(...request);
+      });
+      try {
+        expect(
+          await debitsForOperator(depsAt(now), business.operatorId, () => isOutOfTime),
+        ).toEqual({ done: 1, isCutShort: true });
+      } finally {
+        slow.mockRestore();
+      }
+      expect(await debitCount()).toBe(1);
+
+      // The follow-up, told by the run's record which business was left, does the rest once.
+      const left = { kind: "operators", operatorIds: [business.operatorId] } as const;
+      const finished = await runDebitFollowUp(depsAt(now), undefined, left);
+      expect(finished.unfinishedOperatorIds).not.toContain(business.operatorId);
+      await runDebitFollowUp(depsAt(now), undefined, left);
+      expect(await debitCount()).toBe(2);
+      for (const rentalId of rentalIds) {
+        expect(await debitsOf(rentalId, business)).toHaveLength(1);
+      }
+    });
+
+    it("finishes every business with debits due after a nightly run that was cut off", async () => {
+      const business = await seedOperatorWithUser(admin, "Cut Off Run Pty Ltd");
+      await kit.connectStripe(business);
+      const { rentalId } = await rentalOut(business);
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await runDebitFollowUp(depsAt(new Date()), undefined, { kind: "all" });
+      } finally {
+        logged.mockRestore();
+      }
+      expect(await debitsOf(rentalId, business)).toHaveLength(1);
+    });
+
+    it("stops between earlier debits too, and says the business is not finished", async () => {
+      const business = await seedOperatorWithUser(admin, "Slow Follow-up Pty Ltd");
+      await kit.connectStripe(business);
+      const now = new Date();
+      const rentalIds = [
+        (await rentalOut(business)).rentalId,
+        (await rentalOut(business)).rentalId,
+      ];
+      stripe.failNextDebitRequests(2);
+      await runAt(now, business);
+      const calls = stripe.debitsMade().length;
+      expect(
+        await followUpForOperator(
+          depsAt(new Date(now.getTime() + HOUR_MS)),
+          business.operatorId,
+          () => stripe.debitsMade().length > calls,
+        ),
+      ).toEqual({ done: 1, isCutShort: true });
+      const debits = (
+        await Promise.all(rentalIds.map((rentalId) => debitsOf(rentalId, business)))
+      ).flat();
+      expect(debits.filter((debit) => debit.stripePaymentIntentId !== null)).toHaveLength(1);
     });
   });
 
@@ -814,10 +962,15 @@ describe("weekly debits", () => {
       await giveNotice(weekly);
       await giveNotice(own);
       // The server's clock ten minutes ahead of the database's: past the 5-minute margin.
-      await runAt(new Date(Date.now() + 10 * MINUTE_MS));
+      const { deps, problems } = collectingAt(new Date(Date.now() + 10 * MINUTE_MS));
+      await debitsForOperator(deps, actor.operatorId);
       expect((await debitsOf(rentalId)).map((debit) => [debit.purpose, debit.amountCents])).toEqual(
         [["scheduled_debit", RENT_CENTS]],
       );
+      // Told to AGS once for the rental, never only logged (leftover N1).
+      expect(problems.filter((problem) => problem.id === rentalId)).toEqual([
+        { kind: "one_off_refused", operatorId: actor.operatorId, id: rentalId },
+      ]);
     });
 
     it("never debits a charge whose invoice wasn't emailed: no email, no debit", async () => {

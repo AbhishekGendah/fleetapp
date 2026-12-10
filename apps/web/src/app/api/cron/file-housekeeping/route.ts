@@ -6,6 +6,7 @@ import { appDb } from "../../../../lib/app-db";
 import { isScheduledJobRequest } from "../../../../lib/cron-auth";
 import { runFileHousekeeping } from "../../../../lib/files/file-housekeeping";
 import { moveOldPhotosToLongTermStorage } from "../../../../lib/files/long-term-storage";
+import { finishJobRun, startJobRun } from "../../../../lib/jobs/job-runs";
 import { removeOldSubmissions } from "../../../../lib/renter-links/submission-cleanup";
 import { RENTAL_RETENTION_HOLDS } from "../../../../lib/rentals/retention-holds";
 import { retireOldRenters } from "../../../../lib/renters/renter-retirement";
@@ -40,6 +41,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: "unauthorised" }, { status: UNAUTHORISED_STATUS });
   }
   const deps = { database: appDb, storage: appFileStorage, now: () => new Date() };
+  // Written down from start to finish, so the daily check notices a run that was cut off.
+  const runId = await startJobRun(appDb, "file_housekeeping");
   const startedAt = Date.now();
   const isOutOfTime = () => Date.now() - startedAt > RUN_BUDGET_MS;
   // Binning first: what is binned today is purged by a run 30 days later.
@@ -57,5 +60,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const longTerm = await runPart("Long-term photo storage", () =>
     moveOldPhotosToLongTermStorage(deps, isOutOfTime),
   );
-  return NextResponse.json({ submissions, licenceScans, renters, files, longTerm });
+  const summary = { submissions, licenceScans, renters, files, longTerm };
+  await finishJobRun(appDb, runId, summary, []);
+  return NextResponse.json(summary);
 }

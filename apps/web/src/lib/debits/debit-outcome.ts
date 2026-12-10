@@ -1,4 +1,4 @@
-import { DEBIT_NOT_SENT_CODE } from "@fleetapp/core";
+import { DEBIT_NOT_SENT_CODE, DEBIT_UNMATCHED_CODE } from "@fleetapp/core";
 import { recordActivity } from "@fleetapp/db/activity";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import {
@@ -33,13 +33,14 @@ interface LockedDebit {
  * Our debit Stripe's read is about, within this business only (rule 3): by
  * its Stripe ID, or, before that was saved, by our payment ID in Stripe's
  * metadata, trusted only when the amount, customer and direct debit agree
- * with our row (a pointer, never proof).
+ * with our row (a pointer, never proof). One that points at a reserved row
+ * of ours and does not agree with it is named as unmatched.
  */
 async function debitOfRead(
   tx: AnyTransaction,
   operatorId: string,
   read: DebitRead,
-): Promise<{ id: string; rentalId: string } | null> {
+): Promise<{ id: string; rentalId: string } | { unmatchedId: string } | null> {
   const [byIntent] = await tx
     .select({ id: payments.id, rentalId: payments.rentalId })
     .from(payments)
@@ -86,7 +87,11 @@ async function debitOfRead(
     reserved.amountCents === read.amountCents &&
     reserved.customerId === read.customerId &&
     reserved.mandateId === read.mandateId;
-  return isSame ? { id: reserved.id, rentalId: reserved.rentalId } : null;
+  if (isSame) {
+    return { id: reserved.id, rentalId: reserved.rentalId };
+  }
+  // Ours by its ID, but not the debit we reserved: never applied, a person checks it (W10).
+  return reserved ? { unmatchedId: reserved.id } : null;
 }
 
 /**
@@ -147,17 +152,20 @@ function isNotSentButPaid(debit: LockedDebit, read: DebitRead): boolean {
 }
 
 /**
- * A debit Stripe refused at once that Stripe now says succeeded: the
- * records can't follow (a refused debit stays failed), so AGS is told at
- * once, by ids only (rule 7), to check it in the business's Stripe dashboard.
+ * What came of applying Stripe's read: the rental a ledger line was added
+ * to, if one was (for its receipt), and anything a person has to check.
  */
-function alertRefusedButPaid(operatorId: string, debit: LockedDebit, read: DebitRead): void {
-  console.error("A debit marked failed has succeeded at Stripe: check it by hand", {
-    operatorId,
-    paymentId: debit.id,
-    paymentIntentId: read.paymentIntentId,
-  });
+export interface DebitReadResult {
+  rentalWithLine: string | null;
+  /**
+   * Stripe's debit carries our ID but does not match our record, or a debit
+   * failed in our records has succeeded at Stripe: never applied, told to
+   * AGS by our payment's ID (rule 7).
+   */
+  problem: { kind: "unmatched" | "paid_after_failed"; paymentId: string } | null;
 }
+
+const NOTHING_APPLIED: DebitReadResult = { rentalWithLine: null, problem: null };
 
 /**
  * What Stripe says of a debit, applied once in the business's own
@@ -165,27 +173,41 @@ function alertRefusedButPaid(operatorId: string, debit: LockedDebit, read: Debit
  * line on the ledger (decision 2: counted only when the money arrived),
  * dated the business's own day it happened. The rental is locked first
  * ("Lock order"), then the debit. Recorded whatever the rental's status:
- * the money really moved. Gives back the rental if a line was added.
+ * the money really moved. A debit failed in our records that Stripe now
+ * says succeeded can't follow (a refused debit stays failed), and one that
+ * does not match our record is never applied: both are handed back as a
+ * problem and logged by our IDs only.
  */
 export async function applyDebitRead(
   tx: AnyTransaction,
   operatorId: string,
   read: DebitRead,
   times: { now: Date; occurredAt: Date },
-): Promise<string | null> {
+): Promise<DebitReadResult> {
   const found = await debitOfRead(tx, operatorId, read);
+  if (found && "unmatchedId" in found) {
+    console.error("A debit at Stripe does not match our record: check it by hand", {
+      operatorId,
+      paymentId: found.unmatchedId,
+    });
+    return { rentalWithLine: null, problem: { kind: "unmatched", paymentId: found.unmatchedId } };
+  }
   if (!found || !(await lockPaymentRental(tx, operatorId, found.rentalId))) {
-    return null;
+    return NOTHING_APPLIED;
   }
   const debit = await lockDebit(tx, found.id);
   if (!debit || (debit.stripePaymentIntentId ?? read.paymentIntentId) !== read.paymentIntentId) {
-    return null;
+    return NOTHING_APPLIED;
   }
   if (debit.status === "failed" && !isNotSentButPaid(debit, read)) {
-    if (read.status === "succeeded") {
-      alertRefusedButPaid(operatorId, debit, read);
+    if (read.status !== "succeeded") {
+      return NOTHING_APPLIED;
     }
-    return null;
+    console.error("A debit marked failed has succeeded at Stripe: check it by hand", {
+      operatorId,
+      paymentId: debit.id,
+    });
+    return { rentalWithLine: null, problem: { kind: "paid_after_failed", paymentId: debit.id } };
   }
   const changes = changesFor(debit, read, times.now);
   if (Object.keys(changes).length > 0) {
@@ -204,9 +226,8 @@ export async function applyDebitRead(
       valuesAfter: { status: changes.status, amountCents: debit.amountCents },
     });
   }
-  const hasCleared = read.status === "succeeded";
-  if (!hasCleared) {
-    return null;
+  if (read.status !== "succeeded") {
+    return NOTHING_APPLIED;
   }
   const isAdded = await addStripeLineOnce(tx, operatorId, {
     rentalId: debit.rentalId,
@@ -216,7 +237,7 @@ export async function applyDebitRead(
     amountCents: debit.amountCents,
     effectiveOn: await businessDayOf(tx, operatorId, times.occurredAt),
   });
-  return isAdded ? debit.rentalId : null;
+  return { rentalWithLine: isAdded ? debit.rentalId : null, problem: null };
 }
 
 /**
@@ -262,3 +283,5 @@ export async function failReservedDebit(
 
 /** The "not sent" failure recovery records. */
 export const NOT_SENT = { failureCode: DEBIT_NOT_SENT_CODE, paymentIntentId: null } as const;
+/** The failure a look-up records for a debit found at Stripe that does not match ours. */
+export const UNMATCHED = { failureCode: DEBIT_UNMATCHED_CODE, paymentIntentId: null } as const;

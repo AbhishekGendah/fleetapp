@@ -1,14 +1,12 @@
+import { debitWorkLeft, JOB_RUN_CHECK_WINDOW_MS } from "@fleetapp/core";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 
+import { appDb } from "../../../../../lib/app-db";
+import { collectingDebitProblems } from "../../../../../lib/debits/debit-problem-reports";
 import { runDebitFollowUp } from "../../../../../lib/debits/debit-run";
-import {
-  refusedRun,
-  reportProblems,
-  runAnswer,
-  runClock,
-  runPart,
-} from "../../../../../lib/jobs/nightly-run";
+import { loadJobRunsSince } from "../../../../../lib/jobs/job-runs";
+import { recordedRun, refusedRun, runPart } from "../../../../../lib/jobs/nightly-run";
 import { appPaymentDependencies } from "../../../../../lib/payments/app-payments";
 
 export const runtime = "nodejs";
@@ -26,13 +24,15 @@ const NOT_FOUND_STATUS = 404;
 const slotSchema = z.string().regex(/^([01]?\d|2[0-3])$/);
 
 /**
- * The debit follow-up (docs/plans/money-fixes-before-slice-6.md, part 2),
- * called by Vercel's scheduler (vercel.json) several times between the
- * nightly debit runs: asks Stripe again for each debit saved but not
- * answered, while that is still the same request. Safe to call at any time
- * and again: nothing is debited twice (rule 20). Answers 500 and emails AGS
- * when anything did not finish; nothing to do while payments by Stripe are
- * not set up.
+ * The debit follow-up (docs/plans/money-fixes-before-slice-6.md, parts 2
+ * and 3), called by Vercel's scheduler (vercel.json) several times between
+ * the nightly debit runs: asks Stripe again for each debit saved but not
+ * answered, while that is still the same request, and finishes the
+ * businesses the recorded debit runs say were left unfinished. Safe to
+ * call at any time and again: nothing is debited twice (rule 20). The run
+ * is written down from start to finish; it answers 500 and emails AGS when
+ * anything did not finish or a debit needs a person to know. Nothing to do
+ * while payments by Stripe are not set up.
  */
 export async function GET(
   request: NextRequest,
@@ -45,11 +45,17 @@ export async function GET(
   if (!slotSchema.safeParse((await context.params).slot).success) {
     return NextResponse.json({ error: "not found" }, { status: NOT_FOUND_STATUS });
   }
-  const deps = appPaymentDependencies();
-  if (!deps) {
+  const appDeps = appPaymentDependencies();
+  if (!appDeps) {
     return NextResponse.json({ followUp: null });
   }
-  const { now, isOutOfTime } = runClock();
-  const followUp = await runPart("debit follow-up", () => runDebitFollowUp(deps, isOutOfTime));
-  return runAnswer({ followUp: followUp.result }, await reportProblems(now, [followUp]));
+  const { deps, problems } = collectingDebitProblems(appDeps);
+  return recordedRun("debit_follow_up", async ({ now, isOutOfTime }) => {
+    const followUp = await runPart("debit follow-up", async () => {
+      const since = new Date(now.getTime() - JOB_RUN_CHECK_WINDOW_MS);
+      const left = debitWorkLeft(await loadJobRunsSince(appDb, since), now);
+      return runDebitFollowUp(deps, isOutOfTime, left);
+    });
+    return { body: { followUp: followUp.result }, outcomes: [followUp], debitProblems: problems };
+  });
 }

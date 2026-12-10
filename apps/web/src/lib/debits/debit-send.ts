@@ -128,7 +128,8 @@ async function askStripe(
  * its key, so asking again is the same request. Stripe's answer is saved
  * in a second short transaction, the rental locked first: its ID and
  * pending, or failed with Stripe's reason. No answer leaves the row
- * reserved for the run's recovery; it is never marked failed on a guess.
+ * reserved for the run's recovery; it is never marked failed on a guess,
+ * and AGS is told (the follow-up asks again).
  */
 export async function sendReservedDebit(
   deps: PaymentDependencies,
@@ -144,17 +145,25 @@ export async function sendReservedDebit(
   }
   const sent = await askStripe(deps, account.stripeAccountId, request, operatorId);
   if (!sent) {
+    deps.reportDebitProblem?.({ kind: "no_answer", operatorId, id: debit.id });
     return "no_answer";
   }
-  const rentalWithLine = await withTenant(deps.database, operatorId, async (tx) => {
+  const applied = await withTenant(deps.database, operatorId, async (tx) => {
     if (sent.status === "refused") {
       await failReservedDebit(tx, operatorId, debit, sent, deps.now());
       return null;
     }
     return applyDebitRead(tx, operatorId, sent.debit, { now: deps.now(), occurredAt: deps.now() });
   });
-  if (rentalWithLine) {
-    await deps.afterLedgerLines?.(operatorId, rentalWithLine);
+  if (applied?.problem) {
+    deps.reportDebitProblem?.({
+      kind: applied.problem.kind,
+      operatorId,
+      id: applied.problem.paymentId,
+    });
+  }
+  if (applied?.rentalWithLine) {
+    await deps.afterLedgerLines?.(operatorId, applied.rentalWithLine);
   }
   return sent.status;
 }

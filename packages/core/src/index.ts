@@ -11,6 +11,8 @@ export * from "./damage";
 export * from "./dashboard";
 export * from "./fleet-timeline";
 export * from "./billing";
+export * from "./debit-problems";
+export * from "./job-runs";
 export * from "./ledger";
 export * from "./overdue";
 export * from "./describe-device";

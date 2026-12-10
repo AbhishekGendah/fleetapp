@@ -2,11 +2,11 @@ import {
   DEBIT_LOOKUP_CLOCK_MARGIN_MS,
   DEBIT_REREAD_AFTER_MS,
   debitRecoveryStep,
+  type debitWorkLeft,
   describeErrorForLog,
   todayInTimeZone,
 } from "@fleetapp/core";
 import {
-  debitItems,
   debitNotices,
   debitPlans,
   ledgerLines,
@@ -24,8 +24,8 @@ import { lockPaymentRental } from "../bonds/bond-records";
 import { findDueOperators, forEachOperator, type OperatorRun } from "../jobs/due-operators";
 import { loadPaymentAccount, type PaymentDependencies } from "../payments/payment-accounts";
 import type { DebitRead } from "../payments/payments-provider";
-import { NOTICE_OF_PLAN } from "./plan-notices";
-import { applyDebitRead, failReservedDebit, NOT_SENT } from "./debit-outcome";
+import { NOTICE_OF_PLAN, PARTS_DEALT_WITH } from "./plan-notices";
+import { applyDebitRead, failReservedDebit, NOT_SENT, UNMATCHED } from "./debit-outcome";
 import { IS_DEBIT, stripeCustomerOf } from "./debit-queries";
 import { reserveNoticedOwnDebits, reserveWeeklyDebit, type ReservedDebit } from "./debit-reserve";
 import { sendReservedDebit } from "./debit-send";
@@ -158,7 +158,13 @@ async function canStillBeMade(
   return isRentalOpen && isMandateWorking && (await canDebitNow(deps, operatorId));
 }
 
-/** Stripe's read applied as its event would be, or the debit marked not sent when there is none. */
+/**
+ * Stripe's read applied as its event would be, or the debit marked not sent
+ * when there is none. One found at Stripe under our ID that does not match
+ * our record is never applied: ours is closed as unmatched for a person to
+ * check (leftover W10), so it stops counting as on its way. AGS is told of
+ * each of these.
+ */
 async function applyRead(
   deps: PaymentDependencies,
   operatorId: string,
@@ -166,16 +172,37 @@ async function applyRead(
   read: DebitRead | null,
 ): Promise<void> {
   const now = deps.now();
-  const rentalWithLine = await withTenant(deps.database, operatorId, async (tx) => {
+  const applied = await withTenant(deps.database, operatorId, async (tx) => {
     if (!read) {
       await failReservedDebit(tx, operatorId, debit, NOT_SENT, now);
       return null;
     }
-    return applyDebitRead(tx, operatorId, read, { now, occurredAt: now });
+    const result = await applyDebitRead(tx, operatorId, read, { now, occurredAt: now });
+    if (result.problem?.kind === "unmatched") {
+      await failReservedDebit(tx, operatorId, debit, UNMATCHED, now);
+    }
+    return result;
   });
-  if (rentalWithLine) {
-    await deps.afterLedgerLines?.(operatorId, rentalWithLine);
+  if (!applied) {
+    deps.reportDebitProblem?.({ kind: "not_sent", operatorId, id: debit.id });
+    return;
   }
+  if (applied.problem) {
+    deps.reportDebitProblem?.({ kind: applied.problem.kind, operatorId, id: debit.id });
+  }
+  if (applied.rentalWithLine) {
+    await deps.afterLedgerLines?.(operatorId, applied.rentalWithLine);
+  }
+}
+
+/** What finishing a business's earlier debits came to. */
+interface EarlierDebits {
+  /** Debits found with no answer saved. */
+  unanswered: number;
+  /** Debits that could not be finished. */
+  failed: number;
+  /** The run's time ran out before every one was looked at. */
+  isCutShort: boolean;
 }
 
 /**
@@ -184,21 +211,24 @@ async function applyRead(
  * its message was lost (applied through the same code as the message, so a
  * cleared debit is never put on the ledger twice). One debit that can't be
  * read (Stripe not answering for it) never stops the others: it is logged
- * by our IDs and counted. Gives back how many had no answer saved, and
- * how many of all of them could not be finished.
+ * by our IDs, counted and told to AGS. The run's clock is checked before
+ * each debit, so one slow answer can't carry the run past its time.
  */
 async function finishEarlierDebits(
   deps: PaymentDependencies,
   operatorId: string,
   accountId: string,
-): Promise<{ unanswered: number; failed: number }> {
+  isOutOfTime: () => boolean,
+): Promise<EarlierDebits> {
   const rereadBefore = deps.now().getTime() - DEBIT_REREAD_AFTER_MS;
-  let unanswered = 0;
-  let failed = 0;
+  const earlier: EarlierDebits = { unanswered: 0, failed: 0, isCutShort: false };
   for (const debit of await pendingDebits(deps, operatorId)) {
+    if (isOutOfTime()) {
+      return { ...earlier, isCutShort: true };
+    }
     try {
       if (!debit.stripePaymentIntentId) {
-        unanswered += 1;
+        earlier.unanswered += 1;
         await recoverReserved(deps, operatorId, accountId, debit);
       } else if (debit.requestedAt.getTime() <= rereadBefore) {
         await applyRead(
@@ -209,7 +239,8 @@ async function finishEarlierDebits(
         );
       }
     } catch (error) {
-      failed += 1;
+      earlier.failed += 1;
+      deps.reportDebitProblem?.({ kind: "unreadable", operatorId, id: debit.id });
       console.error("One earlier debit could not be finished", {
         operatorId,
         paymentId: debit.id,
@@ -217,7 +248,7 @@ async function finishEarlierDebits(
       });
     }
   }
-  return { unanswered, failed };
+  return earlier;
 }
 
 /**
@@ -283,8 +314,7 @@ async function rentalsToDebit(
           lte(debitNotices.noticeDate, today),
           inArray(rentals.status, [...OWN_DEBIT_STATUSES]),
           isNull(rentals.debitsPausedAt),
-          sql`not exists (select 1 from ${debitItems}
-            where ${qualified(debitItems.ledgerLineId)} = ${qualified(debitPlans.ledgerLineId)})`,
+          sql`${PARTS_DEALT_WITH} = 0`,
           sql`not exists (select 1 from ${ledgerLines} reversal
             where reversal.reverses_id = ${qualified(debitPlans.ledgerLineId)})`,
         ),
@@ -304,7 +334,14 @@ async function debitRental(
   rentalId: string,
   today: string,
 ): Promise<number> {
-  const clock = { now: deps.now(), today };
+  let hasRefusedOneOff = false;
+  const clock = {
+    now: deps.now(),
+    today,
+    onOneOffRefused: () => {
+      hasRefusedOneOff = true;
+    },
+  };
   const reserved = await withTenant(deps.database, operatorId, async (tx) => {
     const rental = await lockPaymentRental(tx, operatorId, rentalId);
     const [paused] = rental
@@ -320,29 +357,45 @@ async function debitRental(
     const own = await reserveNoticedOwnDebits(tx, operatorId, rental, clock);
     return weekly ? [weekly, ...own] : own;
   });
+  if (hasRefusedOneOff) {
+    deps.reportDebitProblem?.({ kind: "one_off_refused", operatorId, id: rentalId });
+  }
   for (const debit of reserved) {
     await sendReservedDebit(deps, operatorId, debit);
   }
   return reserved.length;
 }
 
+/** What a business's new debits for the night came to. */
+interface NewDebits {
+  asked: number;
+  /** Rentals whose debits failed. */
+  failed: number;
+  /** The run's time ran out before every rental was looked at. */
+  isCutShort: boolean;
+}
+
 /**
  * Tonight's new debits for the business's rentals, one rental at a time so
- * one failure never stops the rest. Gives back the debits asked for and
- * the rentals that failed.
+ * one failure never stops the rest. The run's clock is checked before each
+ * rental (money review A-02): a business with many rentals, or a slow
+ * answer from Stripe, stops cleanly and is finished by the follow-up.
  */
 async function debitRentals(
   deps: PaymentDependencies,
   operatorId: string,
   today: string,
-): Promise<{ asked: number; failed: number }> {
-  let asked = 0;
-  let failed = 0;
+  isOutOfTime: () => boolean,
+): Promise<NewDebits> {
+  const tonight: NewDebits = { asked: 0, failed: 0, isCutShort: false };
   for (const rentalId of await rentalsToDebit(deps, operatorId, today)) {
+    if (isOutOfTime()) {
+      return { ...tonight, isCutShort: true };
+    }
     try {
-      asked += await debitRental(deps, operatorId, rentalId, today);
+      tonight.asked += await debitRental(deps, operatorId, rentalId, today);
     } catch (error) {
-      failed += 1;
+      tonight.failed += 1;
       console.error("One rental's debits failed", {
         operatorId,
         rentalId,
@@ -350,7 +403,7 @@ async function debitRentals(
       });
     }
   }
-  return { asked, failed };
+  return tonight;
 }
 
 /**
@@ -361,38 +414,46 @@ async function debitRentals(
 async function earlierDebitsFinished(
   deps: PaymentDependencies,
   operatorId: string,
-): Promise<{ unanswered: number; failed: number } | null> {
+  isOutOfTime: () => boolean,
+): Promise<EarlierDebits | null> {
   const account = await loadPaymentAccount(deps.database, operatorId);
   if (!account || account.state === "disconnected") {
     return null;
   }
-  return finishEarlierDebits(deps, operatorId, account.stripeAccountId);
+  return finishEarlierDebits(deps, operatorId, account.stripeAccountId, isOutOfTime);
 }
+
+const NEVER_OUT_OF_TIME = (): boolean => false;
+const NO_NEW_DEBITS: NewDebits = { asked: 0, failed: 0, isCutShort: false };
 
 /**
  * One business's debits for the night (docs/plans/phase-4-slice-5.md):
  * what earlier runs left finished first, then each rental's debits (none
  * while the business is suspended or its Stripe account not ready). Safe
  * to run again: nothing is debited twice (rule 20). Gives back the debits
- * asked for; throws once all is tried if anything could not be finished,
- * so the run reports the business.
+ * asked for, and whether the run's time ran out before the business was
+ * finished; throws once all is tried if anything could not be finished, so
+ * the run reports the business.
  */
 export async function debitsForOperator(
   deps: PaymentDependencies,
   operatorId: string,
-): Promise<number> {
-  const earlier = await earlierDebitsFinished(deps, operatorId);
+  isOutOfTime: () => boolean = NEVER_OUT_OF_TIME,
+): Promise<{ done: number; isCutShort: boolean }> {
+  const earlier = await earlierDebitsFinished(deps, operatorId, isOutOfTime);
   if (!earlier) {
-    return 0;
+    return { done: 0, isCutShort: false };
   }
-  const today = await debitDayNow(deps, operatorId);
-  const tonight = today ? await debitRentals(deps, operatorId, today) : { asked: 0, failed: 0 };
+  const today = earlier.isCutShort ? null : await debitDayNow(deps, operatorId);
+  const tonight = today ? await debitRentals(deps, operatorId, today, isOutOfTime) : NO_NEW_DEBITS;
   const failed = earlier.failed + tonight.failed;
   if (failed > 0) {
     throw new Error(`${failed} rentals or earlier debits could not be finished`);
   }
-  return tonight.asked;
+  return { done: tonight.asked, isCutShort: earlier.isCutShort || tonight.isCutShort };
 }
+
+const DEBITS_DUE = sql`SELECT operator_id FROM app.operators_with_debits_due() AS operator_id`;
 
 /**
  * The nightly debit run: asks which businesses have debits to do (the one
@@ -401,16 +462,12 @@ export async function debitsForOperator(
  */
 export async function runDebitJob(
   deps: PaymentDependencies,
-  isOutOfTime: () => boolean = () => false,
+  isOutOfTime: () => boolean = NEVER_OUT_OF_TIME,
 ): Promise<OperatorRun> {
-  const operatorIds = await findDueOperators(
-    deps.database,
-    sql`SELECT operator_id FROM app.operators_with_debits_due() AS operator_id`,
-  );
   return forEachOperator(
-    operatorIds,
+    await findDueOperators(deps.database, DEBITS_DUE),
     "Weekly debits",
-    (operatorId) => debitsForOperator(deps, operatorId),
+    (operatorId) => debitsForOperator(deps, operatorId, isOutOfTime),
     isOutOfTime,
   );
 }
@@ -418,41 +475,53 @@ export async function runDebitJob(
 /**
  * One business's follow-up between the nightly runs: only what earlier
  * runs left (never a new debit). Gives back how many debits it found with
- * no answer saved; throws when one could not be finished, so the run
- * reports the business.
+ * no answer saved, and whether time ran out first; throws when one could
+ * not be finished, so the run reports the business.
  */
 export async function followUpForOperator(
   deps: PaymentDependencies,
   operatorId: string,
-): Promise<number> {
-  const earlier = await earlierDebitsFinished(deps, operatorId);
+  isOutOfTime: () => boolean = NEVER_OUT_OF_TIME,
+): Promise<{ done: number; isCutShort: boolean }> {
+  const earlier = await earlierDebitsFinished(deps, operatorId, isOutOfTime);
   if (earlier && earlier.failed > 0) {
     throw new Error(`${earlier.failed} earlier debits could not be finished`);
   }
-  return earlier?.unanswered ?? 0;
+  return { done: earlier?.unanswered ?? 0, isCutShort: earlier?.isCutShort ?? false };
 }
 
 /**
- * The debit follow-up (docs/plans/money-fixes-before-slice-6.md, part 2):
- * between the nightly runs, asks Stripe again for each debit saved but not
- * answered, while its request's key still makes that the same request (15
- * minutes to 23 hours old), so a lost answer no longer ends as "not sent".
- * It visits only the businesses with such a debit, so most times it does
- * nothing. Safe to run at any time and again: nothing is debited twice
- * (rule 20).
+ * The debit follow-up (docs/plans/money-fixes-before-slice-6.md, parts 2
+ * and 3), between the nightly runs:
+ * - asks Stripe again for each debit saved but not answered, while its
+ *   request's key still makes that the same request (15 minutes to 23
+ *   hours old), so a lost answer no longer ends as "not sent";
+ * - finishes the whole night's debits of each business a debit run did not
+ *   finish (`left`, from the recorded runs: the businesses the latest one
+ *   named, or every business with debits due when a nightly run was cut off
+ *   before it could say).
+ * Most times it has nothing to do. Safe to run at any time and again:
+ * nothing is debited twice (rule 20).
  */
 export async function runDebitFollowUp(
   deps: PaymentDependencies,
-  isOutOfTime: () => boolean = () => false,
+  isOutOfTime: () => boolean = NEVER_OUT_OF_TIME,
+  left: ReturnType<typeof debitWorkLeft> = { kind: "operators", operatorIds: [] },
 ): Promise<OperatorRun> {
-  const operatorIds = await findDueOperators(
+  const toFinish = new Set(
+    left.kind === "all" ? await findDueOperators(deps.database, DEBITS_DUE) : left.operatorIds,
+  );
+  const unanswered = await findDueOperators(
     deps.database,
     sql`SELECT operator_id FROM app.operators_with_debits_unanswered() AS operator_id`,
   );
   return forEachOperator(
-    operatorIds,
+    [...new Set([...toFinish, ...unanswered])],
     "The debit follow-up",
-    (operatorId) => followUpForOperator(deps, operatorId),
+    (operatorId) =>
+      toFinish.has(operatorId)
+        ? debitsForOperator(deps, operatorId, isOutOfTime)
+        : followUpForOperator(deps, operatorId, isOutOfTime),
     isOutOfTime,
   );
 }

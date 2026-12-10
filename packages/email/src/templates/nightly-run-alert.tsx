@@ -16,6 +16,11 @@ export interface NightlyRunAlertEmailProps {
   /** When the run started, already worded on AGS's clock. */
   ranAt: string;
   problems: readonly NightlyRunProblem[];
+  /**
+   * Single things that went wrong inside a part, already worded: counts and
+   * our own IDs only, never a person's details (rule 7).
+   */
+  notes?: readonly string[];
 }
 
 function problemText(problem: NightlyRunProblem): string {
@@ -37,6 +42,9 @@ export function NightlyRunAlertEmail(props: NightlyRunAlertEmailProps): ReactEle
       <Text>The run that started {props.ranAt} did not finish cleanly:</Text>
       {props.problems.map((problem) => (
         <Text key={problem.part}>{problemText(problem)}</Text>
+      ))}
+      {(props.notes ?? []).map((note) => (
+        <Text key={note}>{note}</Text>
       ))}
       <SmallPrint>
         Nothing is charged or issued twice: the next run picks up what this one missed. The server

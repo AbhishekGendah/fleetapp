@@ -286,6 +286,27 @@ export const DEBIT_LOOKUP_CLOCK_MARGIN_MS = 10 * MILLISECONDS_PER_MINUTE;
 export const DEBIT_REREAD_AFTER_MS = 7 * MILLISECONDS_PER_DAY;
 /** Our reason for a debit never sent to Stripe: ours, not the Renter's (slice 6 sends no email). */
 export const DEBIT_NOT_SENT_CODE = "not_sent";
+/**
+ * Our reason for a debit found at Stripe under our ID that does not match
+ * our record (amount, customer or direct debit): closed for a person to
+ * check by hand, never applied on a guess.
+ */
+export const DEBIT_UNMATCHED_CODE = "unmatched";
+/**
+ * Our reason for a debit still waiting when the business's Stripe account
+ * was disconnected: we will never hear how it ended, so the business is
+ * asked to check it in Stripe.
+ */
+export const DEBIT_DISCONNECTED_CODE = "stripe_disconnected";
+/**
+ * The failure codes that are ours or the business's, never the Renter's:
+ * slice 6 must send no "your payment failed" email and add no fee for one.
+ */
+export const OWN_FAILURE_CODES: ReadonlySet<string> = new Set([
+  DEBIT_NOT_SENT_CODE,
+  DEBIT_UNMATCHED_CODE,
+  DEBIT_DISCONNECTED_CODE,
+]);
 
 /** What recovery does with a reserved debit Stripe's answer was never saved for. */
 export function debitRecoveryStep(requestedAt: Date, now: Date): "wait" | "ask_again" | "look_up" {
@@ -314,6 +335,9 @@ const DEBIT_FAILURE_TEXTS: Readonly<Record<string, string>> = {
   debit_not_authorized: "The Renter's bank says the debit was not authorised",
   bank_account_restricted: "The bank account can't take debits",
   [DEBIT_NOT_SENT_CODE]: "Not sent to Stripe",
+  [DEBIT_UNMATCHED_CODE]: "Needs checking in Stripe: it does not match our record",
+  [DEBIT_DISCONNECTED_CODE]:
+    "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it as a payment",
 };
 const OVER_LIMIT_TEXT = "Over your Stripe direct-debit limit";
 const UNKNOWN_FAILURE_TEXT = "The bank did not pay it";

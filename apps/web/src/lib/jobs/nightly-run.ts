@@ -1,13 +1,22 @@
 import "server-only";
 
-import { describeErrorForLog, formatDateTimeInTimeZone } from "@fleetapp/core";
+import {
+  AGS_TIME_ZONE,
+  type DebitProblem,
+  debitProblemNotes,
+  describeErrorForLog,
+  formatDateTimeInTimeZone,
+  type ScheduledJob,
+} from "@fleetapp/core";
 import { renderNightlyRunAlertEmail, type NightlyRunProblem } from "@fleetapp/email";
 import { NextResponse } from "next/server";
 
 import { env } from "../../env";
+import { appDb } from "../app-db";
 import { isScheduledJobRequest } from "../cron-auth";
 import { appEmailSender } from "../email-sender";
 import type { OperatorRun } from "./due-operators";
+import { finishJobRun, startJobRun } from "./job-runs";
 
 const UNAUTHORISED_STATUS = 401;
 const FAILED_STATUS = 500;
@@ -27,7 +36,12 @@ export function refusedRun(authorization: string | null): NextResponse | null {
 }
 
 /** When a run started, and whether its time budget is spent. */
-export function runClock(): { now: Date; isOutOfTime: () => boolean } {
+export interface RunClock {
+  now: Date;
+  isOutOfTime: () => boolean;
+}
+
+export function runClock(): RunClock {
   const now = new Date();
   return { now, isOutOfTime: () => Date.now() - now.getTime() > RUN_BUDGET_MS };
 }
@@ -36,9 +50,6 @@ export function runClock(): { now: Date; isOutOfTime: () => boolean } {
 export function runAnswer(body: Record<string, unknown>, hasProblems: boolean): NextResponse {
   return NextResponse.json(body, { status: hasProblems ? FAILED_STATUS : undefined });
 }
-
-/** AGS's own clock, for the alert email only. */
-const AGS_TIME_ZONE = "Australia/Perth";
 
 export type PartResult = { run: OperatorRun } | { error: true };
 export interface PartOutcome {
@@ -75,13 +86,18 @@ function problemOf(outcome: PartOutcome): NightlyRunProblem | null {
 }
 
 /** Tells AGS the run did not finish cleanly (review G3-4). A failed alert is logged, never thrown. */
-async function sendAlert(startedAt: Date, problems: readonly NightlyRunProblem[]): Promise<void> {
+async function sendAlert(
+  startedAt: Date,
+  problems: readonly NightlyRunProblem[],
+  notes: readonly string[],
+): Promise<void> {
   try {
     await appEmailSender.send(
       await renderNightlyRunAlertEmail({
         to: env.OPS_ALERT_EMAIL,
         ranAt: formatDateTimeInTimeZone(startedAt, AGS_TIME_ZONE),
         problems,
+        notes,
       }),
     );
   } catch (error) {
@@ -89,14 +105,60 @@ async function sendAlert(startedAt: Date, problems: readonly NightlyRunProblem[]
   }
 }
 
-/** Emails AGS about any part that did not finish cleanly; whether there was one. */
+/**
+ * Emails AGS about any part that did not finish cleanly, and about each
+ * single thing that went wrong inside one (`notes`, already worded);
+ * whether there was either.
+ */
 export async function reportProblems(
   startedAt: Date,
   outcomes: readonly PartOutcome[],
+  notes: readonly string[] = [],
 ): Promise<boolean> {
   const problems = outcomes.flatMap((outcome) => problemOf(outcome) ?? []);
-  if (problems.length > 0) {
-    await sendAlert(startedAt, problems);
+  const hasProblems = problems.length > 0 || notes.length > 0;
+  if (hasProblems) {
+    await sendAlert(startedAt, problems, notes);
   }
-  return problems.length > 0;
+  return hasProblems;
+}
+
+/** What a scheduled run came to. */
+export interface RunReport {
+  /** What the run answers, and what is kept in its record: counts and our own IDs only. */
+  body: Record<string, unknown>;
+  outcomes: readonly PartOutcome[];
+  /** Single debits that need a person to know (docs/plans/money-fixes-before-slice-6.md, part 3). */
+  debitProblems?: readonly DebitProblem[];
+}
+
+function unfinishedOperatorIdsOf(outcomes: readonly PartOutcome[]): string[] {
+  return outcomes.flatMap((outcome) =>
+    "run" in outcome.result ? outcome.result.run.unfinishedOperatorIds : [],
+  );
+}
+
+/**
+ * A scheduled run from start to finish (money review A-02): written down
+ * as started before any work, so one that is cut off is noticed by the
+ * daily check; then its work; then AGS emailed about anything that did not
+ * finish or went wrong; then written down as finished, with the businesses
+ * it left for a later run. Answers 500 when there was a problem, so it
+ * shows as failed.
+ */
+export async function recordedRun(
+  job: ScheduledJob,
+  work: (clock: RunClock) => Promise<RunReport>,
+): Promise<NextResponse> {
+  const clock = runClock();
+  const runId = await startJobRun(appDb, job);
+  const { body, outcomes, debitProblems = [] } = await work(clock);
+  const hasProblems = await reportProblems(clock.now, outcomes, debitProblemNotes(debitProblems));
+  await finishJobRun(
+    appDb,
+    runId,
+    { ...body, debitProblems: debitProblems.length },
+    unfinishedOperatorIdsOf(outcomes),
+  );
+  return runAnswer(body, hasProblems);
 }

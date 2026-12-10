@@ -114,6 +114,17 @@ async function debitableMandateOf(
   return mandate && customerId ? mandate : null;
 }
 
+/**
+ * When a rental's debits are reserved: the moment, the business's own day,
+ * and who to tell when the database refuses a one-off part (leftover N1:
+ * counted in the run's problems, never only logged).
+ */
+export interface DebitClock {
+  now: Date;
+  today: string;
+  onOneOffRefused?: () => void;
+}
+
 /** A debit reserved before Stripe is asked, ready to send. */
 export interface ReservedDebit {
   id: string;
@@ -280,7 +291,7 @@ export async function reserveWeeklyDebit(
   tx: AnyTransaction,
   operatorId: string,
   rentalId: string,
-  clock: { now: Date; today: string },
+  clock: DebitClock,
 ): Promise<ReservedDebit | null> {
   const rental = await debitableRental(tx, operatorId, rentalId);
   const mandate = rental ? await debitableMandateOf(tx, operatorId, rental.renterId) : null;
@@ -298,7 +309,7 @@ export async function reserveWeeklyDebit(
     return null;
   }
   const plans = await noticedPlans(tx, operatorId, rentalId, clock.today, dealtWith);
-  return reserveWeekParts(tx, operatorId, room, {
+  return reserveWeekParts(tx, operatorId, room, clock, {
     debit: {
       renterId: rental.renterId,
       rentalId,
@@ -327,6 +338,7 @@ async function reserveWeekParts(
   tx: AnyTransaction,
   operatorId: string,
   room: DebitRoom,
+  clock: DebitClock,
   week: { debit: DebitDetails; rentPart: DebitPart; oneOffs: readonly DebitPart[] },
 ): Promise<ReservedDebit | null> {
   if (week.oneOffs.length === 0) {
@@ -342,6 +354,7 @@ async function reserveWeekParts(
     operatorId,
     rentalId: week.debit.rentalId,
   });
+  clock.onOneOffRefused?.();
   return reserveParts(tx, operatorId, week.debit, [week.rentPart], room);
 }
 
@@ -380,7 +393,7 @@ export async function reserveNoticedOwnDebits(
   tx: AnyTransaction,
   operatorId: string,
   rental: { id: string; renterId: string },
-  clock: { now: Date; today: string },
+  clock: DebitClock,
 ): Promise<ReservedDebit[]> {
   const dealtWith = await partsDealtWith(tx, operatorId, rental.id);
   const plans = (await noticedPlans(tx, operatorId, rental.id, clock.today, dealtWith)).filter(
@@ -402,6 +415,7 @@ export async function reserveNoticedOwnDebits(
         operatorId,
         rentalId: rental.id,
       });
+      clock.onOneOffRefused?.();
     } else if (debit) {
       reserved.push(debit);
     }

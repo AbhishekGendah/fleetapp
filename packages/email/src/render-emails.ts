@@ -13,6 +13,7 @@ import {
   type NightlyRunAlertEmailProps,
 } from "./templates/nightly-run-alert";
 import { OperatorInviteEmail, type OperatorInviteEmailProps } from "./templates/operator-invite";
+import { OpsAlertEmail, type OpsAlertEmailProps } from "./templates/ops-alert";
 import { PasswordResetEmail, type PasswordResetEmailProps } from "./templates/password-reset";
 import {
   RenterDetailsLinkEmail,
@@ -104,6 +105,14 @@ export function renderNightlyRunAlertEmail(
     "The nightly run had a problem",
     createElement(NightlyRunAlertEmail, props),
   );
+}
+
+/** To AGS, when something needs a person to look: counts and our own IDs only (rule 7). */
+export function renderOpsAlertEmail(
+  input: WithRecipient<OpsAlertEmailProps>,
+): Promise<EmailMessage> {
+  const { to, ...props } = input;
+  return renderEmail(to, props.heading, createElement(OpsAlertEmail, props));
 }
 
 /** From the Operator's business, replies to the Operator: the Renter deals with them, not with AGS. */

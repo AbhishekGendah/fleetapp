@@ -5,11 +5,13 @@ import type { BillingDependencies } from "../../../../lib/billing/billing-contex
 import { runChargeNoticeCatchUp } from "../../../../lib/billing/charge-notice-run";
 import { runBillingCatchUp } from "../../../../lib/billing/billing-run";
 import { appEmailSender } from "../../../../lib/email-sender";
+import { collectingDebitProblems } from "../../../../lib/debits/debit-problem-reports";
 import {
+  type PartOutcome,
+  recordedRun,
   refusedRun,
-  reportProblems,
-  runAnswer,
-  runClock,
+  type RunClock,
+  type RunReport,
   runPart,
 } from "../../../../lib/jobs/nightly-run";
 import { runRentJob } from "../../../../lib/ledger/rent-job";
@@ -31,15 +33,15 @@ export const maxDuration = 300;
  * planned for a debit whose invoice was never emailed is emailed, so its
  * notice runs from tonight (docs/plans/one-off-charge-notice.md); then
  * Stripe's tidying up (replaced direct debits cancelled there). Safe to call again:
- * nothing is charged or issued twice (rule 20). Answers 500 and emails AGS
- * when anything did not finish.
+ * nothing is charged or issued twice (rule 20). The run is written down
+ * from start to finish; it answers 500 and emails AGS when anything did
+ * not finish.
  */
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  const refused = refusedRun(request.headers.get("authorization"));
-  if (refused) {
-    return refused;
-  }
-  const { now, isOutOfTime } = runClock();
+  return refusedRun(request.headers.get("authorization")) ?? recordedRun("rent", rentRun);
+}
+
+async function rentRun({ now, isOutOfTime }: RunClock): Promise<RunReport> {
   const rent = await runPart("rent", () => runRentJob(appDb, now, isOutOfTime));
   const billingDeps: BillingDependencies = {
     database: appDb,
@@ -54,19 +56,19 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const notices = await runPart("one-off charge notices", () =>
     runChargeNoticeCatchUp(billingDeps, isOutOfTime),
   );
-  const paymentDeps = appPaymentDependencies();
-  const stripe = paymentDeps
-    ? await runPart("Stripe tidy-up", () => runStripeTidyUp(paymentDeps, isOutOfTime))
+  const appDeps = appPaymentDependencies();
+  const payment = appDeps ? collectingDebitProblems(appDeps) : null;
+  const stripe: PartOutcome | null = payment
+    ? await runPart("Stripe tidy-up", () => runStripeTidyUp(payment.deps, isOutOfTime))
     : null;
-  const outcomes = stripe ? [rent, documents, notices, stripe] : [rent, documents, notices];
-  const hasProblems = await reportProblems(now, outcomes);
-  return runAnswer(
-    {
+  return {
+    body: {
       rent: rent.result,
       documents: documents.result,
       notices: notices.result,
       stripe: stripe?.result ?? null,
     },
-    hasProblems,
-  );
+    outcomes: stripe ? [rent, documents, notices, stripe] : [rent, documents, notices],
+    debitProblems: payment?.problems,
+  };
 }
