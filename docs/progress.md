@@ -1485,6 +1485,57 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     waiting debits closed with a to-do). His test checklist was read
     first: no Issues reported.
 
+- **Money fixes before slice 6 (10 Dec)**
+  (docs/plans/money-fixes-before-slice-6.md, approved by Abhi 10 Dec: "Do
+  everything you recommend"; hand payments count against the oldest
+  charge first). Built on branch `ccr-46704b59-jjyhfo`, **not merged into
+  main, so not on the dev site yet**; four database updates (0065 to
+  0068) run when it is merged. Four parts:
+  1. **A debit only collects what it is for (A-05).** Each part of a
+     debit (the week's rent, each one-off charge or instalment) is
+     measured against what is still owing on that charge. A week or
+     charge with nothing owing is closed as "Not debited" with the
+     reason, so a later charge can never ride on it. Money already on
+     its way makes a part wait; it is never taken short. The plan-change
+     message no longer says a debit may be "less".
+  2. **A debit Stripe did not answer is asked again (A-01).** A new
+     follow-up job runs six times a day (the Vercel plan allows a job
+     once a day, so six entries; hourly later), asks Stripe again with
+     the same key inside 23 hours, and first re-checks the rental, the
+     direct debit and that the money is still owing. Stripe calls from
+     jobs stop after 20 seconds and one retry. One debit that cannot be
+     read no longer stops the rest.
+  3. **A run tells AGS when something did not work (A-02).** Every
+     scheduled run is recorded (new "job runs" table, reached only
+     through three database functions). A daily check at 5am Perth
+     emails AGS when a run did not finish or never started. The debit
+     run checks its clock between rentals; what it did not finish, the
+     follow-up finishes. Debit problems (no answer, not sent, could not
+     be read, does not match Stripe, refused then paid, a one-off part
+     refused) go in the alert, by our IDs only.
+  4. **A disconnected Stripe account (W5, W8).** Its waiting debits are
+     closed as failed ("Stripe was disconnected before we heard back"),
+     listed under Settings → Payments "Debits to check", each opening
+     its rental, and AGS is emailed. An archived business gets no new
+     debit.
+  - Reviewed as money: each part read by a separate reviewer and every
+    finding checked by two independent checkers; each bug fixed has a
+    test that fails without the fix. No way found to debit twice or lose
+    a debit; the findings (5 in parts 1 and 2, 15 in parts 3 and 4) were
+    all "late, shown wrongly or not told", and are in the plan's "Review"
+    notes.
+  - Found in the review and not fixed (there before this slice): a bond
+    being paid by bank debit when Stripe is disconnected stays "on its
+    way" for ever and cannot be recorded by hand. Needs its own short
+    plan and Abhi's approval (launch checklist).
+  - Not done, on docs/launch-checklist.md ("Left over from the fixes"):
+    automatic retry of a "not sent" debit (slice 6), hourly follow-up, a
+    "Checked" tick for "Debits to check", clean-up of the job runs
+    table, an outside heartbeat monitor.
+  - Legal: docs/legal-notes.md ("Money fixes before slice 6"); the
+    lawyer is asked to confirm the three rules for which charge a
+    payment counts against.
+
 ## Next
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
@@ -1601,17 +1652,16 @@ generator needs Abhi's say-so.
 
 ## Open items
 
-- From money review A (10 Dec): (1) Abhi decided (10 Dec): a weekly debit
-  only ever collects what it says it is for. (2) The fix plan for A-05,
-  A-01, A-02 and leftover W5 is written
-  (docs/plans/money-fixes-before-slice-6.md) and **waits for his
-  approval**; nothing is built. It has one open question: does a payment
-  made by hand count against the oldest unpaid charge first (as the ledger
-  does now, recommended) or against this week's rent? (3) The branch
-  `ccr-46704b59-jjyhfo` holds the review and the plan and is not merged
-  into main. (4) Before Package C, allow Stripe's and the regulators'
-  websites in the cloud environment's network settings, or its law and
-  Stripe facts will all read "unverified".
+- From money review A and its fixes (10 Dec): (1) The fixes for A-05,
+  A-01, A-02 and leftover W5 are built on branch `ccr-46704b59-jjyhfo`
+  (see Done). **For Abhi: say when to merge that branch into main**; the
+  dev site and its database only change then (four database updates,
+  0065 to 0068). (2) After the merge, try the new rows in the test
+  checklist on the dev site. (3) Before Package C, allow Stripe's and
+  the regulators' websites in the cloud environment's network settings,
+  or its law and Stripe facts will all read "unverified". (4) Packages B
+  (ledger, invoices, bonds) and C (slice 6 plan) of the review brief are
+  not started.
 
 - Abhi's request (11 Nov, for later, needs a plan and his go): a new
   Operator's first sign-in should take them to an onboarding page where

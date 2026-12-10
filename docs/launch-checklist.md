@@ -279,18 +279,18 @@ From the weekly debits review (Phase 4 slice 5, 9 Nov 2026), not blocking:
 
 - [ ] Found in the sandbox (13 Nov 2026): a debit that failed ("The bank account is closed") showed "Stripe fee $0.40", read from the failed charge's balance transaction. Check in Stripe what a failed BECS debit really costs the business (no fee, or a separate failure fee) and show that instead.
 
-- [ ] A one-off charge or instalment in a debit that the cap made smaller counts as fully collected; check the rest really was paid another way, or plan it again.
+- [x] A one-off charge or instalment in a debit that the cap made smaller counts as fully collected; check the rest really was paid another way, or plan it again. Fixed 10 Dec 2026 (docs/plans/money-fixes-before-slice-6.md, part 1): each part is measured against what is owing on its own charge, and money on its way makes a part wait, never go short.
 - [ ] A failed debit's items count as debited: slice 6 must handle its retry, as the debit_items unique rule (charge line, instalment) blocks putting them in a second debit.
 - [ ] Confirm in the sandbox whether a BECS PaymentIntent can go succeeded → failed (the app expects a later bounce as a dispute).
-- [ ] Pending debits on a disconnected Stripe account are never resolved or alerted.
-- [ ] One Stripe read error in finishEarlierDebits skips that business's whole night of debits.
+- [x] Pending debits on a disconnected Stripe account are never resolved or alerted. Fixed 10 Dec 2026 (docs/plans/money-fixes-before-slice-6.md, part 4): closed as failed, listed under Settings → Payments "Debits to check", AGS emailed.
+- [x] One Stripe read error in finishEarlierDebits skips that business's whole night of debits. Fixed 10 Dec 2026 (docs/plans/money-fixes-before-slice-6.md, part 2): the others still run and the one is in the alert.
 - [ ] Pause then resume skips a week that began before the pause but was not yet debited.
-- [ ] operators.archived_at is not checked by the debit run (only suspended_at).
+- [x] operators.archived_at is not checked by the debit run (only suspended_at). Fixed 10 Dec 2026 (docs/plans/money-fixes-before-slice-6.md, part 4): an archived business gets no new debit; one already on its way is still followed.
 - [ ] debitOfRead's metadata fallback needs the mandate on the PaymentIntent's latest charge: confirm in the sandbox.
-- [ ] A PaymentIntent recovery found but could not match to our debit (amount, customer or mandate differ) can leave the debit pending for ever.
+- [x] A PaymentIntent recovery found but could not match to our debit (amount, customer or mandate differ) can leave the debit pending for ever. Fixed 10 Dec 2026 (docs/plans/money-fixes-before-slice-6.md, part 3): closed as failed "Needs checking in Stripe", AGS emailed.
 - [x] Take it now was logged with actor system instead of the User: fixed in the review (now the User's).
-- [ ] A debit Stripe refused that later reports succeeded only writes a server log line (no AGS alert email), so the money stays off the ledger until someone notices; send the AGS alert email.
-- [ ] Asking Stripe again (within 23 hours) checks pause, suspension and Stripe readiness, but not that the rental is still out or the direct debit still usable.
+- [x] A debit Stripe refused that later reports succeeded only writes a server log line (no AGS alert email), so the money stays off the ledger until someone notices; send the AGS alert email. Fixed 10 Dec 2026 (docs/plans/money-fixes-before-slice-6.md, part 3): AGS is emailed at once. Recording the money is still by hand (below).
+- [x] Asking Stripe again (within 23 hours) checks pause, suspension and Stripe readiness, but not that the rental is still out or the direct debit still usable. Fixed 10 Dec 2026 (docs/plans/money-fixes-before-slice-6.md, part 2): it now checks both, and that the money is still owing.
 - [ ] A not-sent debit whose PaymentIntent sits at "processing" is not re-read by the 7-day sweep, so recording it relies on Stripe's succeeded message arriving.
 - [ ] Found in the sandbox (11 Nov 2026): removing a business's Stripe account from the platform ("Remove account" in Connect) sends no event to either destination (Accounts v2), and the app's own read of the account then fails, so Settings → Payments keeps showing the last state forever (Renters stay safely off Stripe's page). Treat a read refused for a removed account as disconnected. Separately, a disconnected business can't connect a different account yet ("Contact us"; review-fixes-batch-2 deferred it to its own plan): build that before launch.
 - [ ] Found in the sandbox (11 Nov 2026): straight after a business submits Stripe's onboarding, Settings → Payments briefly shows "Stripe has limited this account" before "Stripe is checking your details". Find the capability status code Stripe gives in that moment and add it to STILL_CHECKING (apps/web/src/lib/payments/stripe-provider.ts) so it reads as checking.
@@ -333,12 +333,35 @@ From docs/reviews/2026-12-money-review-A-stripe-debits.md (a review only;
 nothing was changed). The 44 leftovers above are triaged in its section A7.
 
 Before slice 6 is built (the plan is docs/plans/money-fixes-before-slice-6.md,
-waiting for Abhi's approval):
+approved by Abhi and built 10 Dec 2026 on branch `ccr-46704b59-jjyhfo`; not
+on the dev site until that branch is merged into main):
 
-- [ ] A-05 (High): a week that needed no debit stays open for 7 days, and a later charge (even "Invoice only, don't debit") is then debited as rent with no notice. Cap each part of a debit against what is owing on that charge, and record a week as dealt with.
-- [ ] A-01 (High): a debit Stripe did not answer is never asked for again on the nightly schedule (24 hours against a 23-hour limit); it ends "not sent", is never retried and nobody is told. Make ask-again reachable, retry "not sent" as a new attempt (with W3), and count both in the run's alert.
-- [ ] A-02 (Medium): the run's time limit is only checked between businesses, the Stripe client is on its default 80-second, three-try limits, and nothing notices a run that was cut off or never started. Check between rentals, set the limits, record each run's start and finish, alert on a missing finish, rotate the business order.
-- [ ] W5 (High, already listed above): debits on their way on a disconnected Stripe account. Raised here because slice 6 would count them as "on their way" for ever.
+- [x] A-05 (High, fixed in part 1): a week that needed no debit stays open for 7 days, and a later charge (even "Invoice only, don't debit") is then debited as rent with no notice. Cap each part of a debit against what is owing on that charge, and record a week as dealt with.
+- [x] A-01 (High, fixed in part 2 except the retry of "not sent", which is below): a debit Stripe did not answer is never asked for again on the nightly schedule (24 hours against a 23-hour limit); it ends "not sent", is never retried and nobody is told. Make ask-again reachable, retry "not sent" as a new attempt (with W3), and count both in the run's alert.
+- [x] A-02 (Medium, fixed in parts 2 and 3 except rotating the business order, which is below): the run's time limit is only checked between businesses, the Stripe client is on its default 80-second, three-try limits, and nothing notices a run that was cut off or never started. Check between rentals, set the limits, record each run's start and finish, alert on a missing finish, rotate the business order.
+- [x] W5 (High, already listed above; fixed in part 4): debits on their way on a disconnected Stripe account. Raised here because slice 6 would count them as "on their way" for ever.
+
+Left over from the fixes (10 Dec 2026):
+
+- [ ] Before the fixes go to production: merge the branch, and let the four database updates (0065 to 0068) run before the new app code is live. For the minutes between, the old code would not write the new "debit parts" reasons (noted in 0065).
+- [ ] The follow-up that asks Stripe again runs six times a day, because the dev site's Vercel plan allows a scheduled job once a day at most. Once the site is on a plan that allows it, make it hourly (one entry in apps/web/vercel.json replaces six).
+- [ ] A "not sent" debit is still not sent again automatically: slice 6 designs the "second attempt" rule once, for this and for bounced debits (leftover W3). Until then AGS is emailed and the business collects by hand.
+- [ ] A business whose nightly run broke with an error is not tried again that day (only one the run did not reach or finish is, including one that both failed in part and ran out of time). It is in the alert email and the next night's run does it. Decide with slice 6 whether the follow-up should also retry these.
+- [ ] The run does the businesses in the same order every night; rotate the order so the same ones are not always last when a run is cut short (from A-02).
+- [ ] A refused debit that Stripe later says was paid (W11) is an alert email only: the business records the payment by hand. Slice 6 should offer "record this payment" from the alert's debit.
+- [ ] A week closed as "already paid" stays closed if that payment is later reversed (Abhi's choice, 10 Dec): the week is then collected by hand. Slice 6's arrears list must show it.
+- [ ] Settings → Payments "Debits to check" has no way to tick an item off once the business has checked it, and shows the newest 50 only. Add a "Checked" tick (logged) with slice 6's failed-debit screens.
+- [ ] The job runs table is never cleaned up (a few rows a day, no personal information). Add it to the retention job with a period agreed for the other system records.
+- [ ] The file clean-up job sends no email of its own when one of its steps fails (the run is left "not finished", so the next morning's check tells AGS); it also has its own copy of the "run one step inside the time budget" code. Move it onto the shared run helper so it alerts at once like the others.
+- [ ] A debit's parts ("taken", "not debited", why) are written with the debit's own activity log entry, not one entry each. Decide in the A-07 logging slice whether each part needs its own.
+- [ ] **Bond on its way when Stripe is disconnected (Medium; found in the review of part 4, there before it).** A bond being paid by bank debit on Stripe's page, or a finished Stripe page with no payment recorded yet, stays "on its way" for ever once the account is disconnected, keeps lowering "Bond still to pay", and the business is refused when it tries to record that bond by hand. Close these on disconnect as part 4 does for debits, with their own wording on the Bond card. Money and a database look-up: plan first, for Abhi's approval (fits money review package B).
+- [ ] Stripe's "paid" news for a debit landing in the same moment as the disconnect: the debit is closed as "to check" and AGS is emailed, but no payment line is written (alert only, as W11). Slice 6's "record this payment" from the debit should cover both and link the hand record to the debit, so nothing is counted twice once a business can connect a different account. Also save Stripe's ID on a debit closed in that moment, so it can be found in Stripe.
+- [ ] Slice 6 must never send again, chase or add a fee for a debit closed as "Stripe was disconnected" or "Needs checking in Stripe": the bank may have paid it. Only "not sent" is safe to send again.
+- [ ] If the run records cannot be read, the follow-up looks at every business (safe) but only a log line says so, and the daily check itself has no one checking it. The outside heartbeat monitor (below) covers both.
+- [ ] Closing a disconnected account's debits does not watch the run's clock, and runs inside the answer to Stripe's message. For a very large business, check it fits the time limit; debits closed before a cut-off would miss their alert email.
+- [ ] When the real email service (Postmark) is switched on, give the alert email a short time limit, so a slow send cannot make a finished run look cut off.
+- [ ] An unfinished run that started in the two hours before the daily check may be reported two days running (the look-back overlaps on purpose, so none is missed).
+- [ ] The browser tests' Stripe stand-in treats a repeated request by our payment ID, not by Stripe's request key, and does not copy Stripe's "same key, different request" error. Covered only by the unit test of the real key; add the stand-in behaviour with the A9 tests.
 
 Before the first real business:
 

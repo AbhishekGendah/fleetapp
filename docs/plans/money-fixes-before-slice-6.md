@@ -221,6 +221,69 @@ is not started and the business is reported as not finished. A run record
 with no finish makes the check send the alert. Each new kind of problem
 appears in the alert.
 
+**As built (10 Dec 2026), where it differs from the above.**
+
+- **The table and its three functions** (migration 0067). "Job runs"
+  holds the job's name, start, finish, counts and the IDs of businesses
+  not finished. The web app cannot read or write the table itself, only
+  through three database functions: start a run, finish a run, and list
+  the runs since a time (for the daily check). A run can never be changed
+  after it is finished, or deleted. There is no clean-up of old rows yet
+  (a few rows a day; docs/launch-checklist.md).
+- **The daily check** runs at 21:00 UTC (5am Perth) and looks back over
+  the last day: for each scheduled job it expects at least one run that
+  started and finished. A run with no finish, or a job with no run,
+  emails AGS.
+- **What the follow-up finishes.** A business the nightly run did not
+  reach, or stopped part-way through, is finished by the next follow-up.
+  A business whose run *broke* (an error) is not tried again that day; it
+  is in the alert email, and the next night's run does it.
+- **Two kinds of alert.** Problems found during a nightly run go in that
+  run's one alert email. A problem found when Stripe sends a message
+  (a refused debit that Stripe later says was paid, W11) is emailed to
+  AGS at once. Both carry our own IDs only.
+- **W11 is an alert only.** The money is still recorded by hand by the
+  business; the app does not put it on the ledger by itself.
+- **A debit found at Stripe that does not match ours (W10)** now ends as
+  failed with the words "Needs checking in Stripe: it does not match our
+  record", instead of waiting for ever.
+- The file clean-up job's run is recorded too. It still sends no email
+  of its own when one of its steps fails, but such a run is now left
+  "not finished", so the next morning's check tells AGS.
+
+**Review of part 3 (10 Dec 2026).** Read by a separate reviewer, each
+finding then checked by two independent checkers. No way found to debit
+twice or to lose a debit for good; every finding was "a night late, with
+an alert". Fixed, each with a test:
+
+- **A run that broke was written down as "finished, nothing left".** The
+  follow-up then believed there was nothing to finish. Now a run with a
+  part that stopped on an error is left "not finished": the follow-up
+  looks at every business with debits due, and the daily check reports
+  it.
+- **The daily check could miss a job that never started** when
+  yesterday's run had started a moment late (it looked back 26 hours).
+  It now looks back 20 hours for "did it start today", and a test reads
+  the real schedule to keep the two in step.
+- **A business that both failed in part and ran out of time** was not
+  handed to the follow-up. It now is.
+- **The follow-up needed the run records to do anything.** If they cannot
+  be read it now looks at every business instead of none.
+- **A follow-up that started within 10 minutes of a nightly run later
+  cut off** hid that cut-off. Only a run that started after the 10
+  minutes now counts as having dealt with it.
+- **A run whose start could not be written down** lost what it left. The
+  start is now written with the finish.
+- **With payments switched off, the check said "the debit run has not
+  started" every day.** The debit run and the follow-up now write down a
+  run that had nothing to do. The follow-up is also now expected at least
+  once a day.
+- Left as it is on purpose: the alert email is sent before the run is
+  written down as finished (a run cut off while emailing then reads as
+  unfinished and is looked at again; the other order could lose the
+  alert). An unfinished run near the edge of the check's look-back may be
+  reported two days running, never missed.
+
 ## Part 4: a disconnected Stripe account
 
 Fixes W5. Closes W8.
@@ -257,6 +320,61 @@ accessibility tests, and their rows in the test checklist when built.
 message at all, so we never learn it is gone). It needs one sandbox check
 first: what Stripe answers when we read a removed account. Then "several
 failed reads in a row means disconnected" reuses this part.
+
+**As built (10 Dec 2026), where it differs from the above.**
+
+- **One more small database update than the plan named** (migration
+  0068). It adds no table and no column, only two look-up functions: one
+  lists the businesses that have a waiting debit on a disconnected
+  account (IDs only, for the follow-up job), and the "who has debits
+  due" function now leaves out an archived business for new debits.
+- **An archived business** gets no new debit, but a debit already on its
+  way is still followed to its end.
+- **The Settings → Payments list is called "Debits to check"** and shows
+  the newest 50. Each shows the car, the Renter, the amount, what it was
+  for and when it was asked for, with a "Check in Stripe" label, and
+  opens the rental's Money tab. **An item cannot be ticked off yet**: it
+  stays listed after the business has checked it. A "Checked" tick is on
+  the launch list (it fits slice 6, which builds the screens for failed
+  debits).
+- **The rental's Payments card** shows such a debit as failed with:
+  "Stripe was disconnected before we heard back. Check it in your Stripe
+  account; if it was paid, record it as a payment".
+- **AGS is emailed** once per debit closed, at once when it happens from
+  Stripe's message, or in the follow-up's alert.
+- If closing one debit fails, the others are still closed and the next
+  follow-up tries the one left.
+
+**Review of part 4 (10 Dec 2026).** Read by a separate reviewer, each
+finding then checked by two independent checkers. Nothing High or Medium
+in what was built; the close-out touches only the debit and the log, is
+done once, and never the ledger. Fixed, each with a test:
+
+- **A debit reserved in the moment Stripe was disconnected** was later
+  listed as one "to check in Stripe", where it never existed. Now the run
+  stops making debits for a business as soon as it is disconnected,
+  suspended or archived part-way through, and one already reserved but
+  never sent is marked "not sent".
+- **Every "Debit on [date]" debit read "One-off debit · one-off charges
+  only"** on the rental's Payments card (from part 1's review fix). The
+  extra words now show only on a week's debit that took no rent.
+- **"Debits to check"** now says "Showing the newest 50 of N" only when
+  there are more than it shows.
+- **The notice run** (the email that tells a Renter a one-off charge will
+  be debited) now also stops for an archived business, by the same one
+  rule the debit run uses.
+- Four tests that proved less than they said were tightened.
+
+Found and written down, not fixed here (docs/launch-checklist.md):
+
+- **A bond being paid by bank debit when Stripe is disconnected** has the
+  same problem this part fixed for debits, and is worse: it stays "on its
+  way" for ever and the business cannot record the bond by hand. It was
+  there before this slice. It needs its own short plan (bond wording, one
+  more database look-up), so it is for your approval.
+- **Stripe's "paid" news landing in the same second as the disconnect**:
+  the debit is closed as "to check" and AGS is emailed, but the money is
+  not put on the ledger by itself. Same rule as W11 (alert only).
 
 ## Choices I have made (say if you disagree)
 
@@ -312,7 +430,10 @@ is disconnected.
   test.
 - Two migrations (the two tables; the changed "who has debits due"
   database function and a new one for the follow-up job). No migration
-  already applied is edited.
+  already applied is edited. **As built: four** (0065 the debit parts,
+  0066 the follow-up's look-up, 0067 job runs, 0068 the disconnected
+  look-up and the archived rule). None is applied anywhere until the
+  branch is merged into main.
 - No new dependency. No new environment variable. Two new entries in
   apps/web/vercel.json (the hourly follow-up and the daily check).
 - My own review of this plan before showing it: tenancy (the new

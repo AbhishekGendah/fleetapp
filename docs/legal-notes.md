@@ -1330,3 +1330,57 @@ nothing was built or changed. What it means for the legal side:
   from the fix plan (docs/plans/money-fixes-before-slice-6.md) that decides
   whether a week's rent debit still goes. The rental contract or the
   statement should say so in plain words.
+
+## Money fixes before slice 6 (10 Dec 2026)
+
+Built from docs/plans/money-fixes-before-slice-6.md (approved by Abhi 10
+Dec 2026), on branch `ccr-46704b59-jjyhfo`.
+
+- **A debit outside what the Renter was told (A-05) is fixed.** A weekly
+  debit now only collects that week's rent and the charges the Renter was
+  given notice of, each measured against what is still owing on that
+  charge. "Invoice only, don't debit" is never debited.
+- **Which charge a payment counts against, as built (for the lawyer).**
+  Three rules, which the rental contract or the statement should state in
+  plain words: (1) money from a debit counts against the charges that
+  debit named; (2) a payment made by hand (cash, transfer) counts against
+  the oldest unpaid charge first (Abhi, 10 Dec 2026), so a Renter with an
+  older unpaid charge who pays "this week's rent" by transfer is still
+  debited the rent; (3) money returned after a dispute is won counts
+  against that dispute. The Renter's statement still lists charges and
+  payments in date order and its balance is unchanged; only which charge
+  a debit may still collect depends on these rules. **For the lawyer:**
+  confirm rule 2 is fair to state and enforce (consumer law, unfair
+  terms), and the wording.
+- **A debit shown as failed that the bank may have paid (part 4; record
+  keeping, consumer law).** When a business's Stripe account is
+  disconnected, each debit still on its way is closed as failed because
+  we can never learn how it ended. The business is told to check each in
+  Stripe and record any that was paid. Until it does, its books may show
+  a Renter owing money the bank has taken. **To do before launch:** the
+  help text and the Operator terms say this is the business's job; slice
+  6 must never chase a Renter (email, late fee) for a debit closed this
+  way, nor for one "not sent" or "needs checking in Stripe", and must
+  never send again one closed as disconnected or "needs checking" (the
+  bank may have paid it).
+- **A Renter told of a debit that would not go (Spam Act, consumer
+  law).** The email that tells a Renter a one-off charge will be debited
+  is no longer sent for an archived business, whose debits no longer go.
+  Nothing can archive a business yet, so no such email was ever sent.
+- **A bond on its way when Stripe is disconnected (found in review, not
+  fixed; record keeping).** The business cannot then record that bond by
+  hand, so its books could not be made right. On the launch list for its
+  own plan; no real business exists yet.
+- **Alert emails to AGS (rule 7, APP 6 and 11).** The new alerts carry
+  our own record IDs and counts only: no Renter name, no bank detail, no
+  amount. They go to the AGS address already used for alerts, through
+  the email service already listed. Nothing new goes to Stripe or
+  overseas.
+- **The job runs record** holds job names, times, counts and business
+  IDs; no personal information. It is kept for now without a clean-up
+  (docs/launch-checklist.md).
+- **Stripe's terms.** Asking Stripe again for a debit reuses the same
+  request key, which Stripe's own guidance describes for a lost answer;
+  it cannot make a second debit. Stripe's pages could not be opened in
+  this session, so how long Stripe keeps a key is still "unverified"
+  (launch list); the app stops asking after 23 hours for that reason.
