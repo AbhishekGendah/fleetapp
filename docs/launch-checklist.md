@@ -332,7 +332,8 @@ docs/plans/one-off-charge-notice.md, put off on purpose:
 From docs/reviews/2026-12-money-review-A-stripe-debits.md (a review only;
 nothing was changed). The 44 leftovers above are triaged in its section A7.
 
-Before slice 6 is built (each needs a plan and Abhi's approval first):
+Before slice 6 is built (the plan is docs/plans/money-fixes-before-slice-6.md,
+waiting for Abhi's approval):
 
 - [ ] A-05 (High): a week that needed no debit stays open for 7 days, and a later charge (even "Invoice only, don't debit") is then debited as rent with no notice. Cap each part of a debit against what is owing on that charge, and record a week as dealt with.
 - [ ] A-01 (High): a debit Stripe did not answer is never asked for again on the nightly schedule (24 hours against a 23-hour limit); it ends "not sent", is never retried and nobody is told. Make ask-again reachable, retry "not sent" as a new attempt (with W3), and count both in the run's alert.
@@ -349,6 +350,7 @@ Before the first real business:
 - [ ] A-09: read the currency on a debit, a refund and a dispute from Stripe and refuse anything but AUD.
 - [ ] A-10: in production's Stripe dashboard, tick the exact list of messages both destinations send; prove in the sandbox with one debit that "succeeded" reaches the app.
 - [ ] Tests named in the review's A9: Stripe's real error answers (409, 429, server errors) counted as no answer; same key with a changed request; the Stripe message route's 404, 400, 503 and 500 answers; a refund or dispute of a debit before its "succeeded".
+- [ ] An outside heartbeat monitor for the nightly runs (the run pings it; it emails AGS when the ping stops), chosen with the other production monitoring; the in-app check in the fix plan cannot notice the whole host being down. Add the service to docs/legal-notes.md when chosen (it is sent no personal information).
 - [ ] Sandbox checks not already listed above: the same request key sent twice at once and with a changed request; what Stripe sends when an account with debits on their way is disconnected or removed; how long a bank debit takes to settle.
 - [ ] Facts marked "unverified" in the review (Stripe's and Vercel's pages were blocked in that session): how long Stripe keeps a request key, its pricing for a failed bank debit, and how Vercel times scheduled runs. Check each against the official page and note the address and date.
 

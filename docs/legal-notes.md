@@ -1325,3 +1325,8 @@ nothing was built or changed. What it means for the legal side:
   notice rules) could not be opened in the review session and are marked
   "unverified" there. Package C of the brief must read them, with the
   address and date.
+- **Which charge a payment counts against (for the lawyer, Package C).**
+  The ledger counts a payment against the oldest unpaid charge first, and
+  from the fix plan (docs/plans/money-fixes-before-slice-6.md) that decides
+  whether a week's rent debit still goes. The rental contract or the
+  statement should say so in plain words.

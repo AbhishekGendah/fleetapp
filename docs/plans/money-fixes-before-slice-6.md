@@ -1,0 +1,283 @@
+# Plan: money fixes before slice 6
+
+**Status: waiting for Abhi's approval. Nothing is built.** Written 10 Dec
+2026 from docs/reviews/2026-12-money-review-A-stripe-debits.md.
+
+## In one minute
+
+The money review found four things that slice 6 (failed payments and
+arrears) would be built on top of, so they are fixed first:
+
+1. A debit can take money for a charge it was never meant to collect
+   (finding A-05).
+2. A debit Stripe did not answer is never asked for again (A-01).
+3. The nightly run can be cut off or missed with nobody told (A-02).
+4. Debits on their way when a Stripe account is disconnected are frozen
+   for ever (known leftover W5).
+
+Four parts, built and reviewed one at a time. Two new database tables and
+two new scheduled jobs. Two screens gain a line of wording. No new
+service, no new setting for you to fill in.
+
+## Decided
+
+- **Abhi, 10 Dec 2026:** a weekly debit only ever collects what it says it
+  is for: that week's rent, plus charges the Renter was given notice of.
+
+## A correction to what I told you
+
+In the review I said that under this rule, a Renter who owes $500 for old
+damage and pays this week's $350 rent by transfer would **not** be
+debited. That was wrong as I described it. The ledger has always counted
+every payment against the **oldest** unpaid charge first. So that
+transfer pays down the old damage, the week's rent is still unpaid by the
+books, and the debit for the rent still goes. The debit is still "for
+what it says": the books show that week's rent as owing.
+
+What the rule does change is finding A-05: a charge added **after** the
+week's rent fell due can no longer be collected by that week's debit.
+
+This leaves one real choice for you (question 1 below).
+
+## Part 1: a debit only collects what it is for
+
+Fixes A-05. Closes leftovers W2 and N14, and half of N3 and N6.
+
+**Today.** The run asks "how much is owing on this rental?" and takes up
+to the week's rent of it, whatever it is owing for. A week that needed no
+debit is looked at again every night for 7 days.
+
+**After.**
+
+- Each part of a debit (the week's rent, a one-off charge, one part of a
+  split) is measured against what is still owing **on that charge**, less
+  any debit for it already on its way. The ledger already works out which
+  charges are paid, oldest first; the debit run will use the same sum the
+  overdue list and statements use.
+- The debit is the total of its parts. Under 50c in total, nothing is
+  sent (as now). As a second ceiling it still never exceeds everything
+  owing on the rental less everything on its way; if that ceiling bites,
+  the newest parts are cut first.
+- Each part is recorded at the amount actually asked for, so a debit's
+  breakdown always adds up to the debit.
+- **A part is dealt with once.** When a part's turn comes and nothing is
+  owing on it (or under 50c), that is recorded as "skipped: already paid"
+  and it is never looked at again. Today nothing is recorded, which is
+  what leaves the door open.
+- "Debit on [date]" charges follow the same two rules.
+- The "covered" wording on screens and in notice emails uses the same
+  per-charge sum, so the screen, the email and the run always agree.
+
+**Example, fixed.** Renter $350 in credit. Monday: rent charged, nothing
+owing on it, the week is recorded as skipped. Wednesday: $200 cleaning
+charge, invoice only. Wednesday night: the week is closed; nothing is
+debited. The $200 waits to be paid by hand, as the invoice said.
+
+**Database (needs your approval).** One new table, "debit part skips":
+the business, the rental, the charge, which part, why (already paid, or
+too small) and when. One row per part, never changed or deleted, the
+business's own rows only (the same protections as the other money
+tables), and a rule that a part cannot be both skipped and in a debit.
+Each skip is written to the activity log as the system. A plan cannot be
+changed once a part is skipped, the same as once a part is debited.
+
+**Tests.** The three that would have caught A-05 (a later invoice-only
+charge; a later "Debit on [date]" charge before its date; a charge
+backdated to before the week). A debit smaller than its parts records
+the smaller parts. A split moves on to the next part after one is
+skipped. Business A cannot read business B's skips. The existing 184
+tests still pass, with the cap tests updated to the new rule.
+
+## Part 2: a debit Stripe did not answer is asked again
+
+Fixes A-01. Closes W6 and W12.
+
+**Today.** "Ask again" needs a second try within 23 hours; the run is
+every 24, so it never happens.
+
+**After.**
+
+- A new **hourly follow-up job**. It only visits businesses that have a
+  debit saved but not answered, so most hours it does nothing. Between 15
+  minutes and 23 hours old it asks Stripe again with the same key, which
+  can never make a second debit. That gives about 22 tries instead of
+  none.
+- Before asking again it re-checks everything the first ask checked: the
+  business is not suspended, Stripe is ready, the rental is not paused,
+  the car is still out (or the rental still open, for a one-off), and the
+  same direct debit is still working (W12). If any fails it only looks
+  the debit up at Stripe, as now.
+- After 23 hours it looks the debit up and, if Stripe has none, marks it
+  "not sent", as now. **It is still not retried automatically in this
+  slice.** Retrying needs a database rule for "second attempt" that
+  slice 6 also needs for bounced debits (leftover W3). It is designed
+  once, in slice 6's plan. What changes now is that AGS is told (part 3).
+- One debit that cannot be read from Stripe no longer stops the rest of
+  that business's night (W6).
+- Calls to Stripe from scheduled jobs get their own short limits (20
+  seconds, one retry) instead of the library's 80 seconds and two
+  retries.
+
+**Tests.** Lose Stripe's answer at 18:00; the follow-up an hour later
+asks again and the debit goes through, once. The job stopping between
+saving and asking: the same. A rental paused, a car returned or a direct
+debit cancelled in between: looked up, not asked again. A read that
+fails: the others still run and the run reports it.
+
+**To check when building.** Vercel's page on scheduled jobs could not be
+opened from this session. An hourly job needs a plan that allows it. If
+ours does not, the follow-up runs every few hours instead; the design is
+the same.
+
+## Part 3: the run tells someone when something did not work
+
+Fixes A-02. Closes W10, W11 and N1.
+
+**After.**
+
+- The run checks its clock **between rentals**, not only between
+  businesses, and stops cleanly. A business it could not finish is
+  written down, and the hourly follow-up job finishes it. Nothing is done
+  twice (the same rules as today).
+- **Every scheduled run is recorded**: which job, when it started, when
+  it finished, how many it did and what went wrong. A new small **daily
+  check** emails AGS when a run from the last day has no finish, or never
+  started.
+- These now count as problems and go in the alert email, by our own IDs
+  only: a debit with no answer by the end of the run, a debit marked "not
+  sent", a debit that could not be read, a debit found at Stripe that
+  does not match ours (W10), a refused debit Stripe later says succeeded
+  (W11, today a log line only), and a one-off part the database refused
+  (N1).
+
+**Database (needs your approval).** One new table, "job runs": job name,
+start, finish, counts and the IDs of businesses not finished. No personal
+information. It belongs to the platform, not to a business; the web app
+can only add a run and finish its own, through two narrow database
+functions.
+
+**At launch, not in this slice.** A check that lives inside the app
+cannot notice the whole host being down. An outside "heartbeat" monitor
+(the run pings it; it emails if the ping stops) covers that. It is one
+more service to choose, so it goes on the launch list with the other
+production monitoring. It would be sent no personal information.
+
+**Tests.** A first Stripe call that uses up the budget: the second rental
+is not started and the business is reported as not finished. A run record
+with no finish makes the check send the alert. Each new kind of problem
+appears in the alert.
+
+## Part 4: a disconnected Stripe account
+
+Fixes W5. Closes W8.
+
+**Today.** Every debit of that business still "Waiting for the bank"
+stays that way for ever. We can no longer ask Stripe about it.
+
+**After.**
+
+- When an account is disconnected, each of its debits still waiting is
+  closed as **"Failed: Stripe was disconnected before we heard back"**.
+  This is our reason, not the Renter's, like "not sent": slice 6 will
+  never email a Renter or add a fee for it.
+- Settings → Payments, which already says the account is disconnected,
+  also lists those debits: "These were on their way when Stripe was
+  disconnected. Check each in your Stripe account. If it was paid, record
+  it as a payment on the rental." Each links to its rental.
+- AGS gets the alert email (counts and IDs only).
+- Done one rental at a time, each locked first, straight after the
+  disconnect is recorded and again by the follow-up job, so one missed
+  the first time is caught.
+- The debit run also skips an archived business (W8).
+
+**Why "failed" and not "waiting".** We will never hear how it ended. A
+clear "check this" with a way to record the payment is honest. "Waiting"
+for ever is not, and it would count against that rental's later debits
+for ever.
+
+**Screens.** Settings → Payments and the rental's Payments card each gain
+wording, in the agreed look, with browser, keyboard, phone-width and
+accessibility tests, and their rows in the test checklist when built.
+
+**Not in this part.** Leftover W14 (an account removed in Stripe sends no
+message at all, so we never learn it is gone). It needs one sandbox check
+first: what Stripe answers when we read a removed account. Then "several
+failed reads in a row means disconnected" reuses this part.
+
+## Choices I have made (say if you disagree)
+
+Under your standing instruction of 8 Nov these are the obvious ones:
+
+| Choice | Chosen | The tradeoff |
+| --- | --- | --- |
+| A week skipped as already paid stays closed, even if that payment is later reversed | Closed for good | A payment recorded by mistake and then reversed leaves that week to be collected by hand. The other way reopens the door A-05 came through |
+| How often to ask Stripe again | Every hour | One more scheduled job, which does nothing most hours |
+| Automatic retry of a "not sent" debit | Not in this slice; with slice 6 | Until slice 6, a debit Stripe never answered for a whole day is collected by hand, but AGS is now told the same night |
+| A disconnected account's waiting debits | Closed as failed, with a to-do for the business | A debit the bank does pay shows as failed until the business records it |
+| Noticing a run that never started | Inside the app now; an outside monitor at launch | Until launch, a full host outage would not be noticed by the app itself |
+
+## Question 1 (the one real choice)
+
+**When a Renter with an older unpaid charge pays by hand, what does that
+payment count against?**
+
+- **Oldest charge first (recommended).** This is how the ledger, the
+  statements and the overdue list already work. One rule everywhere.
+- **This week's rent first.** The Renter's transfer "for rent" stops the
+  rent debit.
+
+Tradeoff: with oldest first, a Renter who owes for old damage and pays
+"this week's rent" by transfer is still debited the rent, because their
+transfer went to the older debt. With rent first, the ledger would have
+to count payments one way for debits and another way for statements and
+overdue, or change everywhere, which is a much bigger change to money
+that is already live and belongs in the ledger review (Package B).
+
+## What this needs from the sandbox
+
+None of it blocks approving the plan. Before part 2 is called done:
+that Stripe's message can be matched to our debit by our own ID (W9), and
+what Stripe answers to the same key sent twice at once. Before part 4:
+what Stripe sends, if anything, when an account with debits on their way
+is disconnected.
+
+## What is not in this slice
+
+- Retrying failed or "not sent" debits, late fees, failure emails,
+  arrears: slice 6.
+- The six Low findings (A-03, A-04, A-06 to A-09) and A-10: on the launch
+  list, a separate small slice.
+- Leftover W14 (above), W1 and W4 (sandbox first), and the one-off notice
+  leftovers not named above.
+
+## How it will be built
+
+- Order: part 1, then 2, 3, 4. Each is its own set of small commits.
+- Each part gets the deep review the rulebook asks for on money: every
+  finding checked by two independent checkers, and every bug fixed gets a
+  test.
+- Two migrations (the two tables; the changed "who has debits due"
+  database function and a new one for the follow-up job). No migration
+  already applied is edited.
+- No new dependency. No new environment variable. Two new entries in
+  apps/web/vercel.json (the hourly follow-up and the daily check).
+- My own review of this plan before showing it: tenancy (the new
+  business table has forced row-level security and an isolation test; the
+  platform table is reached only through narrow functions); lock order
+  (the rental first, always, one rental per step); doing it twice (a skip
+  and a close-out can each happen once only; asking again reuses the same
+  key and never runs after 23 hours); money (a debit can never be more
+  than is owing on its own parts, or on the rental overall); rule 19
+  (every new change is logged as the system); rule 7 (alerts carry IDs
+  only).
+
+## Legal side
+
+- Part 1 removes a debit that would have gone against what the Renter's
+  invoice said (docs/legal-notes.md, money review A).
+- Parts 2 to 4 make the business's records match what really happened at
+  the bank more often, and tell someone when they may not.
+- **For the lawyer (Package C):** the rental contract or the statement
+  should say in plain words that a payment is counted against the oldest
+  unpaid charge first, since that decides whether a rent debit still goes.
+- Nothing new is sent to Stripe or anywhere else.

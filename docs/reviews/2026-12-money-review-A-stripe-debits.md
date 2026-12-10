@@ -87,20 +87,19 @@ I read the Stripe library installed in the project instead (10 Dec 2026).
 Package C leans on Stripe's and the regulators' pages, so those sites
 should be allowed in the environment's network settings before it starts.
 
-### What Abhi needs to decide
+### What Abhi decided
 
-One question: **should a weekly debit only ever collect what it says it
-is for (that week's rent, plus charges the Renter was given notice of)?**
-Recommended: yes. Tradeoff: older "invoice only" debts are then never
-swept up by a weekly debit, so they wait for the arrears chasing in
-slice 6. (Finding A-11; it also decides how A-05 is fixed.)
+**10 Dec 2026: yes**, a weekly debit only ever collects what it says it is
+for (that week's rent, plus charges the Renter was given notice of). See
+A-11, including a correction to how I first described its effect. The fix
+plan is docs/plans/money-fixes-before-slice-6.md, waiting for approval.
 
 ### What to do next
 
 1. Run Package B (ledger, invoices and bonds) in a new session.
-2. Before slice 6's plan is refreshed (Package C): a small fix slice for
-   A-05, A-01, A-02 and W5, with a plan for your approval first (it
-   touches money).
+2. Before slice 6's plan is refreshed (Package C): the fix slice for
+   A-05, A-01, A-02 and W5. Its plan is written
+   (docs/plans/money-fixes-before-slice-6.md) and waits for your approval.
 3. The sandbox list above, any time.
 
 ## A1. A debit's life
@@ -458,7 +457,7 @@ my own reading only, as the brief allows.
 | A-08 | Low | Confirmed (my reading only) | Renters are told the business "never sees" their bank details; it can, in Stripe |
 | A-09 | Low | Confirmed (my reading only) | Currency is never read back from Stripe |
 | A-10 | Note | Needs sandbox | Nothing checks that Stripe is set to send us the messages we rely on |
-| A-11 | Question | Question | Should the weekly debit ever be smaller than the week's rent because of the whole-rental cap? |
+| A-11 | Question | Answered 10 Dec | Should a weekly debit only ever collect what it says it is for? Abhi: yes |
 
 ### A-05 · High · Confirmed
 
@@ -736,19 +735,22 @@ has the full Stripe dashboard, every payment it makes there for anything
 else also reaches us and costs one read from Stripe before being ignored.
 Harmless; worth knowing if Stripe's logs look noisy.
 
-### A-11 · Question
+### A-11 · Question · Answered 10 Dec 2026
 
-**Should the weekly debit ever be smaller than the week's rent because
-of the whole-rental cap?** Today, if a Renter owes $500 for old damage
-(invoice only) and pays this week's $350 rent by transfer before the run,
-the run still debits $350, because $500 is owing overall and the transfer
-is counted against the oldest charge first. Every dollar taken is owed,
-and the amount is the agreed weekly rent, but the Renter will say "I
-already paid my rent". The fix for A-05 (measure against the week's own
-rent) changes this too: the debit would be skipped. Recommended: yes,
-skip it; a debit should only ever collect what it says it is for.
-Tradeoff: old "invoice only" debts are then never swept up by the weekly
-debit, so they need the arrears chasing that slice 6 brings.
+**Should a weekly debit only ever collect what it says it is for?**
+**Abhi, 10 Dec 2026: yes.** That week's rent, plus charges the Renter was
+given notice of.
+
+**Correction.** I first wrote here that under this rule a Renter who owes
+$500 for old damage and pays this week's $350 rent by transfer would not
+be debited. That was wrong as described. The ledger counts every payment
+against the oldest unpaid charge first, so the transfer pays down the old
+damage, the week's rent is still unpaid by the books, and the rent debit
+still goes. What the rule does change is A-05: a charge added after the
+week's rent fell due can no longer be collected by that week's debit.
+Whether a hand payment should count against the oldest charge (as now) or
+against this week's rent is the one open question in the fix plan,
+docs/plans/money-fixes-before-slice-6.md.
 
 ## A9. Gaps in the tests
 

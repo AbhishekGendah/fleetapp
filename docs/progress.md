@@ -1477,6 +1477,13 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
   - New items on docs/launch-checklist.md ("Money review A") and
     docs/legal-notes.md. No test checklist rows: no feature, screen, field
     or button changed.
+  - Abhi's answer (10 Dec): a weekly debit only collects what it says it
+    is for. Fix plan written for his approval:
+    docs/plans/money-fixes-before-slice-6.md (four parts: the cap measured
+    per charge and a skipped week closed; an hourly follow-up that asks
+    Stripe again; run records and wider alerts; a disconnected account's
+    waiting debits closed with a to-do). His test checklist was read
+    first: no Issues reported.
 
 ## Next
 
@@ -1594,15 +1601,17 @@ generator needs Abhi's say-so.
 
 ## Open items
 
-- From money review A (10 Dec): (1) decision for Abhi: should a weekly
-  debit only ever collect what it says it is for (that week's rent plus
-  noticed charges)? Recommended yes; older "invoice only" debts then wait
-  for slice 6's arrears chasing. (2) A fix slice for A-05, A-01, A-02 and
-  leftover W5 is needed before slice 6 is built; it touches money, so plan
-  first. (3) The branch `ccr-46704b59-jjyhfo` holds the review and is not
-  merged into main. (4) Before Package C, allow Stripe's and the
-  regulators' websites in the cloud environment's network settings, or its
-  law and Stripe facts will all read "unverified".
+- From money review A (10 Dec): (1) Abhi decided (10 Dec): a weekly debit
+  only ever collects what it says it is for. (2) The fix plan for A-05,
+  A-01, A-02 and leftover W5 is written
+  (docs/plans/money-fixes-before-slice-6.md) and **waits for his
+  approval**; nothing is built. It has one open question: does a payment
+  made by hand count against the oldest unpaid charge first (as the ledger
+  does now, recommended) or against this week's rent? (3) The branch
+  `ccr-46704b59-jjyhfo` holds the review and the plan and is not merged
+  into main. (4) Before Package C, allow Stripe's and the regulators'
+  websites in the cloud environment's network settings, or its law and
+  Stripe facts will all read "unverified".
 
 - Abhi's request (11 Nov, for later, needs a plan and his go): a new
   Operator's first sign-in should take them to an onboarding page where
