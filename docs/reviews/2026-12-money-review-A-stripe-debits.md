@@ -12,7 +12,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] A4. Money arithmetic
 - [x] A5. Dates and time
 - [x] A6. What gets written down
-- [ ] A7. Triage the known leftovers
+- [x] A7. Triage the known leftovers
 - [ ] A8. New findings, then checkers
 - [ ] A9. Gaps in the tests
 - [ ] A10. Summary and finish
@@ -271,3 +271,89 @@ No Stripe message or nightly job is ever recorded as a "user". The gaps
 above are **finding A-07 (Low)**: rule 19 says every change is logged, and
 for slice 6 the failure code in the log matters (it decides who is told
 what).
+
+## A7. The known leftovers, triaged
+
+Every unticked item in the three lists in docs/launch-checklist.md, in the
+order they appear there. "Still true" was checked against today's code by
+a separate reader and then by me. "Feeds slice 6" means slice 6 (failed
+payments, retries and arrears) would be built on top of it, so it must be
+settled first.
+
+**The count:** 44 items. 1 High (W5), 1 High if the sandbox says so (W4),
+11 Medium, the rest Low, Note or a decision for the lawyer. **20 feed
+slice 6.** 5 need the sandbox.
+
+### Database transactions (4)
+
+| # | Leftover | Still true today? | Severity | Needs sandbox? | Feeds slice 6? | Recommended action |
+| --- | --- | --- | --- | --- | --- | --- |
+| D1 | Production starts on a fresh database, never a copy of dev | To do at launch (a step, not code) | Note | No | No | Keep on the launch list |
+| D2 | Confirm on production's start-up logs that both apps passed the transaction check | To do at launch | Note | No | No | Keep on the launch list |
+| D3 | The start-up check tests only one copy of the database driver, so the 11 Nov fault could come back unnoticed in the pages' copy | Yes (packages/db/src/client.ts:56-102) | Medium | No | No | Add the first-use check before the first real business. It guards tenancy itself |
+| D4 | Pool size, start-up timeouts, `close()` hiding an error, old `txid_current()`, Neon's connection limit | Yes (role-check.ts:78-80, transaction-check.ts:37) | Low | No | No | Do together with D3 |
+
+### Weekly debits leftovers (17)
+
+| # | Leftover | Still true today? | Severity | Needs sandbox? | Feeds slice 6? | Recommended action |
+| --- | --- | --- | --- | --- | --- | --- |
+| W1 | A failed debit shows "Stripe fee $0.40" | Yes (debit-outcome.ts:122-124) | Medium | **Yes** | **Yes** | Sandbox: what does a failed bank debit cost and where is it reported. Then save the fee only for a debit that cleared, and show a failure fee separately |
+| W2 | A one-off charge or part in a debit the cap made smaller counts as fully collected | Yes (debit-reserve.ts:281-286) | Medium | No | **Yes** | Fix with A-05: cap each part against what is still owing on that charge |
+| W3 | A failed debit's parts count as debited, so nothing can put them in a second debit; the attempt number never goes past 1 | Yes (migration 0063:30) | Medium today, **the centre of slice 6** | No | **Yes** | Settle in slice 6's plan before any code: how a retry is numbered and how its parts are recorded. A-01 needs the same answer |
+| W4 | Can a bank debit go from "succeeded" back to "failed" at Stripe? | Unknown | High if it can (we would show Paid for money that bounced, and the database refuses the move) | **Yes** | **Yes** | Sandbox test with Stripe's test account numbers before slice 6 |
+| W5 | Debits on their way when a Stripe account is disconnected are never finished or flagged | Yes (debit-run.ts:279-282; payment-accounts.ts:427-430) | **High** | Partly | **Yes** | Before launch: on disconnect, flag each debit still on its way as "check in Stripe", tell the business and AGS, and stop counting it as on its way for ever |
+| W6 | One failed read from Stripe while finishing earlier debits skips that business's whole night | Yes (debit-run.ts:149-160, 283) | Medium | No | **Yes** | Catch errors one debit at a time. If the read keeps failing, the business gets no debits at all, and after 7 nights weeks are lost |
+| W7 | Pause then resume skips a week that began before the pause and was not yet debited | Yes (weekly-debits.ts:79) | Low | No | **Yes** | Decide in slice 6's plan (it stays owing; should arrears chasing pick it up?) |
+| W8 | The debit run checks suspended but not archived | Yes (migration 0063:321-331) | Low | No | No | Add the check with W5 |
+| W9 | Matching a message by our own ID needs the direct debit to be on the debit's latest charge | Unknown | Medium if wrong (a lost reply would not be recovered) | **Yes** | **Yes** | Sandbox test |
+| W10 | A debit found at Stripe that does not match ours (amount, customer or direct debit differ) leaves ours waiting for ever, no alert | Yes (debit-outcome.ts:84-89) | Medium | No | **Yes** | Alert AGS and mark it for checking by hand |
+| W11 | A debit Stripe refused that later succeeds only writes a log line | Yes (debit-outcome.ts:154-160) | Medium (very unlikely, see A2) | No | **Yes** | Send the AGS alert email; let the database record it as paid |
+| W12 | Asking again does not re-check that the car is still out and the direct debit still usable | Yes (debit-run.ts:102-115) | Low (asking again never runs today: A-01) | No | **Yes** | Fix together with A-01 |
+| W13 | A "not sent" debit that Stripe is in fact processing is not re-read by the 7-day sweep | Yes | Low | No | **Yes** | Include it in the sweep |
+| W14 | Removing a business's Stripe account in Connect sends no message; Settings shows the old state for ever | Yes (payment-accounts.ts:131-134, 178-181, 236-239) | Medium | Found there | No (but it is how W5 starts) | Treat a failed read of the account as disconnected after a set number of nights |
+| W15 | Settings briefly says "Stripe has limited this account" straight after onboarding | Unknown | Low | **Yes** | No | Sandbox: find the status code, add it to the still-checking list |
+| W16 | The admin site shows every business as "Stripe not ready" | Yes (apps/admin/src/lib/operators/queries.ts:108, 214) | Low | No | No | Read the new table. Outside Package A's code; a small fix |
+| W17 | The look-up's 10-minute clock margin | Yes | Low | No | No | Leave as is (see A5); close it |
+
+### One-off charge notice leftovers (23)
+
+| # | Leftover | Still true today? | Severity | Needs sandbox? | Feeds slice 6? | Recommended action |
+| --- | --- | --- | --- | --- | --- | --- |
+| N1 | A one-off part the database refuses is only logged, so AGS gets no alert | Yes (debit-reserve.ts:317-320) | Low | No | **Yes** | Count it in the run's problems |
+| N2 | The safety catch catches every database check, not only the notice rule | Yes (debit-reserve.ts `unlessRefused`) | Low | No | No | Narrow it to the notice rule's own error |
+| N3 | "Email invoice again" on a charge already covered still says it will be debited; two charges can both count as covered by the same money | Yes | Medium (the Renter is told something untrue) | No | **Yes** | Fix before the first real business |
+| N4 | The database lets every part of a split be debited from the notice date; the code spaces them a week apart | Yes (migration 0064:184-186) | Low | No | No | Make the database rule as strict as the code |
+| N5 | A charge planned with the next weekly debit, on a rental with no week to debit, gets a new notice email about every week | Yes | Low | No | **Yes** | Stop after one lapse with no possible debit |
+| N6 | Whether a charge is "covered" depends on the whole rental's balance | Partly | Low | No | **Yes** | Same root as A-05; settle them together |
+| N7 | The automatic notice counter changes without an activity log line | Yes | Low | No | No | Part of finding A-07 |
+| N8 | Restarting automatic notices does not lock the rental first | Yes (charge-notices.ts:358-372) | Low | No | No | Lock the rental first |
+| N9 | The lawyer confirms the 3-day minimum notice and the email's wording | Open | Decision | No | **Yes** (retries need notice rules too) | Package C / lawyer |
+| N10 | Reading the account's last four digits with Accounts v2 | Unknown | Low (if it fails, no email, so no debit: fails safe) | **Yes** | No | Sandbox test |
+| N11 | No browser test for "Invoice not sent" and Email invoice again | Yes | Low | No | No | Add the test |
+| N12 | An email that bounces after sending keeps its notice | Yes | Low | No | **Yes** | Decide once bounces are recorded; slice 6's failure emails need the same |
+| N13 | Notice counted in calendar days (23:59 gives about 2 days 5 hours) | Yes | Decision | No | No | Package C / lawyer |
+| N14 | A one-off debit capped at what is owing records the full charge | Yes (debit-reserve.ts:402-417) | Medium | No | **Yes** | Same as W2 |
+| N15 | If recording the notice fails after the email went, the Renter is emailed again with a new date | Yes | Low | No | No | Accept, or record before sending |
+| N16 | The two "who has work" database functions name some businesses with nothing to do | Partly | Note | No | No | Leave |
+| N17 | PayTo will need its own read of the last digits | Later | Note | No | No | Leave until PayTo |
+| N18 | Invoices issued by the earlier code show "Invoice not sent" until the first notice run | Dev site only, one-off | Note | No | No | Check the dev site, then tick |
+| N19 | Dev site only: a debit reserved by the earlier code could be sent without its notice | Dev site only | Note | No | No | Check the dev site has none pending, then tick |
+| N20 | Two parts of a split can be debited a day apart after a late weekly debit | Yes | Low | No | **Yes** | Slice 6 retry timing must not make this worse |
+| N21 | Two sends of an invoice at once can each record a notice | Yes (charge-notices.ts:299-339) | Low | No | No | Lock the rental before sending |
+| N22 | The notice run looks things up one row at a time | Yes | Note | No | No | Leave until it is slow |
+| N23 | Later: an AGS check for unusual one-off debits, and a Renter "I dispute this" button | Not built | Note | No | Partly | Leave |
+
+### Still open from the 4 Nov review (not in the three lists)
+
+A separate reader re-checked the payments and money parts of
+docs/reviews/2026-11-04-full-code-review.md. Most are fixed. Still open,
+all in Package B's area (so one line each here):
+
+- A4-9: a reversed damage charge still shows as charged on the damage page.
+- G4-1: a damage charge stays on the wrong Renter after it is cleared.
+- A4-10 and G3-4: a failed invoice email is never retried and is not
+  counted in the nightly alert.
+- G3-6: the rent run still charges and invoices a suspended business.
+- G3-2: the nightly list of businesses has no fixed order and no rotation
+  (see finding A-02).
+- KS-4: old rentals are treated as needing a direct debit (put off on purpose).
