@@ -1669,10 +1669,12 @@ generator needs Abhi's say-so.
   the regulators' websites in the cloud environment's network settings,
   or its law and Stripe facts will all read "unverified". (4) Packages B
   (ledger, invoices, bonds) and C (slice 6 plan) of the review brief are
-  not started. (5) **For Abhi to decide:** a bond being paid by bank
-  debit when Stripe is disconnected stays "on its way" for ever and
-  cannot be recorded by hand (found in the review, there before these
-  fixes). Recommended: fix it with its own short plan before slice 6.
+  not started. (5) **Waiting for Abhi's approval:** the plan for a bond
+  payment under way when Stripe is disconnected
+  (docs/plans/bond-at-stripe-disconnect.md, written 10 Dec after he said
+  "Ok" to writing it; on branch `ccr-46704b59-jjyhfo`, not yet on main).
+  Today it stays "on its way" for ever and cannot be recorded by hand.
+  One database update (0069). Nothing is built until he approves.
 
 - Abhi's request (11 Nov, for later, needs a plan and his go): a new
   Operator's first sign-in should take them to an onboarding page where
