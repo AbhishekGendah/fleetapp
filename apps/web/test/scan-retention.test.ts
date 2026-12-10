@@ -33,6 +33,11 @@ import { bookTestRental } from "./rental-fixtures";
 import { LINK_PHOTO } from "./renter-link-fixtures";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+// A calendar month is 28 to 31 days, so a return 30 days ago sits on the edge of "kept 1 month"
+// and flips with the month the test runs in. 10 days is inside it in every month, and the
+// handover is older than a month, so the test still shows the count runs from the return.
+const RETURNED_DAYS_AGO = 10;
+const HANDED_OVER_DAYS_AGO = 60;
 const JPEG_START = SAMPLE_JPEG;
 
 describe("licence scans deleted on a timer", () => {
@@ -185,8 +190,14 @@ describe("licence scans deleted on a timer", () => {
         withTenant(web.db, owner.operatorId, (tx) =>
           tx.update(rentals).set(changes).where(eq(rentals.id, rentalId)),
         );
-      await moveTo({ status: "active", handedOverAt: new Date(Date.now() - 60 * DAY_MS) });
-      await moveTo({ status: "returned", returnedAt: new Date(Date.now() - 30 * DAY_MS) });
+      await moveTo({
+        status: "active",
+        handedOverAt: new Date(Date.now() - HANDED_OVER_DAYS_AGO * DAY_MS),
+      });
+      await moveTo({
+        status: "returned",
+        returnedAt: new Date(Date.now() - RETURNED_DAYS_AGO * DAY_MS),
+      });
       await moveTo({ status: "closed" });
 
       expect(await countScansDueWith(web.db, owner.operatorId, 12, new Date(), NO_HOLDS)).toBe(1);

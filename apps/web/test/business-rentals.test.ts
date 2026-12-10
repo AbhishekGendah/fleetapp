@@ -610,7 +610,12 @@ describe("renting to a business", () => {
 
     /** The rental's signing link sent and opened: the visit, and the page as it shows. */
     async function openedSigningLink(rentalId: string) {
-      const sent = await sendSigningLink(linkDeps(), owner, rentalId, CLOCK);
+      // The database refuses a link past its expiry by its own real clock, so a link
+      // dated on the fixed test day would be a week old, and refused, after a week.
+      const sent = await sendSigningLink(linkDeps(), owner, rentalId, {
+        ...CLOCK,
+        now: new Date(),
+      });
       expect(sent.status).toBe("sent");
       const token = TOKEN_PATTERN.exec(sent.status === "sent" ? sent.url : "")?.[1] ?? "";
       const visit = (await openLink(web.db, token))!;
