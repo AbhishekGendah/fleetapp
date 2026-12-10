@@ -1429,6 +1429,26 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
   presses stay as they are; add demo data on a fresh business to see the
   whole set.
 
+- **GitHub branch review (10 Dec): main is the source of truth again.**
+  - The roadmap update from 23 Nov (`claude/compassionate-albattani-mdnp3i`)
+    is in main.
+  - The checks on main had been failing since 15 Nov, on every branch alike:
+    two tests were tied to the calendar, not broken code. A business signing
+    link lasts a week and the database checks it against the real clock, but
+    the test sent it on the fixed day 8 Nov; and a return "30 days ago" kept
+    for "1 month" only holds in a month longer than 30 days. Fixed in the
+    tests only (product code was right); checks on main are green again.
+  - The five Renovate updates (dotenv, jscpd, Node.js pin, `@types/node`, lint
+    and type tooling) are merged, each as its own commit. They had all been
+    waiting on those failing checks. Everything passes on the combined result,
+    including both builds.
+  - Still to do on GitHub: delete the merged branch
+    `claude/compassionate-albattani-mdnp3i` (this session can't delete
+    branches). Renovate removes its own merged branches.
+  - Decision for Abhi: `@types/node` is on the Node 26 line but we run Node
+    24, so the type hints could allow something Node 24 doesn't have. See
+    Open items.
+
 ## Next
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
@@ -1619,9 +1639,15 @@ generator needs Abhi's say-so.
 - The admin app can't be run against a local Postgres (it uses Neon's
   driver), so new admin pages are checked by tests and a production
   build, then on the live dev site.
-- Old branches on GitHub are no longer needed (main has everything):
-  `backup/slice-4a`, `claude/vibrant-dijkstra-4jzf8i`,
-  `claude/whats-next-1mm9ou`. Abhi to delete them.
+- `@types/node` is on the Node 26 line (26.6.x) but `.nvmrc` pins Node 24 and
+  Vercel runs Node 24. The type hints could let code use something only Node
+  26 has, which would fail when run. Recommended: pin `@types/node` to the 24
+  line and tell Renovate to hold it there. Abhi to decide.
+- Tests that fix a date (e.g. "8 Nov") and then compare with the real clock
+  stop working as time passes. The two found on 10 Dec are fixed; if checks go
+  red on a branch with no related change, look for this first. 23 test files
+  use fixed 2026 dates; most hand the clock in and are safe, only those that
+  meet the database's real clock can break. Not audited yet.
 
 - A "forgot password" request for a real address takes a little longer to
   answer than one for an unknown address (the email is sent before
