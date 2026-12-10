@@ -19,7 +19,12 @@ import type { ActingUser } from "../src/lib/acting-user";
 import { setDebitsPaused } from "../src/lib/debits/debit-pause";
 import { changeDebitPlan } from "../src/lib/debits/debit-plans";
 import { wasRefusedOverLimitRecently } from "../src/lib/debits/debit-queries";
-import { debitsForOperator, runDebitJob } from "../src/lib/debits/debit-run";
+import {
+  debitsForOperator,
+  followUpForOperator,
+  runDebitFollowUp,
+  runDebitJob,
+} from "../src/lib/debits/debit-run";
 import { loadRentalDebitState } from "../src/lib/debits/rental-debits";
 import { listChargeTypes } from "../src/lib/ledger/charge-types";
 import { loadRentalLedger } from "../src/lib/ledger/ledger-queries";
@@ -609,6 +614,106 @@ describe("weekly debits", () => {
       const ledger = await ledgerOf(rentalId);
       expect(ledger.lines.filter((line) => line.kind === "payment")).toHaveLength(1);
       expect((await onlyDebit(rentalId)).status).toBe("succeeded");
+    });
+  });
+
+  describe("the follow-up between nightly runs", () => {
+    const followUpAt = (now: Date) => runDebitFollowUp(depsAt(now));
+
+    /** A debit reserved by the nightly run at `now`, with no answer from Stripe saved. */
+    async function unansweredDebit(now: Date, owner: ActingUser = actor) {
+      const { rentalId } = await rentalOut(owner);
+      stripe.failNextDebitRequests(1);
+      await runAt(now, owner).catch(() => undefined);
+      const [reserved] = await debitsOf(rentalId, owner);
+      expect(reserved).toMatchObject({ status: "pending", stripePaymentIntentId: null });
+      return { rentalId, paymentId: reserved!.id };
+    }
+
+    /** Sets a rental or direct debit as time would leave it, its rules skipped. */
+    async function setAsLeft(statement: ReturnType<typeof sql>) {
+      await superuser.db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+        await tx.execute(statement);
+      });
+    }
+
+    it("asks Stripe again an hour later for a debit it never answered, once (review A-01)", async () => {
+      const now = new Date();
+      const { rentalId, paymentId } = await unansweredDebit(now);
+      // Too soon: the first request may still be under way.
+      await followUpAt(new Date(now.getTime() + 10 * MINUTE_MS));
+      expect(madeFor(paymentId)).toEqual([]);
+      await followUpAt(new Date(now.getTime() + HOUR_MS));
+      await followUpAt(new Date(now.getTime() + 2 * HOUR_MS));
+      const [made, ...others] = madeFor(paymentId);
+      expect(others).toEqual([]);
+      expect(await onlyDebit(rentalId)).toMatchObject({
+        status: "pending",
+        stripePaymentIntentId: made!.read.paymentIntentId,
+      });
+    });
+
+    it("saves the answer that was lost for a debit Stripe did make, and never makes a second", async () => {
+      const { rentalId } = await rentalOut();
+      const now = new Date();
+      stripe.loseNextDebitAnswers(1);
+      await runAt(now);
+      const reserved = await onlyDebit(rentalId);
+      expect(reserved.stripePaymentIntentId).toBeNull();
+      await followUpAt(new Date(now.getTime() + HOUR_MS));
+      const [made, ...others] = madeFor(reserved.id);
+      expect(others).toEqual([]);
+      expect((await onlyDebit(rentalId)).stripePaymentIntentId).toBe(made!.read.paymentIntentId);
+    });
+
+    it("only looks a debit up, never asks again, once the car is back or the direct debit has ended", async () => {
+      const now = new Date();
+      const back = await unansweredDebit(now);
+      await setAsLeft(
+        sql`update rentals set status = 'returned', returned_at = now() where id = ${back.rentalId}`,
+      );
+      const ended = await unansweredDebit(now);
+      await setAsLeft(sql`update payment_mandates set status = 'inactive', ended_at = now(),
+        end_reason = 'cancelled'
+        where id = (select mandate_id from payments where id = ${ended.paymentId})`);
+      await followUpAt(new Date(now.getTime() + HOUR_MS));
+      for (const debit of [back, ended]) {
+        expect(madeFor(debit.paymentId)).toEqual([]);
+        expect(await onlyDebit(debit.rentalId)).toMatchObject({
+          status: "failed",
+          failureCode: "not_sent",
+        });
+      }
+    });
+
+    it("carries on with a business's other debits when one can't be read, and reports the business", async () => {
+      const business = await seedOperatorWithUser(admin, "Follow-up Debits Pty Ltd");
+      await kit.connectStripe(business);
+      const now = new Date();
+      const unreadable = await unansweredDebit(now, business);
+      const other = await unansweredDebit(now, business);
+      // The first is looked up, not asked again (its rental paused), and Stripe is down for that.
+      await setDebitsPaused(web.db, business, unreadable.rentalId, { reason: "Arrangement" });
+      const lookUp = vi
+        .spyOn(stripe, "findDebitByReference")
+        .mockRejectedValueOnce(new Error("The stand-in's Stripe is down."));
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await expect(
+          followUpForOperator(depsAt(new Date(now.getTime() + HOUR_MS)), business.operatorId),
+        ).rejects.toThrow("1 earlier debits could not be finished");
+        expect(logged).toHaveBeenCalledWith(
+          "One earlier debit could not be finished",
+          expect.objectContaining({ paymentId: unreadable.paymentId }),
+        );
+      } finally {
+        lookUp.mockRestore();
+        logged.mockRestore();
+      }
+      expect(madeFor(other.paymentId)).toHaveLength(1);
+      const [left] = await debitsOf(unreadable.rentalId, business);
+      expect(left).toMatchObject({ status: "pending", stripePaymentIntentId: null });
     });
   });
 

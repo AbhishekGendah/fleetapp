@@ -293,6 +293,29 @@ const debitIntentSchema = z.object({
 /** Where a debit's metadata carries our payment's ID. */
 const PAYMENT_ID_KEY = "payment_id";
 const DEBIT_EXPANSIONS = ["latest_charge.balance_transaction"];
+/**
+ * How long a debit call to Stripe may take, and how often it is tried again
+ * after no answer (docs/plans/money-fixes-before-slice-6.md, part 2). The
+ * library's own 80 seconds and two more tries could use up a scheduled
+ * run's whole time on one call; a debit left without an answer is asked
+ * again by the follow-up job instead.
+ */
+const DEBIT_CALL_TIMEOUT_MS = 20_000;
+const DEBIT_CALL_RETRIES = 1;
+
+/** A debit call's options: on the business's own account, inside the debit calls' limits. */
+function debitCallOptions(accountId: string): {
+  stripeAccount: string;
+  timeout: number;
+  maxNetworkRetries: number;
+} {
+  return {
+    stripeAccount: accountId,
+    timeout: DEBIT_CALL_TIMEOUT_MS,
+    maxNetworkRetries: DEBIT_CALL_RETRIES,
+  };
+}
+
 /** A PaymentIntent in these states will not take the money: the debit failed. */
 const FAILED_INTENT_STATUSES: ReadonlySet<string> = new Set([
   "requires_payment_method",
@@ -540,7 +563,7 @@ export function createStripeProvider(
             expand: DEBIT_EXPANSIONS,
           },
           // One payment row is one request, whatever its purpose or attempt (rule 20).
-          { stripeAccount: accountId, idempotencyKey: `debit:${request.paymentId}` },
+          { ...debitCallOptions(accountId), idempotencyKey: `debit:${request.paymentId}` },
         );
         return { status: "sent", debit: debitReadOf(intent) };
       } catch (error) {
@@ -560,7 +583,7 @@ export function createStripeProvider(
         await stripe.paymentIntents.retrieve(
           paymentIntentId,
           { expand: DEBIT_EXPANSIONS },
-          { stripeAccount: accountId },
+          debitCallOptions(accountId),
         ),
       );
     },
@@ -572,7 +595,7 @@ export function createStripeProvider(
           created: { gte: Math.floor(reference.createdSince.getTime() / MILLISECONDS_PER_SECOND) },
           expand: DEBIT_EXPANSIONS.map((path) => `data.${path}`),
         },
-        { stripeAccount: accountId },
+        debitCallOptions(accountId),
       );
       for await (const intent of intents) {
         const read = debitReadOf(intent);

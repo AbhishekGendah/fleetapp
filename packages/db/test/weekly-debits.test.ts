@@ -530,4 +530,41 @@ describe("weekly debits", () => {
       await superuser.close();
     }
   });
+  it("names for the follow-up only the businesses with a debit saved but not answered", async () => {
+    const unanswered = async () =>
+      (
+        (await web.db.execute(
+          sql`SELECT app.operators_with_debits_unanswered() AS id`,
+        )) as unknown as { rows: { id: string }[] }
+      ).rows.map((row) => row.id);
+    const superuser = connectAs(inject("superuserUrl"));
+    try {
+      for (const operatorId of [operatorAId, operatorBId]) {
+        await superuser.db.execute(
+          sql`INSERT INTO stripe_accounts (operator_id, stripe_account_id, is_live, becs_debit_payments)
+              VALUES (${operatorId}, ${stripeId("acct")}, false, 'active')
+              ON CONFLICT (operator_id) DO NOTHING`,
+        );
+      }
+      // A: a debit reserved, no Stripe ID saved. B: a connected account and no debit at all.
+      await reserveDebit({ periodStartsAt: new Date("2027-03-07T01:00:00Z") });
+      expect(await unanswered()).toContain(operatorAId);
+      expect(await unanswered()).not.toContain(operatorBId);
+      // A disconnected account's debits are closed another way, never asked again.
+      await superuser.db.execute(
+        sql`UPDATE stripe_accounts SET disconnected_at = now() WHERE operator_id = ${operatorAId}`,
+      );
+      expect(await unanswered()).not.toContain(operatorAId);
+      await superuser.db.execute(
+        sql`UPDATE stripe_accounts SET disconnected_at = NULL WHERE operator_id = ${operatorAId}`,
+      );
+    } finally {
+      await superuser.close();
+    }
+    expect(
+      await postgresErrorCodeOf(
+        admin.db.execute(sql`SELECT app.operators_with_debits_unanswered()`),
+      ),
+    ).toBe(POSTGRES_ERROR_CODES.insufficientPrivilege);
+  });
 });

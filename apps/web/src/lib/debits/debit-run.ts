@@ -11,8 +11,10 @@ import {
   debitPlans,
   ledgerLines,
   operators,
+  paymentMandates,
   payments,
   rentals,
+  renterStripeCustomers,
 } from "@fleetapp/db/schema";
 import { qualified } from "@fleetapp/db/qualified";
 import { withTenant } from "@fleetapp/db/tenant-context";
@@ -57,7 +59,8 @@ async function pendingDebits(
           eq(payments.status, "pending"),
           isNotNull(payments.requestedAt),
         ),
-      ),
+      )
+      .orderBy(payments.requestedAt, payments.id),
   );
   return rows.flatMap((row) => (row.requestedAt ? [{ ...row, requestedAt: row.requestedAt }] : []));
 }
@@ -66,11 +69,11 @@ async function pendingDebits(
  * A reserved debit whose answer was never saved (a crash, a timeout), once
  * over 15 minutes old so it never races a request still under way: within
  * 23 hours asked again with the same key (Stripe gives back its first
- * answer), but only while it could still be made now (the rental not
- * paused, the business not suspended, its Stripe account ready). Otherwise,
- * or after that, looked up among the Renter's Stripe debits since it was
- * reserved, by our ID in the metadata, and if none is found marked "not
- * sent" and never sent again (never sent blind once the key may be gone).
+ * answer), but only while it could still be made now, by everything the
+ * first ask checked (`canStillBeMade`). Otherwise, or after that, looked up
+ * among the Renter's Stripe debits since it was reserved, by our ID in the
+ * metadata, and if none is found marked "not sent" and never sent again
+ * (never sent blind once the key may be gone).
  */
 async function recoverReserved(
   deps: PaymentDependencies,
@@ -82,7 +85,7 @@ async function recoverReserved(
   if (step === "wait") {
     return;
   }
-  if (step === "ask_again" && (await canStillBeMade(deps, operatorId, debit.rentalId))) {
+  if (step === "ask_again" && (await canStillBeMade(deps, operatorId, debit.id))) {
     await sendReservedDebit(deps, operatorId, debit);
     return;
   }
@@ -99,19 +102,60 @@ async function recoverReserved(
   await applyRead(deps, operatorId, debit, found);
 }
 
-/** Whether a debit could still be asked for now: its business can debit and its rental isn't paused. */
+/**
+ * Whether a reserved debit could still be asked for now, by everything its
+ * first ask checked (docs/plans/money-fixes-before-slice-6.md, part 2): the
+ * business can debit, the rental's debits are not paused, the car is still
+ * out for a week's debit (the rental still open for a one-off), and the
+ * direct debit it was reserved on is still working, its Renter still a
+ * customer on the business's Stripe account.
+ */
 async function canStillBeMade(
   deps: PaymentDependencies,
   operatorId: string,
-  rentalId: string,
+  paymentId: string,
 ): Promise<boolean> {
-  const [rental] = await withTenant(deps.database, operatorId, (tx) =>
+  const [debit] = await withTenant(deps.database, operatorId, (tx) =>
     tx
-      .select({ pausedAt: rentals.debitsPausedAt })
-      .from(rentals)
-      .where(and(eq(rentals.id, rentalId), eq(rentals.operatorId, operatorId))),
+      .select({
+        purpose: payments.purpose,
+        pausedAt: rentals.debitsPausedAt,
+        rentalStatus: rentals.status,
+        isWeeklyRental: sql<boolean>`${qualified(rentals.rentModel)} = 'blocks' and ${qualified(rentals.isLongTerm)}`,
+        mandateStatus: paymentMandates.status,
+        mandateDetachedAt: paymentMandates.detachedAt,
+        customerId: renterStripeCustomers.stripeCustomerId,
+      })
+      .from(payments)
+      .innerJoin(
+        rentals,
+        and(eq(rentals.id, payments.rentalId), eq(rentals.operatorId, payments.operatorId)),
+      )
+      .innerJoin(
+        paymentMandates,
+        and(
+          eq(paymentMandates.id, payments.mandateId),
+          eq(paymentMandates.operatorId, payments.operatorId),
+        ),
+      )
+      .leftJoin(
+        renterStripeCustomers,
+        and(
+          eq(renterStripeCustomers.renterId, payments.renterId),
+          eq(renterStripeCustomers.operatorId, payments.operatorId),
+        ),
+      )
+      .where(and(eq(payments.operatorId, operatorId), eq(payments.id, paymentId))),
   );
-  return rental !== undefined && rental.pausedAt === null && (await canDebitNow(deps, operatorId));
+  if (!debit || debit.pausedAt !== null || debit.customerId === null) {
+    return false;
+  }
+  const isRentalOpen =
+    debit.purpose === "scheduled_debit"
+      ? debit.rentalStatus === "active" && debit.isWeeklyRental
+      : OWN_DEBIT_STATUSES.some((status) => status === debit.rentalStatus);
+  const isMandateWorking = debit.mandateStatus === "active" && debit.mandateDetachedAt === null;
+  return isRentalOpen && isMandateWorking && (await canDebitNow(deps, operatorId));
 }
 
 /** Stripe's read applied as its event would be, or the debit marked not sent when there is none. */
@@ -138,26 +182,42 @@ async function applyRead(
  * Finishes what earlier runs left: recovers reserved debits with no answer
  * saved, and reads again from Stripe any debit pending over 7 days in case
  * its message was lost (applied through the same code as the message, so a
- * cleared debit is never put on the ledger twice).
+ * cleared debit is never put on the ledger twice). One debit that can't be
+ * read (Stripe not answering for it) never stops the others: it is logged
+ * by our IDs and counted. Gives back how many had no answer saved, and
+ * how many of all of them could not be finished.
  */
 async function finishEarlierDebits(
   deps: PaymentDependencies,
   operatorId: string,
   accountId: string,
-): Promise<void> {
+): Promise<{ unanswered: number; failed: number }> {
   const rereadBefore = deps.now().getTime() - DEBIT_REREAD_AFTER_MS;
+  let unanswered = 0;
+  let failed = 0;
   for (const debit of await pendingDebits(deps, operatorId)) {
-    if (!debit.stripePaymentIntentId) {
-      await recoverReserved(deps, operatorId, accountId, debit);
-    } else if (debit.requestedAt.getTime() <= rereadBefore) {
-      await applyRead(
-        deps,
+    try {
+      if (!debit.stripePaymentIntentId) {
+        unanswered += 1;
+        await recoverReserved(deps, operatorId, accountId, debit);
+      } else if (debit.requestedAt.getTime() <= rereadBefore) {
+        await applyRead(
+          deps,
+          operatorId,
+          debit,
+          await deps.payments.readDebit(accountId, debit.stripePaymentIntentId),
+        );
+      }
+    } catch (error) {
+      failed += 1;
+      console.error("One earlier debit could not be finished", {
         operatorId,
-        debit,
-        await deps.payments.readDebit(accountId, debit.stripePaymentIntentId),
-      );
+        paymentId: debit.id,
+        ...describeErrorForLog(error),
+      });
     }
   }
+  return { unanswered, failed };
 }
 
 /**
@@ -267,24 +327,15 @@ async function debitRental(
 }
 
 /**
- * One business's debits for the night (docs/plans/phase-4-slice-5.md):
- * what earlier runs left finished first, then each rental's debits, one
- * rental at a time so one failure never stops the rest. Safe to run
- * again: nothing is debited twice (rule 20). Gives back the debits asked for.
+ * Tonight's new debits for the business's rentals, one rental at a time so
+ * one failure never stops the rest. Gives back the debits asked for and
+ * the rentals that failed.
  */
-export async function debitsForOperator(
+async function debitRentals(
   deps: PaymentDependencies,
   operatorId: string,
-): Promise<number> {
-  const account = await loadPaymentAccount(deps.database, operatorId);
-  if (!account || account.state === "disconnected") {
-    return 0;
-  }
-  await finishEarlierDebits(deps, operatorId, account.stripeAccountId);
-  const today = await debitDayNow(deps, operatorId);
-  if (!today) {
-    return 0;
-  }
+  today: string,
+): Promise<{ asked: number; failed: number }> {
   let asked = 0;
   let failed = 0;
   for (const rentalId of await rentalsToDebit(deps, operatorId, today)) {
@@ -299,10 +350,48 @@ export async function debitsForOperator(
       });
     }
   }
-  if (failed > 0) {
-    throw new Error(`${failed} rentals could not be debited`);
+  return { asked, failed };
+}
+
+/**
+ * What earlier runs left, finished for a business whose Stripe account is
+ * still connected; null when it has none, or it was disconnected (Stripe
+ * no longer answers for it).
+ */
+async function earlierDebitsFinished(
+  deps: PaymentDependencies,
+  operatorId: string,
+): Promise<{ unanswered: number; failed: number } | null> {
+  const account = await loadPaymentAccount(deps.database, operatorId);
+  if (!account || account.state === "disconnected") {
+    return null;
   }
-  return asked;
+  return finishEarlierDebits(deps, operatorId, account.stripeAccountId);
+}
+
+/**
+ * One business's debits for the night (docs/plans/phase-4-slice-5.md):
+ * what earlier runs left finished first, then each rental's debits (none
+ * while the business is suspended or its Stripe account not ready). Safe
+ * to run again: nothing is debited twice (rule 20). Gives back the debits
+ * asked for; throws once all is tried if anything could not be finished,
+ * so the run reports the business.
+ */
+export async function debitsForOperator(
+  deps: PaymentDependencies,
+  operatorId: string,
+): Promise<number> {
+  const earlier = await earlierDebitsFinished(deps, operatorId);
+  if (!earlier) {
+    return 0;
+  }
+  const today = await debitDayNow(deps, operatorId);
+  const tonight = today ? await debitRentals(deps, operatorId, today) : { asked: 0, failed: 0 };
+  const failed = earlier.failed + tonight.failed;
+  if (failed > 0) {
+    throw new Error(`${failed} rentals or earlier debits could not be finished`);
+  }
+  return tonight.asked;
 }
 
 /**
@@ -322,6 +411,48 @@ export async function runDebitJob(
     operatorIds,
     "Weekly debits",
     (operatorId) => debitsForOperator(deps, operatorId),
+    isOutOfTime,
+  );
+}
+
+/**
+ * One business's follow-up between the nightly runs: only what earlier
+ * runs left (never a new debit). Gives back how many debits it found with
+ * no answer saved; throws when one could not be finished, so the run
+ * reports the business.
+ */
+export async function followUpForOperator(
+  deps: PaymentDependencies,
+  operatorId: string,
+): Promise<number> {
+  const earlier = await earlierDebitsFinished(deps, operatorId);
+  if (earlier && earlier.failed > 0) {
+    throw new Error(`${earlier.failed} earlier debits could not be finished`);
+  }
+  return earlier?.unanswered ?? 0;
+}
+
+/**
+ * The debit follow-up (docs/plans/money-fixes-before-slice-6.md, part 2):
+ * between the nightly runs, asks Stripe again for each debit saved but not
+ * answered, while its request's key still makes that the same request (15
+ * minutes to 23 hours old), so a lost answer no longer ends as "not sent".
+ * It visits only the businesses with such a debit, so most times it does
+ * nothing. Safe to run at any time and again: nothing is debited twice
+ * (rule 20).
+ */
+export async function runDebitFollowUp(
+  deps: PaymentDependencies,
+  isOutOfTime: () => boolean = () => false,
+): Promise<OperatorRun> {
+  const operatorIds = await findDueOperators(
+    deps.database,
+    sql`SELECT operator_id FROM app.operators_with_debits_unanswered() AS operator_id`,
+  );
+  return forEachOperator(
+    operatorIds,
+    "The debit follow-up",
+    (operatorId) => followUpForOperator(deps, operatorId),
     isOutOfTime,
   );
 }
