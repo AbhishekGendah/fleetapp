@@ -9,7 +9,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] A1. Map a debit's life
 - [x] A2. Doing it twice, or out of order
 - [x] A3. Who is it for (tenancy)
-- [ ] A4. Money arithmetic
+- [x] A4. Money arithmetic
 - [ ] A5. Dates and time
 - [ ] A6. What gets written down
 - [ ] A7. Triage the known leftovers
@@ -190,3 +190,22 @@ and `payment-accounts` in `packages/db`: 7 files, 60 tests, all pass.
   payments on its own Stripe account that carry our labels. The worst it
   can do is record, in its own books, money that really was paid through
   its own Stripe. It could already record that by hand. No finding.
+
+## A4. Money arithmetic (rule 9)
+
+Short answer: the sums are whole cents everywhere and add up. One real
+problem is in *what* the cap measures against (finding A-05).
+
+| Check | Result |
+| --- | --- |
+| **Anything that is not whole cents** | None. I searched the debit, payment, Stripe and scheduled-run code for `parseFloat`, `toFixed`, `Math.round`, division and multiplying by 100. The only division is splitting a charge over weeks (`instalmentShares`, weekly-debits.ts:54), which rounds down and gives the odd cents to the first weeks, so the parts always add up to the charge (tested: $100 over 3 weeks is $33.34, $33.33, $33.33). Amounts from Stripe must be whole numbers or the message is rejected (stripe-provider.ts:191-211, 280) |
+| **The cap (owing less what is on its way)** | The sum is right (weekly-debits.ts:105-113) and tested. **But it measures against everything owing on the rental, not against the week being debited, and a week that needed no debit stays open for 7 days. A later charge marked "Invoice only, don't debit" is then debited under the week's name, with no notice: finding A-05 (High)** |
+| **Under 50c** | Nothing is sent under Stripe's 50c minimum (weekly-debits.ts:112). No row is made, so the same week is looked at again each night for 7 days (which is what opens the door to A-05) |
+| **When the cap makes the debit smaller** | The debit's breakdown still records each part at its full amount (known leftovers W2 and N14) |
+| **GST on a debit's parts** | A debit carries no GST of its own. GST is on the charge lines; a payment line has GST of zero. Splitting a charge splits cents only. Nothing to round. Whether charge lines have the right GST is Package B |
+| **Stripe's amounts** | We send our own row's amount and read Stripe's back as whole cents. A message is matched to a debit only if the amount agrees |
+| **Currency: is a non-AUD message refused?** | **No, currency is never read back** (the debit, refund and dispute readers have no currency field: stripe-provider.ts:191-211, 280-292). In practice it cannot differ: we create every debit and bond page in AUD (stripe-provider.ts:343, 434, 448, 531) and an Australian bank debit can only be AUD. Finding A-09 (Low): check it anyway, it is one line of defence for free |
+| **Part refunds** | Each refund is its own line for the amount Stripe moved, once per refund. A dispute after a part refund uses the amount the bank actually took. Tested (weekly-debits.test.ts:546) |
+| **Negative or zero amount reaching Stripe** | Cannot happen: the database refuses a payment of zero or less, and under 50c nothing is reserved. Refund and dispute amounts must be above zero or the message is rejected |
+| **A debit over the business's BECS limit** | Stripe's refusal is saved as Failed with Stripe's code and the reminder in Settings shows again (tested with a stand-in). Which code Stripe really sends is a guess in the code (`amount_too_large`, `payment_method_amount_too_large`, weekly-debits.ts:~227): **needs sandbox**. After the refusal the week is never tried again (known leftover W3), so the business must collect it another way |
+| **The Stripe fee** | The fee is saved the first time Stripe shows one, whatever the debit's state, and never corrected (debit-outcome.ts:122-124). So a failed debit can show the fee of the attempt, which is the 13 Nov "Stripe fee $0.40" finding (known leftover W1). What a failed bank debit really costs the business, and where Stripe reports it, **needs sandbox**. Stripe's pricing page could not be opened from here: **unverified** |
