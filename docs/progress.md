@@ -1535,6 +1535,14 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
   - Legal: docs/legal-notes.md ("Money fixes before slice 6"); the
     lawyer is asked to confirm the three rules for which charge a
     payment counts against.
+  - Test checklist: five rows updated and set back to "Not tested"
+    (O-343, O-362, O-557, O-563, O-571) and six added (O-578 to O-583).
+    None can be tried on the dev site until the branch is merged.
+  - Browser tests in a cloud session: the project's Playwright wants
+    its own Chromium build, which a session does not have. Point it at
+    the session's Chromium with PLAYWRIGHT_BROWSERS_PATH set to a folder
+    holding links named as that build (chromium_headless_shell-1194),
+    not by installing browsers.
 
 ## Next
 
@@ -1661,7 +1669,10 @@ generator needs Abhi's say-so.
   the regulators' websites in the cloud environment's network settings,
   or its law and Stripe facts will all read "unverified". (4) Packages B
   (ledger, invoices, bonds) and C (slice 6 plan) of the review brief are
-  not started.
+  not started. (5) **For Abhi to decide:** a bond being paid by bank
+  debit when Stripe is disconnected stays "on its way" for ever and
+  cannot be recorded by hand (found in the review, there before these
+  fixes). Recommended: fix it with its own short plan before slice 6.
 
 - Abhi's request (11 Nov, for later, needs a plan and his go): a new
   Operator's first sign-in should take them to an onboarding page where
