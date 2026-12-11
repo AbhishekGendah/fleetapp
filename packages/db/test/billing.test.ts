@@ -322,6 +322,50 @@ describe("invoices and receipts", () => {
     ]);
   });
 
+  it("puts a credit taken back on an invoice and a charge taken back on a credit note, never the other way round", async () => {
+    const rentalId = await addRental();
+    const reversalOf = (reversesId: string, amounts: { amountCents: number; gstCents: number }) =>
+      addLine(rentalId, {
+        kind: "reversal",
+        chargeTypeId: null,
+        reversesId,
+        description: "Entered by mistake",
+        ...amounts,
+      });
+    const RENT = { amountCents: 350_00, gstCents: 31_82 };
+    const UNUSED_DAYS = { amountCents: 250_00, gstCents: 22_73 };
+    const CASH = { amountCents: 100_00, gstCents: 0 };
+    const addCredit = () => addLine(rentalId, { kind: "credit", ...UNUSED_DAYS });
+    const addPayment = () =>
+      addLine(rentalId, { kind: "payment", chargeTypeId: null, method: "cash", ...CASH });
+
+    const creditTakenBack = await reversalOf(await addCredit(), UNUSED_DAYS);
+    const chargeTakenBack = await reversalOf(await addLine(rentalId), RENT);
+    const refused = [
+      await postgresErrorCodeOf(
+        issue(rentalId, "invoice", [await reversalOf(await addLine(rentalId), RENT)]),
+      ),
+      await postgresErrorCodeOf(
+        issue(rentalId, "credit_note", [await reversalOf(await addCredit(), UNUSED_DAYS)]),
+      ),
+      await postgresErrorCodeOf(
+        issue(rentalId, "credit_note", [await reversalOf(await addPayment(), CASH)]),
+      ),
+      await postgresErrorCodeOf(
+        issue(rentalId, "invoice", [await reversalOf(await addPayment(), CASH)]),
+      ),
+      await postgresErrorCodeOf(issue(rentalId, "invoice", [await addCredit()])),
+      await postgresErrorCodeOf(
+        issue(rentalId, "receipt", [await reversalOf(await addPayment(), CASH)]),
+      ),
+    ];
+    // Rent waiting and a credit taken back go on one invoice together, as the app issues them.
+    await issue(rentalId, "invoice", [await addLine(rentalId), creditTakenBack]);
+    await issue(rentalId, "credit_note", [await addCredit(), chargeTakenBack]);
+
+    expect(refused).toEqual(Array(refused.length).fill(CHECK_VIOLATION));
+  });
+
   it("tells the nightly catch-up which businesses have lines on no document, and nothing more", async () => {
     const rentalId = await addRental();
     await addLine(rentalId);
@@ -380,5 +424,62 @@ describe("invoices and receipts", () => {
       POSTGRES_ERROR_CODES.insufficientPrivilege,
     ]);
     expect(seenByB).toEqual({ documents: [], lines: [], numbering: [] });
+  });
+
+  // Last on purpose: it leaves the second business a line on no document, which the catch-up test above counts on not being there.
+  it("refuses another business's line, and a line that does not exist, on a document", async () => {
+    const rentalId = await addRental();
+    const otherRenterId = await addTestRenter(web.db, operatorBId);
+    const otherVehicleId = await addTestCar(web.db, operatorBId);
+    const otherLineId = await withTenant(web.db, operatorBId, async (tx) => {
+      const [rental] = await tx
+        .insert(schema.rentals)
+        .values(
+          testRentalRow({
+            operatorId: operatorBId,
+            renterId: otherRenterId,
+            vehicleId: otherVehicleId,
+          }),
+        )
+        .returning({ id: schema.rentals.id });
+      const [rentType] = await tx
+        .insert(schema.chargeTypes)
+        .values({ operatorId: operatorBId, builtIn: "weekly_rent" })
+        .returning({ id: schema.chargeTypes.id });
+      const [line] = await tx
+        .insert(schema.ledgerLines)
+        .values({
+          operatorId: operatorBId,
+          rentalId: rental!.id,
+          kind: "credit",
+          chargeTypeId: rentType!.id,
+          amountCents: 250_00,
+          gstCents: 22_73,
+          description: "Unused days",
+          effectiveOn: ON_DAY,
+        })
+        .returning({ id: schema.ledgerLines.id });
+      return line!.id;
+    });
+
+    const ours = await issue(rentalId, "credit_note", [
+      await addLine(rentalId, { kind: "credit" }),
+    ]);
+
+    const refused = [
+      await postgresErrorCodeOf(issue(rentalId, "credit_note", [otherLineId])),
+      await postgresErrorCodeOf(issue(rentalId, "invoice", [randomUUID()])),
+      // As the database's owner, who sees every business's rows: the rule itself still looks only at this business's.
+      await postgresErrorCodeOf(
+        superuser.db.insert(schema.billingDocumentLines).values({
+          operatorId: operatorAId,
+          rentalId,
+          billingDocumentId: ours.id,
+          ledgerLineId: otherLineId,
+        }),
+      ),
+    ];
+
+    expect(refused).toEqual([CHECK_VIOLATION, CHECK_VIOLATION, CHECK_VIOLATION]);
   });
 });
