@@ -186,8 +186,10 @@ it was made and is listed here for Abhi rather than asked.
   we do not know anyone paid, so the wording says so:
   - Business: "Stripe's page for a bond payment of $500.00 was open or
     just finished when Stripe was disconnected, so we never heard whether
-    it was paid. Check it in your Stripe dashboard. If it was paid,
-    record it here."
+    it was paid. Check it in your Stripe dashboard; a bank debit can take
+    up to 3 business days to clear there. If it was paid, record it
+    here." (The words about a bank debit clearing are added to the
+    approved sentence for a payment too.)
   - Renter: "If you paid your bond of $500.00 on Stripe's page, we could
     not confirm it. Please contact [Business name]."
   - Settings → Payments marks such a row "Stripe's page, may not have
@@ -195,23 +197,16 @@ it was made and is listed here for Abhi rather than asked.
 - **"Check after [time]".** A page we cut off can still be paid at Stripe
   until its hour is up. While that is so, the Bond card adds "The Renter
   may still be able to pay on it until [time], so check after then."
-- **A page that was over long before the disconnect is not listed.** A
-  page still marked open in our records more than 3 days past its time
-  when Stripe was disconnected only ever lost its "expired" message
-  (Stripe keeps sending news for 3 days, so a payment would have been
-  heard of). It is marked expired and nobody is asked to check it. The
-  plan said every open page is closed and listed; this keeps the list to
-  pages the disconnect really cut off.
 - **The alert email to AGS** is headed "A payment needs checking" (was
   "A debit needs checking") and has a line of its own for pages, because
   the IDs on it are of pages, not payments.
 - **The activity log** entry for a closed payment now also says what it
-  was (bond or debit) and the amount; for a page it says whether the page
-  was open or finished. No personal or bank details.
+  was (bond or debit) and the amount; for a page it keeps whether the
+  page was open or finished. No personal or bank details.
 - **The Renter's own copy of their records** (the "everything held"
   download) listed every Stripe payment as "Bond payment", with "Failed"
   and our internal code. It now says what each was, and for a payment
-  closed for a reason of ours "Not confirmed" or "Not taken" with a plain
+  closed for a reason of ours "Not confirmed" or "Not sent" with a plain
   sentence. This was wrong for closed debits since part 4; found here.
 - The code that closes payments moved from the debits folder to the
   payments folder, since it now covers bonds too.
@@ -230,7 +225,7 @@ Findings, all fixed except where said, each with a test:
 | # | What | Fixed? |
 | --- | --- | --- |
 | B-1 | The Renter's copy of their records showed a closed payment as "Bond payment / Failed / stripe_disconnected". | Yes |
-| B-2 | A page that was only opened was described to the business and the Renter as a payment under way. | Yes (wording above; old pages; "check after") |
+| B-2 | A page that was only opened was described to the business and the Renter as a payment under way. | Yes (wording above; "check after") |
 | B-3 | The Bond card note comes back if the hand entry is later reversed or the bond is raised. | No: correct as it stands; the "Checked" tick in slice 6 ends it (launch checklist) |
 | B-4 | The log entry for a closed payment had no amount or kind. | Yes |
 | B-5 | Five gaps in the tests (late "paid" news for a payment; a finished page naming the business for closing; a test leaning on the one before; one failure not stopping the rest; the page case in the browser). | Yes |
@@ -251,3 +246,32 @@ happened at Stripe, so two things stay with the business:
 
 Slice 6's "record this payment" and "Checked" tick make both easier to
 get right (launch checklist).
+
+### Second look, at the fixes themselves (11 Dec 2026)
+
+The fixes above were read again by a separate reviewer. Again no way was
+found for a bond to be held twice. What it found, all fixed:
+
+- **A shortcut I had added was taken out.** One checker had suggested
+  that a page still marked open more than 3 days past its time at the
+  disconnect be quietly marked expired and not listed. The second
+  reviewer showed a case where that hides a paid bond: if Stripe's
+  messages had been failing to reach us, the "paid" message could be
+  lost as well as the "expired" one. So every open page is closed and
+  listed, exactly as the approved plan says. The cost is the one Abhi
+  already accepted: now and then a row to check for nothing.
+- The rental's Log showed the page's closing as "Status: open →
+  disconnected" and "purpose: blank → bond", as if the rental itself had
+  changed. It now shows the one plain line only.
+- The Renter's copy of their records said "Not taken" for a debit never
+  sent. That is more than we know, so it says "Not sent: we have no
+  record of it reaching the bank".
+- The Bond card now says a bank debit can take up to 3 business days to
+  clear in Stripe, so "paid" is not read off a debit still processing.
+- A test was added for a page finished long ago with nothing recorded.
+
+Noticed there and left, for money review package B (there before this
+work): three database look-ups in the payments code pick a record by its
+ID alone and rely on the database's own business-by-business wall rather
+than also naming the business, which rule 1 asks for. The wall still
+keeps businesses apart; the look-ups should be tidied to match the rule.

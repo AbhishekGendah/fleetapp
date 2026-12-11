@@ -1567,15 +1567,16 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     (with read access of its own to the pages table).
   - Differences from the plan are in its "As built" section: a page that
     was only opened is not called a payment under way (to the business
-    or the Renter); a page long past its time is marked expired, not
-    listed; the alert email is headed "A payment needs checking"; the
-    Renter's "everything held" download no longer shows a closed payment
-    as "Failed" with our code.
+    or the Renter); the alert email is headed "A payment needs
+    checking"; the Renter's "everything held" download no longer shows a
+    closed payment as "Failed" with our code.
   - Reviewed as money: a separate reviewer, then every finding checked by
     two independent checkers. No way found for a bond to be held twice or
     lost. Seven findings (wording, logging, the Renter's download, test
     gaps); all fixed with tests except one that is correct as it stands.
-    See the plan's "Review".
+    The fixes were then read again by a separate reviewer: five smaller
+    points, all fixed, one by taking out a shortcut added in the first
+    round (see the plan's "Review" and "Second look").
   - Legal: docs/legal-notes.md (what the Renter is told; the Renter's
     own copy of their records). Launch checklist: three items added for
     slice 6 and "connect a different Stripe account".
@@ -1586,7 +1587,14 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     web browser test runs in one go on one machine, because by then the
     "Renting now" list is two pages long and the Renter it looks for is
     on page 2. It passes on GitHub, which splits the run in three. The
-    test should search for its Renter first.
+    test should search for its Renter first. In one of two such full
+    runs the accessibility check on Needs attention (overdue test) also
+    failed once, finding no page title in the moment after a filter
+    change; it passes when run again. Both are worth a small fix of
+    their own.
+  - Noticed, for money review package B: three look-ups in the payments
+    code pick a record by its ID alone and lean on the database's wall
+    between businesses instead of also naming the business (rule 1).
 
 ## Next
 

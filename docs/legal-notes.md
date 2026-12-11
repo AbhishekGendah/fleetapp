@@ -1403,7 +1403,8 @@ Dec 2026); merged into main and on the dev site the same day.
     our internal code, which read as the Renter's bank refusing it.
     Fixed 11 Dec 2026: it says what each payment was (bond, weekly
     debit, one-off debit) and, for a reason of ours, "Not confirmed" or
-    "Not taken" with a plain sentence. A bank's own refusal still shows
+    "Not sent" with a plain sentence (never "not taken", which would be
+    more than we know). A bank's own refusal still shows
     as "Failed" with Stripe's reason, since that is the record held.
     Nothing was sent to any Renter in this form: no real Renter exists
     yet.
