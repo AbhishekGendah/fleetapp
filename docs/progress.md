@@ -1627,6 +1627,38 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     field or button changed. Abhi's test checklist was read (11 Dec):
     no Issues and no notes.
 
+- **A credit taken back, and the nightly paperwork (11 Dec)**
+  (docs/plans/credit-taken-back-and-document-catch-up.md, approved by
+  Abhi 11 Dec with database update 0070; on branch
+  `ccr-46704b59-jjyhfo`, **not yet merged into main**, so not on the dev
+  site). Fixes B-01, B-02 and B-08 of money review B.
+  - Part 1 (B-01): a credit reversed after its credit note now gets an
+    invoice for the same amount and GST, naming the credit and its
+    credit note; the rental's later documents are no longer stuck.
+    Database update 0070 replaces one database function (no table or
+    row changes): an invoice carries charges and credits taken back, a
+    credit note credits and charges taken back, a receipt a payment.
+  - Part 2 (B-02): the nightly catch-up handles each rental on its own,
+    longest wait first; a failure is logged (IDs only) and skipped, the
+    business is still reported as failed so AGS is emailed, the clock is
+    checked between rentals, and documents issued before a failure are
+    still emailed.
+  - Part 3 (B-08): after a charge, payment or reversal the message says
+    "Its invoice (receipt, paperwork) could not be made just now; it
+    will be tried again tonight." when its own document is still to
+    come, or "Other paperwork for this rental could not be made …" when
+    something else for the rental is.
+  - Review: a separate reviewer, then two independent checkers on every
+    finding; nothing refuted, no High. Two faults in Part 3's message
+    were fixed (it could name the wrong document), with tests. Left
+    open on docs/launch-checklist.md: the one-off charge notice run has
+    the same shape B-02 had; the amount put back is collected by hand
+    until slice 6; the accountant's view on the document's title.
+  - Checks: 1,900 automatic tests pass; typecheck, lint, duplicates,
+    format, both builds; 27 browser tests for money pages.
+  - Test checklist: new rows O-588 and O-589; O-326, O-327 and O-328
+    updated and set back to "Not tested".
+
 ## Next
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
@@ -1743,15 +1775,16 @@ generator needs Abhi's say-so.
 
 ## Open items
 
-- From money review B (11 Dec), nothing built yet: **for Abhi to
-  decide** (1) fix B-01 and B-02 now, before slice 6: Abhi said yes
-  (11 Dec), and the plan is written and **waits for his approval**:
-  docs/plans/credit-taken-back-and-document-catch-up.md (three parts,
-  with B-08; database update 0070); (2) fix Overdue (B-03, B-05) as its own
-  piece before slice 6 (recommended); (3) whether a charge may be dated
-  in the future (B-04; recommended no). The rest (B-06, B-08, B-10,
-  B-11, and the slice 7 notes B-07 and B-09) is on
-  docs/launch-checklist.md under "Money review B".
+- From money review B (11 Dec): B-01, B-02 and B-08 are fixed on branch
+  `ccr-46704b59-jjyhfo` (see Done) and **wait for Abhi's say-so to merge
+  into main**; database update 0070 runs on the dev database when that
+  happens. After the merge, **for Abhi:** try O-588, O-326, O-327 and
+  O-328 in the test checklist. Still **for Abhi to decide:** (1) fix
+  Overdue (B-03, B-05) as its own piece before slice 6 (recommended);
+  (2) whether a charge may be dated in the future (B-04; recommended
+  no). The rest (B-06, B-10, B-11, what the fix left open, and the
+  slice 7 notes B-07 and B-09) is on docs/launch-checklist.md under
+  "Money review B".
 
 - From money review A and its fixes (10 Dec): (1) The fixes for A-05,
   A-01, A-02 and leftover W5 are merged into main and live on the dev

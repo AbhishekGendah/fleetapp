@@ -1459,3 +1459,35 @@ nothing was built or changed. What it means for the legal side:
   no longer exists. The Tax Office's and Stripe's websites could not be
   opened from the session, so the tax invoice rules and bank debit
   clearing times quoted are **unverified** here.
+
+## A credit taken back, and the nightly paperwork (11 Dec 2026)
+
+The fix for findings B-01, B-02 and B-08 of money review B
+(docs/plans/credit-taken-back-and-document-catch-up.md).
+
+- **GST and record keeping.** Money put back on a Renter's account by
+  reversing a credit that already had its credit note now gets a
+  document: an invoice for the same amount and GST as the credit, its
+  line naming the credit and the credit note it was on. One rental whose
+  document cannot be made no longer leaves the business's other rentals
+  without their invoices. This closes the two gaps recorded under "Money
+  review B" above.
+- **For the accountant (unverified).** Whether the document that takes a
+  credit back should be titled "Tax invoice" (as built: it raises what
+  is owed) or "Adjustment note" under the GST rules. The Tax Office's
+  site could not be opened from the cloud session, so this is not
+  checked against the source. The amounts and the GST are the same
+  either way; only the title would change. On docs/launch-checklist.md.
+- **Consumer law.** The amount put back is owed again but is not
+  collected automatically (its week was already handled by the debit
+  run). Nothing is debited without the notice the direct debit
+  agreement requires; the business collects it by hand until slice 6
+  shows it. No Renter is told anything new by this change except the
+  invoice itself, which is emailed as rent invoices are (when the
+  business has automatic emails on).
+- **Privacy.** Nothing new is collected, shown or sent overseas. The new
+  log lines carry our own record IDs (business, rental) and the kind of
+  error only, never a name, an amount's description or a file.
+- **Spam Act, third parties' terms.** No new kind of message; no change
+  to anything sent to Stripe, Postmark or Amazon.
+

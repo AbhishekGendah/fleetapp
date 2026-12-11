@@ -84,6 +84,21 @@
   GST-registered (ABN, GST amount).
 - Receipt per payment. Statement on demand for any date range.
 - Issued invoices never change; corrections use credit notes.
+- What each document carries: an invoice carries charges and any credit
+  taken back after it was on a credit note (so what is put back on the
+  account is documented); a credit note carries credits and any charge
+  taken back after it was on an invoice; a receipt carries one payment.
+  A line and its reversal that were never on a document get none: they
+  cancel out. The database refuses any other kind of line on each
+  document (update 0070); "after it was on a document" is the app's own
+  rule (`pendingDocuments` and `needsDocument` in packages/core).
+- The nightly catch-up issues what is waiting one rental at a time, the
+  longest-waiting first. A rental whose document cannot be made is
+  logged (IDs only) and skipped, the rest carry on, and the business is
+  reported as failed so AGS is told. After a charge, payment or reversal
+  on screen, the message says when its own document could not be made
+  ("Its invoice could not be made just now; it will be tried again
+  tonight."), or that other paperwork for the rental is waiting.
 
 ## Stripe notes
 

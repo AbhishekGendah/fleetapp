@@ -385,12 +385,14 @@ Before the first real business:
 ## Money review B: ledger, invoices and bonds (11 Dec 2026)
 
 From docs/reviews/2026-12-money-review-B-ledger-invoices.md (a review only;
-nothing was changed).
+nothing was changed). B-01, B-02 and B-08 were then fixed
+(docs/plans/credit-taken-back-and-document-catch-up.md, 11 Dec, on branch
+`ccr-46704b59-jjyhfo` until merged).
 
 Before slice 6 is built:
 
-- [ ] B-01 (High): a credit taken back after its credit note jams that rental's invoices, credit notes and receipts for good. New database update so an invoice may carry a reversal of a credit (and a credit note only a credit or a reversal of a charge); check the PDF's wording; test against the real database.
-- [ ] B-02 (High): the nightly document catch-up stops for a whole business at the first rental that fails. Give each rental its own try, a fixed order, and report the business as failed at the end.
+- [x] B-01 (High): a credit taken back after its credit note jams that rental's invoices, credit notes and receipts for good. Fixed 11 Dec: database update 0070 lets an invoice carry a reversal of a credit (and a credit note only a credit or a reversal of a charge); the PDF's wording is tested; tested against the real database.
+- [x] B-02 (High): the nightly document catch-up stops for a whole business at the first rental that fails. Fixed 11 Dec: each rental has its own try, longest wait first, the clock is checked between rentals, and the business is reported as failed at the end.
 - [ ] B-03 (Medium): Overdue ignores direct debits. Money on its way by debit is not overdue; a failed debit is overdue at once. The slice 6 plan must stop assuming this exists.
 - [ ] B-05 (Medium): Overdue uses "oldest first" where the debit run uses "a debit pays its own charges first"; give both one shared rule, so days late is counted from the right week.
 - [ ] B-04 (Medium): limit a hand charge's date (Abhi to decide: not in the future, not before the rental began).
@@ -398,7 +400,11 @@ Before slice 6 is built:
 Before the first real business:
 
 - [ ] B-06: add the business to the money updates that name only a row's ID (listed in the review's B8), with A-06's structural test.
-- [ ] B-08: when a document was expected and could not be made, tell the business on screen and on the charge's row.
+- [x] B-08: when a document was expected and could not be made, tell the business on screen. Fixed 11 Dec: the saved message says "Its invoice could not be made just now; it will be tried again tonight." (or "Its receipt", "Its paperwork"), or that other paperwork for the rental is waiting. The line's row is unchanged: it shows "On INV-…" once a document exists.
+- [ ] From the fix for B-01 (11 Dec): an amount put back on a Renter's account by reversing a credit is owed again, but its week was already handled by the debit run, so nothing collects it automatically. Until slice 6's arrears list exists it is collected by hand; slice 6 must show it.
+- [ ] From the fix for B-01: ask the accountant whether the document for a credit taken back should be titled "Tax invoice" (as built) or "Adjustment note"; amounts and GST are the same either way (unverified, docs/legal-notes.md). With it: the title of such an invoice when the business's GST status changed between the credit and its reversal (rare; goes with B-04).
+- [ ] Found while reviewing the fix for B-02 (11 Dec), not fixed: the nightly run that sends missing one-off charge notices (charge-notice-run.ts) has the same shape B-02 had: one rental whose documents cannot be issued stops that business's remaining notices for that night (the business is reported as failed, and the next night tries again). Give each rental its own try there too.
+- [ ] From the fix for B-02: a rental whose documents were issued but whose emailing step broke is reported once (the business shows as failed that night) and is not tried again; this is the same gap as A4-10 and G3-4 below (a rent invoice whose email failed is never emailed again).
 - [ ] B-10: label a receipt's balance with its date ("Balance on [date]").
 - [ ] B-11: refuse a numbering prefix the other series already uses.
 - [ ] Still open from 4 Nov, re-checked 11 Dec: A4-9 (a reversed damage charge still shows as charged on the damage record), A4-10 and G3-4 (a rent invoice whose email failed is never emailed again), G3-6 (the rent run charges a suspended or archived business's rentals: decide).
