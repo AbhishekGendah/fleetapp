@@ -8,7 +8,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 
 - [x] B1. The ledger is really append-only
 - [x] B2. Who owes what (allocation)
-- [ ] B3. The nightly rent run
+- [x] B3. The nightly rent run
 - [ ] B4. GST
 - [ ] B5. Invoices and documents
 - [ ] B6. Bonds
@@ -184,3 +184,64 @@ All three agree. The existing tests cover this shape
 
 The bond is a separate account (B6): money held as bond is never counted
 in Owing, and a bond payment never pays a charge.
+
+## B3. The nightly rent run
+
+Read: `packages/core/src/rent-blocks.ts`, `apps/web/src/lib/ledger/rent-job.ts`,
+`block-rent-terms.ts`, `rentals/block-rates.ts`, the route
+`app/api/cron/rent/route.ts`, migration 0042. Existing tests:
+`packages/core` rent-block tests and `packages/db/test/block-rent.test.ts`
+all pass.
+
+### How it works
+
+- Rent is counted in exact **24-hour blocks from the signed handover**.
+  A long-term rental is charged a week (7 blocks) at a time, in advance;
+  a short hire by the day.
+- The run is once a day at 16:00 UTC (midnight in Perth, 2 or 3 am in
+  Sydney). It adds a line for every period that has started and has no
+  line yet, and a correcting line for any period whose cost has changed
+  (early return, re-pricing, waiver).
+- Each rental is done in its own transaction with the rental locked
+  (`rent-job.ts:158-189`), and one rental failing never stops the others
+  (`rent-job.ts:239-252`).
+- Straight after a handover, return, waiver or signed rate change the
+  same code runs for that one rental, so nobody waits for the night
+  (`rent-job.ts:292`).
+
+### The questions in the brief
+
+| Question | Answer |
+| --- | --- |
+| Can a week be charged twice? | No. Three layers: the rental lock; a unique rule, one rent line per rental per period start (`0042:21`); and a guard that refuses a rent line overlapping another (`refuse_overlapping_block_rent`). Run twice in a night: the second adds nothing. Tested. |
+| Part weeks | A fixed-term rental's last part week is charged by the day, each day a seventh of the week with the odd cents on the first days, so seven days always add back to the week exactly (`ledger.ts:309`). $350.05 a week: five days of $50.01 and two of $50.00. |
+| Early return | The unused whole days of the week already charged come back as a credit. Proved in a throwaway run: three weeks of $350.00 charged, car back 16 days and 30 minutes after handover (inside the 60-minute grace), credit **$250.00** for five unused days. |
+| Late return | The run keeps charging past the booked end until the return is recorded. |
+| Rate change | A new rate starts from a block; for a long-term rental only at a week start. A period already charged at the old rate gets a correcting line for the difference, with GST following the original line. |
+| The same period changed by hand | Once the Operator reverses any rent line of a period by hand, the run leaves that period alone for good ("left as changed"). This closed the 4 Nov finding where a hand reversal was undone the next night. |
+| Late-night handover | The line is dated the day its period starts on the business's own calendar. Handover 11:30 pm Friday: every week is dated Friday. |
+| Daylight saving | Blocks stay exactly 24 hours, so after the clocks change the week starts an hour earlier or later on the clock. A handover between midnight and 1 am then has weeks dated the day before for half the year. Amounts are unaffected. Note only (B-12). |
+| A business skipped one night | The next run charges every period that is due and missing, so two weeks are caught up at once if needed. A returned rental is looked at for 60 days after its return. |
+| Return or rate change while the run is running | Both take the same rental lock, so one waits for the other (closed the 4 Nov finding G2-1). |
+
+### What I noticed
+
+- **The run adds the lines; the documents come from the catch-up after
+  it.** The nightly route runs rent first, then "invoices and receipts"
+  (`route.ts:45-58`). So every weekly rent invoice made at night depends
+  on the catch-up, and the catch-up stops for a whole business at the
+  first rental that fails. Finding **B-02**.
+- **The run still charges a suspended business's rentals.** The list of
+  businesses with rent due looks only at rentals
+  (`packages/db/migrations/0038_ledger.sql:140-142`), not at whether the
+  business is suspended or archived. Known from the 4 Nov review (G3-6),
+  still open; whether rent should stop for a suspended business is a
+  product decision, listed under "Still open".
+- **A week's line appears up to a day after the week starts, dated the
+  start day.** Week starts Friday 10 am; the line is added at the run in
+  the early hours of Saturday, dated Friday. Right for the ledger, but it
+  means one grace day is already used when the charge first appears
+  (feeds B-03).
+- The built-in charge type "Part-week rent" is never used by the run
+  (it uses weekly or daily rent, `rent-job.ts:175-179`). Harmless;
+  Note B-12.
