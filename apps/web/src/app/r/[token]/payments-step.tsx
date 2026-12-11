@@ -2,6 +2,7 @@ import {
   BANK_DEBIT_CLEARING_TEXT,
   bondPayableOnlineCents,
   formatCents,
+  renterBondUnconfirmedText,
   type DirectDebitState,
 } from "@fleetapp/core";
 import { CardDescription } from "@fleetapp/ui/card";
@@ -14,6 +15,7 @@ import {
   loadPaymentsStep,
   recordReturnFromStripe,
 } from "../../../lib/payments/renter-checkout";
+import type { RentalBondByStripe } from "../../../lib/payments/renter-payment-records";
 import type { LinkVisit } from "../../../lib/renter-links/link-visits";
 import { CheckoutButton } from "./checkout-button";
 import { RefreshWhileWaiting } from "./refresh-while-waiting";
@@ -79,7 +81,7 @@ function BondStep(props: {
   token: string;
   operatorName: string;
   canPay: boolean;
-  bond: { requiredCents: number; heldCents: number; pendingCents: number; toCollectCents: number };
+  bond: RentalBondByStripe;
 }) {
   const { bond } = props;
   if (bond.requiredCents === 0) {
@@ -95,6 +97,11 @@ function BondStep(props: {
         <p className="text-sm">
           {formatCents(bond.pendingCents)} is on its way from your bank. It can take{" "}
           {BANK_DEBIT_CLEARING_TEXT} to clear.
+        </p>
+      ) : null}
+      {bond.toCollectCents > 0 && bond.unconfirmedCents > 0 ? (
+        <p role="status" className="text-sm">
+          {renterBondUnconfirmedText(bond.unconfirmedCents, props.operatorName)}
         </p>
       ) : null}
       {bond.toCollectCents > 0 && bondPayableOnlineCents(bond.toCollectCents) === 0 ? (

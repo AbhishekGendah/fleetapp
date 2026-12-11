@@ -29,9 +29,9 @@ import { rentalMoneyPath, SETTINGS_PATH } from "../../../lib/paths";
 import { requireUser } from "../../../lib/require-user";
 import { wasRefusedOverLimitRecently } from "../../../lib/debits/debit-queries";
 import {
-  loadDisconnectedDebits,
-  type DisconnectedDebits,
-} from "../../../lib/debits/disconnected-debits";
+  loadDisconnectedPayments,
+  type DisconnectedPayments,
+} from "../../../lib/payments/disconnected-payments";
 import { choiceSettingValue } from "../../../lib/settings/choice-setting-input";
 import { loadOperatorSettings } from "../../../lib/settings/operator-settings";
 import { AppShell } from "../../app-shell";
@@ -44,6 +44,9 @@ export const metadata: Metadata = { title: "Payments" };
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+/** The card listing what was on its way when Stripe was disconnected: its title and its list's name. */
+const PAYMENTS_TO_CHECK = "Payments to check";
 
 /** Stripe's own dashboard, where the business runs its account (decision 1). */
 const STRIPE_DASHBOARD_URL = "https://dashboard.stripe.com";
@@ -99,29 +102,30 @@ function laterRequirementsText(count: number): string {
 }
 
 /**
- * The debits that were on their way when the Stripe account was
- * disconnected (docs/plans/money-fixes-before-slice-6.md, part 4): we never
- * heard how each ended, so the business checks them in Stripe. Each opens
- * its rental's Money tab, where a payment can be recorded.
+ * The debits and bond payments that were on their way when the Stripe
+ * account was disconnected (docs/plans/money-fixes-before-slice-6.md, part
+ * 4; docs/plans/bond-at-stripe-disconnect.md): we never heard how each
+ * ended, so the business checks them in Stripe. Each opens its rental's
+ * Money tab, where a payment or the bond can be recorded.
  */
-function DisconnectedDebitsCard(props: { listed: DisconnectedDebits; timeZone: string }) {
-  const { debits, total } = props.listed;
+function DisconnectedPaymentsCard(props: { listed: DisconnectedPayments; timeZone: string }) {
+  const { payments: debits, total } = props.listed;
   if (debits.length === 0) {
     return null;
   }
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Debits to check</CardTitle>
+        <CardTitle>{PAYMENTS_TO_CHECK}</CardTitle>
         <CardDescription>
           These were on their way when Stripe was disconnected, so we never heard whether they were
-          paid. Check each in your Stripe account. If it was paid, record it as a payment on the
-          rental.
+          paid. Check each in your Stripe account. If it was paid, record it on the rental: a debit
+          as a payment, a bond as bond received.
           {total > debits.length ? ` Showing the newest ${debits.length} of ${total}.` : null}
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <RecordList label="Debits to check">
+        <RecordList label={PAYMENTS_TO_CHECK}>
           {debits.map((debit) => (
             <RecordItem
               key={debit.id}
@@ -137,9 +141,10 @@ function DisconnectedDebitsCard(props: { listed: DisconnectedDebits; timeZone: s
               details={
                 <>
                   <span>{debitListTitle(debit, props.timeZone)}</span>
-                  {debit.requestedAt ? (
+                  {debit.startedAt ? (
                     <span>
-                      Asked for {formatDateTimeInTimeZone(debit.requestedAt, props.timeZone)}
+                      {debit.purpose === "bond" ? "Started" : "Asked for"}{" "}
+                      {formatDateTimeInTimeZone(debit.startedAt, props.timeZone)}
                     </span>
                   ) : null}
                 </>
@@ -155,11 +160,11 @@ function DisconnectedDebitsCard(props: { listed: DisconnectedDebits; timeZone: s
 /** The business's own Stripe account: connecting it, and what Stripe says it can do. */
 export default async function PaymentSettingsPage() {
   const user = await requireUser();
-  const [account, settings, isOverLimit, disconnectedDebits] = await Promise.all([
+  const [account, settings, isOverLimit, disconnectedPayments] = await Promise.all([
     currentAccount(user.operatorId),
     loadOperatorSettings(appDb, user.operatorId),
     wasRefusedOverLimitRecently(appDb, user.operatorId, new Date()),
-    loadDisconnectedDebits(appDb, user.operatorId),
+    loadDisconnectedPayments(appDb, user.operatorId),
   ]);
   const state = account?.state ?? "not_connected";
   const isConnected = state !== "not_connected";
@@ -229,7 +234,7 @@ export default async function PaymentSettingsPage() {
           )}
         </CardContent>
       </Card>
-      <DisconnectedDebitsCard listed={disconnectedDebits} timeZone={user.operatorTimezone} />
+      <DisconnectedPaymentsCard listed={disconnectedPayments} timeZone={user.operatorTimezone} />
       <Card>
         <CardHeader>
           <CardTitle>Direct debits</CardTitle>

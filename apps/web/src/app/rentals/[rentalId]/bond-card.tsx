@@ -2,6 +2,7 @@ import {
   BOND_MOVEMENT_KIND_LABELS,
   bondHeldUntil,
   bondOnItsWayText,
+  bondUnconfirmedText,
   formatCalendarDate,
   formatCents,
   operatorSettingsSchema,
@@ -145,6 +146,11 @@ export async function BondCard({
           <p className="text-sm">
             {bondOnItsWayText(account.onItsWayCents)} It counts as held once it clears. If it
             bounces, you can record the bond then.
+          </p>
+        ) : null}
+        {account.owingCents > 0 && account.unconfirmedCents > 0 ? (
+          <p role="status" className="text-attention text-sm font-medium">
+            {bondUnconfirmedText(account.unconfirmedCents, BOND_OPEN_STATUSES.has(rental.status))}
           </p>
         ) : null}
         {toRefundCents > 0 ? (

@@ -26,7 +26,7 @@ import { bondAccountIn, type BondMovementRow } from "../bonds/bond-account";
 import { lockPaymentRental } from "../bonds/bond-records";
 import type { CheckoutOutcome } from "./payments-provider";
 import { businessDayOf } from "./business-day";
-import { settleCheckout } from "./stripe-checkouts";
+import { isCheckoutCutOff, settleCheckout } from "./stripe-checkouts";
 
 const SYSTEM_ACTOR = { type: "system", id: null } as const;
 
@@ -49,7 +49,17 @@ export interface RentalPaymentRow {
 export interface RentalPayments {
   directDebit: DirectDebitState;
   payments: RentalPaymentRow[];
-  bond: { requiredCents: number; heldCents: number; pendingCents: number; toCollectCents: number };
+  bond: RentalBondByStripe;
+}
+
+/** A rental's bond as Stripe's payments leave it. */
+export interface RentalBondByStripe {
+  requiredCents: number;
+  heldCents: number;
+  pendingCents: number;
+  toCollectCents: number;
+  /** Being paid when the Stripe account was disconnected: never confirmed, for the business to check. */
+  unconfirmedCents: number;
 }
 
 export function selectMandates(
@@ -151,6 +161,7 @@ export async function rentalPaymentsIn(
         heldCents,
         pendingCents,
       }),
+      unconfirmedCents: bond.unconfirmedCents,
     },
   };
 }
@@ -447,6 +458,11 @@ export async function applyCheckoutOutcome(
   }
   if (reference.purpose === "direct_debit") {
     await recordMandate(tx, operatorId, outcome, now);
+    return;
+  }
+  // Closed when the account was disconnected: the business checks it in Stripe and
+  // records it by hand, so late news of it must never put the bond on a second time.
+  if (await isCheckoutCutOff(tx, operatorId, outcome.sessionId)) {
     return;
   }
   await recordBondPayment(tx, operatorId, outcome, { now, occurredAt });

@@ -484,6 +484,13 @@
       "when": 1796923618921,
       "tag": "0068_disconnected_debits",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1796947837264,
+      "tag": "0069_bond_at_disconnect",
+      "breakpoints": true
     }
   ]
 }

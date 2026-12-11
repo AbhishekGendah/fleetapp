@@ -138,6 +138,8 @@ export const ACTIVITY_ACTIONS = {
   exportedAll: "exported_all",
   /** A Renter sent to Stripe's own page, to set up a direct debit or pay. */
   checkoutStarted: "checkout_started",
+  /** A bond page closed unheard: the business's Stripe account was disconnected first. */
+  checkoutCutOff: "checkout_cut_off",
   /** A rental's automatic debits paused, or resumed (docs/plans/phase-4-slice-5.md). */
   debitsPaused: "debits_paused",
   debitsResumed: "debits_resumed",

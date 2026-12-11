@@ -8,6 +8,8 @@ import {
   formatDateTimeInTimeZone,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
+  STRIPE_DISCONNECTED_CODE,
+  BOND_PAYMENT_DISCONNECTED_TEXT,
   renterFirstName,
   type DirectDebitState,
 } from "@fleetapp/core";
@@ -107,7 +109,11 @@ function PaymentRecords(props: { payments: RentalPayments; timeZone: string }) {
               amount={formatCents(payment.amountCents)}
               details={
                 <>
-                  <span>{PAYMENT_STATUS_LABELS[payment.status]}</span>
+                  <span>
+                    {payment.failureCode === STRIPE_DISCONNECTED_CODE
+                      ? BOND_PAYMENT_DISCONNECTED_TEXT
+                      : PAYMENT_STATUS_LABELS[payment.status]}
+                  </span>
                   <span>{formatDateTimeInTimeZone(payment.createdAt, timeZone)}</span>
                   {payment.takenBackCents > 0 ? (
                     <span>

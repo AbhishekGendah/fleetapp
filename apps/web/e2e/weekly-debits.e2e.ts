@@ -195,8 +195,12 @@ test.describe.serial("weekly debits on the rental page", () => {
       await expect(
         page.getByText(/These were on their way when Stripe was disconnected/),
       ).toBeVisible();
-      const toCheck = page.getByRole("list", { name: "Debits to check" });
-      await expect(toCheck.getByRole("listitem")).toHaveCount(1);
+      // This rental's own row: another test's bond payment may be listed too.
+      const toCheck = page
+        .getByRole("list", { name: "Payments to check" })
+        .getByRole("listitem")
+        .filter({ hasText: RENTER.name });
+      await expect(toCheck).toHaveCount(1);
       await expect(toCheck).toContainText("$350.00");
       await expect(toCheck).toContainText("Check in Stripe");
       await expect(toCheck).toContainText(/Weekly debit · week from /);

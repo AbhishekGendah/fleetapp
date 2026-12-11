@@ -36,6 +36,20 @@ describe("the alert's lines for debit problems", () => {
     expect(note).toMatch(/pay-9 and 3 more\.$/);
   });
 
+  it("counts bond payments closed at a disconnect as bond payments, on their own line", () => {
+    expect(
+      debitProblemNotes([
+        problem("bond_closed_on_disconnect", "pay-7"),
+        problem("closed_on_disconnect", "pay-8"),
+      ]),
+    ).toEqual([
+      expect.stringMatching(/^1 debits were still waiting .* Our IDs: pay-8\.$/),
+      expect.stringMatching(
+        /^1 bond payments were under way on Stripe's page .* nothing was put on a bond.* Our IDs: pay-7\.$/,
+      ),
+    ]);
+  });
+
   it("names every kind there is", () => {
     const kinds: DebitProblem["kind"][] = [
       "no_answer",
@@ -45,6 +59,7 @@ describe("the alert's lines for debit problems", () => {
       "paid_after_failed",
       "one_off_refused",
       "closed_on_disconnect",
+      "bond_closed_on_disconnect",
     ];
     expect(debitProblemNotes(kinds.map((kind) => problem(kind, "x")))).toHaveLength(kinds.length);
   });

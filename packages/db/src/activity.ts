@@ -117,6 +117,7 @@ const ACTIVITY_ACTION_LABELS = {
   [ACTIVITY_ACTIONS.exported]: "list downloaded",
   [ACTIVITY_ACTIONS.exportedAll]: "everything held downloaded",
   [ACTIVITY_ACTIONS.checkoutStarted]: "opened on Stripe's page",
+  [ACTIVITY_ACTIONS.checkoutCutOff]: "Stripe's page closed unheard: Stripe was disconnected",
   [ACTIVITY_ACTIONS.debitsPaused]: "automatic debits paused",
   [ACTIVITY_ACTIONS.debitsResumed]: "automatic debits resumed",
   [ACTIVITY_ACTIONS.leftOutOfDebit]: "left out of its debit: nothing left to take for it",

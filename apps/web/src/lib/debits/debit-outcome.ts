@@ -1,4 +1,8 @@
-import { DEBIT_DISCONNECTED_CODE, DEBIT_NOT_SENT_CODE, DEBIT_UNMATCHED_CODE } from "@fleetapp/core";
+import {
+  STRIPE_DISCONNECTED_CODE,
+  DEBIT_NOT_SENT_CODE,
+  DEBIT_UNMATCHED_CODE,
+} from "@fleetapp/core";
 import { recordActivity } from "@fleetapp/db/activity";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import {
@@ -295,14 +299,17 @@ export async function failReservedDebit(
 }
 
 /**
- * A debit still waiting when the business's Stripe account was
- * disconnected (docs/plans/money-fixes-before-slice-6.md, part 4): Stripe
- * no longer tells us how it ended, so it is closed as failed with our own
- * reason for the business to check in Stripe, whether or not Stripe had
- * given it an ID. Ours, not the Renter's, like "not sent". The rental is
- * locked first, then the debit. Whether it was closed now.
+ * A payment still waiting when the business's Stripe account was
+ * disconnected: a debit (docs/plans/money-fixes-before-slice-6.md, part 4)
+ * or a bond paid by bank debit on Stripe's page
+ * (docs/plans/bond-at-stripe-disconnect.md). Stripe no longer tells us how
+ * it ended, so it is closed as failed with our own reason for the business
+ * to check in Stripe, whether or not Stripe had given it an ID. Ours, not
+ * the Renter's, like "not sent". Nothing is written to the ledger or the
+ * bond. The rental is locked first, then the payment. Whether it was
+ * closed now.
  */
-export async function failDisconnectedDebit(
+export async function failDisconnectedPayment(
   tx: AnyTransaction,
   operatorId: string,
   debit: { id: string; rentalId: string },
@@ -324,4 +331,4 @@ export const NOT_SENT = { failureCode: DEBIT_NOT_SENT_CODE, paymentIntentId: nul
 /** The failure a look-up records for a debit found at Stripe that does not match ours. */
 export const UNMATCHED = { failureCode: DEBIT_UNMATCHED_CODE, paymentIntentId: null } as const;
 /** The failure a debit still waiting gets when its business's Stripe account is disconnected. */
-const DISCONNECTED = { failureCode: DEBIT_DISCONNECTED_CODE, paymentIntentId: null } as const;
+const DISCONNECTED = { failureCode: STRIPE_DISCONNECTED_CODE, paymentIntentId: null } as const;

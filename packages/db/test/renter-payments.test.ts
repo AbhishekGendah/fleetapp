@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import * as schema from "../src/schema";
@@ -329,6 +329,142 @@ describe("Renter payments", () => {
       POSTGRES_ERROR_CODES.insufficientPrivilege,
       POSTGRES_ERROR_CODES.insufficientPrivilege,
     ]);
+  });
+
+  describe("a bond page when the Stripe account is disconnected (docs/plans/bond-at-stripe-disconnect.md)", () => {
+    type PageStatus = (typeof schema.stripeCheckouts.$inferSelect)["status"];
+
+    function setPageStatus(pageId: string, status: PageStatus) {
+      return withTenant(web.db, operatorAId, (tx) =>
+        tx
+          .update(schema.stripeCheckouts)
+          .set({ status })
+          .where(eq(schema.stripeCheckouts.id, pageId)),
+      );
+    }
+
+    /** A new bond page of the rental, moved to a status; any page left open is expired first. */
+    async function bondPage(status: PageStatus, sessionId = stripeId("cs_test")): Promise<string> {
+      await superuser.db.execute(
+        sql`UPDATE stripe_checkouts SET status = 'expired' WHERE status = 'open' AND rental_id = ${rentalId}`,
+      );
+      const [page] = await openCheckout({ stripeCheckoutSessionId: sessionId });
+      if (status !== "open") {
+        await setPageStatus(page!.id, status);
+      }
+      return page!.id;
+    }
+
+    function setDisconnected(operatorId: string, isDisconnected: boolean) {
+      return superuser.db.execute(
+        sql`UPDATE stripe_accounts SET disconnected_at = ${isDisconnected ? sql`now()` : sql`NULL`}
+          WHERE operator_id = ${operatorId}`,
+      );
+    }
+
+    async function operatorsToClose(): Promise<string[]> {
+      const found = (await web.db.execute(
+        sql`SELECT app.operators_with_debits_to_close() AS id`,
+      )) as unknown as { rows: { id: string }[] };
+      return found.rows.map((row) => row.id);
+    }
+
+    beforeAll(async () => {
+      for (const operatorId of [operatorAId, operatorBId]) {
+        await superuser.db.execute(
+          sql`INSERT INTO stripe_accounts (operator_id, stripe_account_id, is_live, becs_debit_payments)
+              VALUES (${operatorId}, ${stripeId("acct")}, false, 'active')`,
+        );
+      }
+    });
+
+    afterAll(async () => {
+      await setDisconnected(operatorAId, false);
+      await setDisconnected(operatorBId, false);
+    });
+
+    it("is never closed as disconnected while the account is connected", async () => {
+      const open = await bondPage("open");
+      const finished = await bondPage("complete");
+      expect([
+        await postgresErrorCodeOf(setPageStatus(open, "disconnected")),
+        await postgresErrorCodeOf(setPageStatus(finished, "disconnected")),
+      ]).toEqual([CHECK_VIOLATION, CHECK_VIOLATION]);
+      expect(await operatorsToClose()).not.toContain(operatorAId);
+    });
+
+    it("is closed only when it is a bond page not settled, and never moves again", async () => {
+      const paidSessionId = stripeId("cs_test");
+      const pages = {
+        finishedAndPaid: await bondPage("complete", paidSessionId),
+        expired: await bondPage("expired"),
+        finished: await bondPage("complete"),
+        open: await bondPage("open"),
+      };
+      const [directDebit] = await openCheckout({ purpose: "direct_debit", amountCents: null });
+      // No payment of A's is waiting, so only its pages can name it.
+      await superuser.db.execute(
+        sql`UPDATE payments SET status = 'failed', settled_at = now()
+          WHERE status = 'pending' AND rental_id = ${rentalId}`,
+      );
+      await setDisconnected(operatorAId, true);
+      await setDisconnected(operatorBId, true);
+
+      // Named for closing: A has pages not settled; B, as disconnected, has nothing waiting.
+      expect(await operatorsToClose()).toContain(operatorAId);
+      expect(await operatorsToClose()).not.toContain(operatorBId);
+      await addPayment({ stripeCheckoutSessionId: paidSessionId });
+
+      expect([
+        await postgresErrorCodeOf(setPageStatus(pages.finishedAndPaid, "disconnected")),
+        await postgresErrorCodeOf(setPageStatus(pages.expired, "disconnected")),
+        await postgresErrorCodeOf(setPageStatus(directDebit!.id, "disconnected")),
+        await postgresErrorCodeOf(setPageStatus(pages.finished, "disconnected")),
+        await postgresErrorCodeOf(setPageStatus(pages.open, "disconnected")),
+      ]).toEqual([CHECK_VIOLATION, CHECK_VIOLATION, CHECK_VIOLATION, undefined, undefined]);
+      expect([
+        await postgresErrorCodeOf(setPageStatus(pages.open, "open")),
+        await postgresErrorCodeOf(setPageStatus(pages.open, "complete")),
+        await postgresErrorCodeOf(setPageStatus(pages.finished, "expired")),
+      ]).toEqual([CHECK_VIOLATION, CHECK_VIOLATION, CHECK_VIOLATION]);
+      // Operator B cannot close Operator A's page (rule 1): it changes nothing.
+      const stillOpen = await bondPage("open");
+      await withTenant(web.db, operatorBId, (tx) =>
+        tx
+          .update(schema.stripeCheckouts)
+          .set({ status: "disconnected" })
+          .where(eq(schema.stripeCheckouts.id, stillOpen)),
+      );
+      const [page] = await withTenant(web.db, operatorAId, (tx) =>
+        tx
+          .select({ status: schema.stripeCheckouts.status })
+          .from(schema.stripeCheckouts)
+          .where(eq(schema.stripeCheckouts.id, stillOpen)),
+      );
+      expect(page!.status).toBe("open");
+    });
+
+    it("names a business with only a bond payment still clearing", async () => {
+      // Only the direct-debit page is left open: nothing of the bond's is waiting.
+      await superuser.db.execute(
+        sql`UPDATE stripe_checkouts SET status = 'expired'
+          WHERE status = 'open' AND purpose = 'bond' AND rental_id = ${rentalId}`,
+      );
+      await superuser.db.execute(
+        sql`UPDATE stripe_checkouts SET status = 'disconnected'
+          WHERE status = 'complete' AND purpose = 'bond' AND rental_id = ${rentalId}
+            AND stripe_checkout_session_id NOT IN (
+              SELECT stripe_checkout_session_id FROM payments
+              WHERE stripe_checkout_session_id IS NOT NULL)`,
+      );
+      await superuser.db.execute(
+        sql`UPDATE payments SET status = 'failed', settled_at = now()
+          WHERE status = 'pending' AND rental_id = ${rentalId}`,
+      );
+      expect(await operatorsToClose()).not.toContain(operatorAId);
+      await addPayment({ method: "becs_debit" });
+      expect(await operatorsToClose()).toContain(operatorAId);
+    });
   });
 
   it("takes a refund or dispute off a Stripe bond once, never more than was paid (review A5-4)", async () => {

@@ -309,11 +309,11 @@ export const DEBIT_NOT_SENT_CODE = "not_sent";
  */
 export const DEBIT_UNMATCHED_CODE = "unmatched";
 /**
- * Our reason for a debit still waiting when the business's Stripe account
- * was disconnected: we will never hear how it ended, so the business is
- * asked to check it in Stripe.
+ * Our reason for a debit, or a bond payment by bank debit, still waiting
+ * when the business's Stripe account was disconnected: we will never hear
+ * how it ended, so the business is asked to check it in Stripe.
  */
-export const DEBIT_DISCONNECTED_CODE = "stripe_disconnected";
+export const STRIPE_DISCONNECTED_CODE = "stripe_disconnected";
 /**
  * The failure codes that are ours or the business's, never the Renter's:
  * slice 6 must send no "your payment failed" email and add no fee for one.
@@ -321,7 +321,7 @@ export const DEBIT_DISCONNECTED_CODE = "stripe_disconnected";
 export const OWN_FAILURE_CODES: ReadonlySet<string> = new Set([
   DEBIT_NOT_SENT_CODE,
   DEBIT_UNMATCHED_CODE,
-  DEBIT_DISCONNECTED_CODE,
+  STRIPE_DISCONNECTED_CODE,
 ]);
 
 /** What recovery does with a reserved debit Stripe's answer was never saved for. */
@@ -352,7 +352,7 @@ const DEBIT_FAILURE_TEXTS: Readonly<Record<string, string>> = {
   bank_account_restricted: "The bank account can't take debits",
   [DEBIT_NOT_SENT_CODE]: "Not sent to Stripe",
   [DEBIT_UNMATCHED_CODE]: "Needs checking in Stripe: it does not match our record",
-  [DEBIT_DISCONNECTED_CODE]:
+  [STRIPE_DISCONNECTED_CODE]:
     "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it as a payment",
 };
 const OVER_LIMIT_TEXT = "Over your Stripe direct-debit limit";

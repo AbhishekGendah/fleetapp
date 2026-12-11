@@ -325,9 +325,9 @@ export async function recordDebits(rentalId: string): Promise<void> {
 
 /**
  * The business's Stripe account as a disconnect leaves it, the rental's
- * debits still waiting closed for the business to check (the closing itself
- * is proven in the app's own tests); or connected again, so later tests
- * find Stripe ready.
+ * debits and bond payments still waiting closed for the business to check
+ * (the closing itself is proven in the app's own tests); or connected
+ * again, so later tests find Stripe ready.
  */
 export async function recordStripeDisconnected(
   rentalId: string,
@@ -344,7 +344,7 @@ export async function recordStripeDisconnected(
     if (isDisconnected) {
       await client.query(
         `UPDATE payments SET status = 'failed', failure_code = 'stripe_disconnected', settled_at = now()
-         WHERE rental_id = $1 AND status = 'pending' AND purpose <> 'bond'`,
+         WHERE rental_id = $1 AND status = 'pending'`,
         [rentalId],
       );
     }

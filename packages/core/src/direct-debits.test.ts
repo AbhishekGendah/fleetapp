@@ -3,11 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   bondPayableOnlineCents,
   bondToCollectCents,
+  bondUnconfirmedText,
   debitListTitle,
   directDebitState,
   isDirectDebitMissingForHandover,
   isOvertakenMandate,
   mandateStatusOf,
+  renterBondUnconfirmedText,
   STRIPE_ID_PATTERNS,
 } from "./direct-debits";
 
@@ -139,5 +141,32 @@ describe("what a debit is called in a list", () => {
         PERTH,
       ),
     ).toBe("One-off debit");
+  });
+});
+
+describe("bond that was being paid when Stripe was disconnected", () => {
+  it("tells the business to check it in Stripe and record it by hand if it was paid", () => {
+    const text = bondUnconfirmedText(500_00, true);
+    expect(text).toMatch(/^A bond payment of \$500\.00 through Stripe was under way/);
+    expect(text).toMatch(/If it was paid, record it here\.$/);
+  });
+
+  it("says to refund it in Stripe where the rental takes no bond by hand any more", () => {
+    expect(bondUnconfirmedText(500_00, false)).toMatch(
+      /If it was paid, refund it from your Stripe dashboard\.$/,
+    );
+  });
+
+  it("tells the Renter it could not be confirmed, never that it failed", () => {
+    const text = renterBondUnconfirmedText(500_00, "Perth Car Rentals");
+    expect(text).toBe(
+      "We could not confirm your bond payment of $500.00. Please contact Perth Car Rentals.",
+    );
+    expect(text).not.toMatch(/fail/i);
+  });
+
+  it("says nothing when there is none", () => {
+    expect(bondUnconfirmedText(0, true)).toBe("");
+    expect(renterBondUnconfirmedText(0, "Perth Car Rentals")).toBe("");
   });
 });

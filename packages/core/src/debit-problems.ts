@@ -12,13 +12,14 @@ export const DEBIT_PROBLEM_KINDS = [
   "paid_after_failed",
   "one_off_refused",
   "closed_on_disconnect",
+  "bond_closed_on_disconnect",
 ] as const;
 export type DebitProblemKind = (typeof DEBIT_PROBLEM_KINDS)[number];
 
 export interface DebitProblem {
   kind: DebitProblemKind;
   operatorId: string;
-  /** Our own ID for it: the payment's, or the rental's for a part that was never reserved. */
+  /** Our own ID for it: the payment's, the rental's for a part never reserved, or the Stripe page's row. */
   id: string;
 }
 
@@ -35,10 +36,16 @@ const DEBIT_PROBLEM_TEXTS: Readonly<Record<DebitProblemKind, string>> = {
     "had a one-off charge refused by the notice rule; the week's rent was still debited",
   closed_on_disconnect:
     "were still waiting when the business's Stripe account was disconnected and are closed as failed; the business is asked to check each in Stripe",
+  bond_closed_on_disconnect:
+    "were under way on Stripe's page when the business's Stripe account was disconnected and are closed; nothing was put on a bond, and the business is asked to check each in Stripe",
 };
 
-/** What is counted for each kind: debits, or rentals for a part never reserved. */
-const RENTAL_PROBLEMS: ReadonlySet<DebitProblemKind> = new Set(["one_off_refused"]);
+/** What is counted for a kind when it is not debits: rentals for a part never reserved, bond payments. */
+const COUNTED_THINGS: Readonly<Partial<Record<DebitProblemKind, string>>> = {
+  one_off_refused: "rentals",
+  bond_closed_on_disconnect: "bond payments",
+};
+const DEBITS = "debits";
 /** An alert lists this many IDs for a kind and counts the rest: the server logs have them all. */
 export const DEBIT_PROBLEM_IDS_SHOWN = 10;
 
@@ -52,7 +59,7 @@ export function debitProblemNotes(problems: readonly DebitProblem[]): string[] {
     if (ids.length === 0) {
       return [];
     }
-    const thing = RENTAL_PROBLEMS.has(kind) ? "rentals" : "debits";
+    const thing = COUNTED_THINGS[kind] ?? DEBITS;
     const shown = ids.slice(0, DEBIT_PROBLEM_IDS_SHOWN).join(", ");
     const more = ids.length - DEBIT_PROBLEM_IDS_SHOWN;
     const rest = more > 0 ? ` and ${more} more` : "";

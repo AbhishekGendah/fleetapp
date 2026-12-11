@@ -34,7 +34,7 @@ import type { DebitRead } from "../payments/payments-provider";
 import { NOTICE_OF_PLAN, PARTS_DEALT_WITH } from "./plan-notices";
 import { applyDebitRead, failReservedDebit, NOT_SENT, UNMATCHED } from "./debit-outcome";
 import { canMakeNewDebits, IS_DEBIT, stripeCustomerOf } from "./debit-queries";
-import { closeDisconnectedDebits } from "./disconnected-debits";
+import { closeDisconnectedPayments } from "../payments/disconnected-payments";
 import { reserveNoticedOwnDebits, reserveWeeklyDebit, type ReservedDebit } from "./debit-reserve";
 import { debitRoomOf } from "./debit-room";
 import { sendReservedDebit } from "./debit-send";
@@ -498,8 +498,9 @@ async function debitRentals(
 /**
  * What earlier runs left, finished for a business whose Stripe account is
  * still connected; null when it has none, or it was disconnected: Stripe
- * no longer answers for it, so its debits still waiting are closed for
- * the business to check (part 4 of the money fixes).
+ * no longer answers for it, so its debits and bond payments still waiting
+ * are closed for the business to check (part 4 of the money fixes;
+ * docs/plans/bond-at-stripe-disconnect.md).
  */
 async function earlierDebitsFinished(
   deps: PaymentDependencies,
@@ -508,7 +509,7 @@ async function earlierDebitsFinished(
 ): Promise<EarlierDebits | null> {
   const account = await loadPaymentAccount(deps.database, operatorId);
   if (account?.state === "disconnected") {
-    await closeDisconnectedDebits(deps, operatorId);
+    await closeDisconnectedPayments(deps, operatorId);
   }
   if (!account || account.state === "disconnected") {
     return null;
@@ -600,8 +601,8 @@ export async function followUpForOperator(
  *   finish (`left`, from the recorded runs: the businesses the latest one
  *   named, or every business with debits due when a nightly run was cut off
  *   before it could say);
- * - closes the debits still waiting on a Stripe account that was
- *   disconnected, in case one was missed when it happened.
+ * - closes the debits and bond payments still waiting on a Stripe account
+ *   that was disconnected, in case one was missed when it happened.
  * Most times it has nothing to do. Safe to run at any time and again:
  * nothing is debited twice (rule 20).
  */

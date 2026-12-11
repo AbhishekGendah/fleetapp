@@ -26,9 +26,9 @@ import {
   runDebitJob,
 } from "../src/lib/debits/debit-run";
 import {
-  closeDisconnectedDebits,
-  loadDisconnectedDebits,
-} from "../src/lib/debits/disconnected-debits";
+  closeDisconnectedPayments,
+  loadDisconnectedPayments,
+} from "../src/lib/payments/disconnected-payments";
 import { loadRentalDebitState } from "../src/lib/debits/rental-debits";
 import { listChargeTypes } from "../src/lib/ledger/charge-types";
 import { loadRentalLedger } from "../src/lib/ledger/ledger-queries";
@@ -1077,17 +1077,17 @@ describe("weekly debits", () => {
       ];
       expect(await closingsLogged()).toEqual([CLOSED_ONCE, CLOSED_ONCE]);
       // The business sees them in Settings → Payments, by car and Renter, never bank details.
-      const listed = await loadDisconnectedDebits(web.db, business.operatorId);
+      const listed = await loadDisconnectedPayments(web.db, business.operatorId);
       expect(listed.total).toBe(2);
-      expect(listed.debits.map((debit) => debit.id).sort()).toEqual(
+      expect(listed.payments.map((debit) => debit.id).sort()).toEqual(
         after.map((debit) => debit.id).sort(),
       );
-      expect(listed.debits[0]).toMatchObject({
+      expect(listed.payments[0]).toMatchObject({
         amountCents: RENT_CENTS,
         purpose: "scheduled_debit",
       });
-      expect(await loadDisconnectedDebits(web.db, otherActor.operatorId)).toEqual({
-        debits: [],
+      expect(await loadDisconnectedPayments(web.db, otherActor.operatorId)).toEqual({
+        payments: [],
         total: 0,
       });
 
@@ -1179,9 +1179,9 @@ describe("weekly debits", () => {
         id: unsent[0]!.id,
       });
       // The close-out then closes only the one Stripe did make.
-      await closeDisconnectedDebits(depsAt(new Date()), business.operatorId);
-      const listed = await loadDisconnectedDebits(web.db, business.operatorId);
-      expect(listed.debits.map((debit) => debit.id)).toEqual(
+      await closeDisconnectedPayments(depsAt(new Date()), business.operatorId);
+      const listed = await loadDisconnectedPayments(web.db, business.operatorId);
+      expect(listed.payments.map((debit) => debit.id)).toEqual(
         debits.filter((debit) => debit.stripePaymentIntentId !== null).map((debit) => debit.id),
       );
     });
@@ -1189,7 +1189,7 @@ describe("weekly debits", () => {
     it("never closes a debit of a business still connected", async () => {
       const { rentalId } = await rentalOut();
       await runAt(new Date());
-      expect(await closeDisconnectedDebits(depsAt(new Date()), actor.operatorId)).toBe(0);
+      expect(await closeDisconnectedPayments(depsAt(new Date()), actor.operatorId)).toBe(0);
       expect((await onlyDebit(rentalId)).status).toBe("pending");
     });
   });

@@ -79,8 +79,13 @@ export function debitListTitle(
 export const CHECKOUT_PURPOSES = ["direct_debit", "bond"] as const;
 export type CheckoutPurpose = (typeof CHECKOUT_PURPOSES)[number];
 
-/** A visit to Stripe's page we opened: still open, finished by the Renter, or expired. */
-export const CHECKOUT_STATUSES = ["open", "complete", "expired"] as const;
+/**
+ * A visit to Stripe's page we opened: still open, finished by the Renter,
+ * expired, or cut off: the business's Stripe account was disconnected
+ * while it was open, or finished with no payment recorded yet, so we never
+ * heard how it ended (docs/plans/bond-at-stripe-disconnect.md).
+ */
+export const CHECKOUT_STATUSES = ["open", "complete", "expired", "disconnected"] as const;
 export type CheckoutStatus = (typeof CHECKOUT_STATUSES)[number];
 
 /**
@@ -153,6 +158,33 @@ export const BANK_DEBIT_CLEARING_TEXT = "up to 3 business days";
 export function bondOnItsWayText(onItsWayCents: number): string {
   return onItsWayCents > 0
     ? `${formatCents(onItsWayCents)} is on its way by bank debit (it clears in ${BANK_DEBIT_CLEARING_TEXT}).`
+    : "";
+}
+
+/** How a bond payment closed because Stripe was disconnected reads in the rental's list, in place of its status. */
+export const BOND_PAYMENT_DISCONNECTED_TEXT =
+  "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it as bond received";
+
+/**
+ * What the business is told about bond that was being paid through Stripe
+ * when its account was disconnected (docs/plans/bond-at-stripe-disconnect.md):
+ * we never heard how it ended, so it is theirs to check. A rental that is
+ * closed or cancelled takes no bond by hand, so there it is refunded in Stripe.
+ */
+export function bondUnconfirmedText(unconfirmedCents: number, canRecordByHand: boolean): string {
+  if (unconfirmedCents <= 0) {
+    return "";
+  }
+  const whatToDo = canRecordByHand
+    ? "If it was paid, record it here."
+    : "If it was paid, refund it from your Stripe dashboard.";
+  return `A bond payment of ${formatCents(unconfirmedCents)} through Stripe was under way when Stripe was disconnected, so we never heard how it ended. Check it in your Stripe dashboard. ${whatToDo}`;
+}
+
+/** The same, as the Renter is told: never that it failed, which we do not know. */
+export function renterBondUnconfirmedText(unconfirmedCents: number, operatorName: string): string {
+  return unconfirmedCents > 0
+    ? `We could not confirm your bond payment of ${formatCents(unconfirmedCents)}. Please contact ${operatorName}.`
     : "";
 }
 

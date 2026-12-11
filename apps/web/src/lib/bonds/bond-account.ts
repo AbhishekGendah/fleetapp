@@ -10,7 +10,7 @@ import { bondMovements } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
-import { bondOnItsWayCents } from "./bond-on-its-way";
+import { bondOnItsWayCents, bondUnconfirmedCents } from "./bond-on-its-way";
 
 /** Bond can be taken until the rental is closed or cancelled. */
 export const BOND_OPEN_STATUSES: ReadonlySet<string> = new Set([
@@ -48,6 +48,11 @@ export interface BondAccount {
   owingCents: number;
   /** Paid through Stripe but not in yet (a bank debit clearing): never counted as held. */
   onItsWayCents: number;
+  /**
+   * Being paid through Stripe when its account was disconnected, so we never
+   * heard how it ended: the business's to check, counted as nothing here.
+   */
+  unconfirmedCents: number;
   /** What can still be recorded by hand: owing, less what is on its way (review A5-2). */
   toReceiveByHandCents: number;
   reversibleIds: ReadonlySet<string>;
@@ -114,19 +119,28 @@ export async function selectBondMovements(
     .orderBy(asc(bondMovements.occurredOn), asc(bondMovements.createdAt));
 }
 
+/** What Stripe has of a rental's bond that is not on the bond itself: on its way, or never confirmed. */
+interface BondViaStripe {
+  onItsWayCents: number;
+  unconfirmedCents: number;
+}
+const NOTHING_VIA_STRIPE: BondViaStripe = { onItsWayCents: 0, unconfirmedCents: 0 };
+
 /** Works out what is held and owing from the entries (rule 11's approach): never stored. */
 export function bondAccountOf(
   movements: BondMovementRow[],
   requiredCents: number,
-  onItsWayCents = 0,
+  viaStripe: BondViaStripe = NOTHING_VIA_STRIPE,
 ): BondAccount {
   const heldCents = bondHeldCents(movements);
   const owingCents = bondOwingCents(requiredCents, heldCents);
+  const { onItsWayCents, unconfirmedCents } = viaStripe;
   return {
     movements,
     heldCents,
     owingCents,
     onItsWayCents,
+    unconfirmedCents,
     toReceiveByHandCents: Math.max(owingCents - onItsWayCents, 0),
     reversibleIds: reversibleBondMovementIds(movements),
   };
@@ -138,11 +152,12 @@ export async function bondAccountIn(
   operatorId: string,
   rental: { id: string; bondCents: number },
 ): Promise<BondAccount> {
-  const [movements, onItsWayCents] = await Promise.all([
+  const [movements, onItsWayCents, unconfirmedCents] = await Promise.all([
     selectBondMovements(tx, operatorId, rental.id),
     bondOnItsWayCents(tx, operatorId, rental.id),
+    bondUnconfirmedCents(tx, operatorId, rental.id),
   ]);
-  return bondAccountOf(movements, rental.bondCents, onItsWayCents);
+  return bondAccountOf(movements, rental.bondCents, { onItsWayCents, unconfirmedCents });
 }
 
 export async function loadBondAccount(
