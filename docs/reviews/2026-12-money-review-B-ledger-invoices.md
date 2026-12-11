@@ -12,7 +12,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] B4. GST
 - [x] B5. Invoices and documents
 - [x] B6. Bonds
-- [ ] B7. One-off charges and notices
+- [x] B7. One-off charges and notices
 - [ ] B8. Tenancy and records
 - [ ] B9. Findings, checkers, test gaps
 - [ ] B10. Summary and finish
@@ -435,3 +435,49 @@ Existing tests: `packages/db/test/bonds.test.ts` (4),
 4. **A deduction is two entries in two accounts** (bond "deducted", ledger
    "payment" or similar). Slice 7 must write both in one transaction
    under the rental lock, or the bond and the ledger can disagree.
+
+## B7. One-off charges and notices
+
+Read: migrations 0064 and 0065 (the guards), `apps/web/src/lib/billing/charge-notices.ts`,
+`charge-notice-run.ts`, `ledger/ledger-records.ts`, the plan
+docs/plans/one-off-charge-notice.md. Review A already triaged this
+area's 23 known leftovers; this step re-checks the money rules only.
+Existing tests: `packages/db/test/one-off-notice.test.ts` and
+`apps/web/test/one-off-notice.test.ts` (39 tests between them, with the
+weekly debit tests); all pass.
+
+### How it works
+
+A one-off charge (cleaning, damage, a fee: any charge that is not for a
+rent period) gets its own invoice at once. That invoice is always
+emailed. The email is the Renter's notice: it states the amount and the
+first day it can be debited, at least 3 days on (more if the rental's own
+settings say so). Only then may a debit include it.
+
+### The questions in the brief
+
+| Question | Answer |
+| --- | --- |
+| Can a one-off charge be debited before its notice date? | No. The database refuses a debit part for a one-off charge unless a notice exists for the plan as it stands, and the debit's day (on the business's own calendar) is on or after the notice date (`0065_debit_parts_left_out.sql:60-70`). The app checks first; the database is the backstop. Tested: refused with no notice, a day early, after it lapsed, and when dated ahead. |
+| Can it be debited with no notice at all? | No, same guard. If the email fails or the Renter has no email, there is no notice and no debit; the nightly run tries the email again, twice, then asks the business. |
+| Can the notice be backdated? | No. The database takes the email's send time only from the last hour, and counts the days itself from that time on the business's calendar (`0064:65-97`). Fewer than 3 days is refused whatever the settings say. |
+| Can two notices exist? | Yes, as history: notices are add-only. A plan points at one current notice. A new one is given when the old lapses (7 days after its date) or the plan changes; the old one stays on record and no longer counts. Recording a notice and changing the plan at the same moment was tested in both orders. |
+| What if the plan changes after the notice? | Any change of plan or number of weeks clears the notice in the database itself (`0064:131-139`), so the changed plan cannot be debited on the old email. Once any part is in a debit the plan can no longer change. |
+| Can the charge's amount or date change after the notice? | No: a ledger line never changes (B1). The only move is to reverse the charge, after which nothing is owing on it and it is not debited. |
+| Timezone | Notice days and the debit's day are both counted on the business's calendar, in the database. Tested with a moment that is one day in UTC and another in the business's zone. |
+| Does rent need a notice? | No: a line for a rent period (including a correction to rent) is debited as rent, as the direct debit agreement says. Tested. |
+
+### What I noticed
+
+- **A one-off charge with no invoice is never debited.** That is the
+  right way to fail, and it is what happens to every later one-off charge
+  on a rental hit by **B-01**: no invoice, so no email, so no notice, so
+  no debit, and nothing tells the business why.
+- **A hand charge's date is free** (B-04). The notice rules do not use
+  that date at all, so a charge dated far in the past is not debited any
+  sooner. Good.
+- `loadChargeNotices` reads today's date from the server clock directly
+  (`charge-notice-run.ts:126`) and `waiveDailyRate` likewise
+  (`ledger/daily-rate-waiver.ts:104`), where the rest of the money code is
+  handed the time. It makes those two harder to test at a date boundary;
+  no wrong money found. Note B-12.
