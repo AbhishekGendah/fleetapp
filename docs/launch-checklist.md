@@ -386,8 +386,8 @@ Before the first real business:
 
 From docs/reviews/2026-12-money-review-B-ledger-invoices.md (a review only;
 nothing was changed). B-01, B-02 and B-08 were then fixed
-(docs/plans/credit-taken-back-and-document-catch-up.md, 11 Dec, on branch
-`ccr-46704b59-jjyhfo` until merged).
+(docs/plans/credit-taken-back-and-document-catch-up.md, merged into main
+11 Dec).
 
 Before slice 6 is built:
 

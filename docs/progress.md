@@ -1629,9 +1629,11 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
 
 - **A credit taken back, and the nightly paperwork (11 Dec)**
   (docs/plans/credit-taken-back-and-document-catch-up.md, approved by
-  Abhi 11 Dec with database update 0070; on branch
-  `ccr-46704b59-jjyhfo`, **not yet merged into main**, so not on the dev
-  site). Fixes B-01, B-02 and B-08 of money review B.
+  Abhi 11 Dec with database update 0070). Built and reviewed on branch
+  `ccr-46704b59-jjyhfo`, then merged into main on 11 Dec 2026 (Abhi:
+  "Yes"). GitHub's checks and "Migrate and deploy" both passed, so
+  database update 0070 has run on the dev database and the fix is on the
+  dev site. Fixes B-01, B-02 and B-08 of money review B.
   - Part 1 (B-01): a credit reversed after its credit note now gets an
     invoice for the same amount and GST, naming the credit and its
     credit note; the rental's later documents are no longer stuck.
@@ -1775,11 +1777,10 @@ generator needs Abhi's say-so.
 
 ## Open items
 
-- From money review B (11 Dec): B-01, B-02 and B-08 are fixed on branch
-  `ccr-46704b59-jjyhfo` (see Done) and **wait for Abhi's say-so to merge
-  into main**; database update 0070 runs on the dev database when that
-  happens. After the merge, **for Abhi:** try O-588, O-326, O-327 and
-  O-328 in the test checklist. Still **for Abhi to decide:** (1) fix
+- From money review B (11 Dec): B-01, B-02 and B-08 are fixed, merged
+  into main and live on the dev site (see Done). **For Abhi:** try
+  O-588, O-326, O-327 and O-328 in the test checklist. Still **for Abhi
+  to decide:** (1) fix
   Overdue (B-03, B-05) as its own piece before slice 6 (recommended);
   (2) whether a charge may be dated in the future (B-04; recommended
   no). The rest (B-06, B-10, B-11, what the fix left open, and the

@@ -2,8 +2,8 @@
 
 **Status: approved by Abhi 11 Dec 2026 ("Yes"), including database
 update 0070. Built and reviewed the same day on branch
-`ccr-46704b59-jjyhfo`; not yet merged into main. See "As built" and
-"Review" at the end.**
+`ccr-46704b59-jjyhfo`, then merged into main (Abhi: "Yes"); update 0070
+has run on the dev database. See "As built" and "Review" at the end.**
 Fixes findings B-01, B-02 and B-08 of
 docs/reviews/2026-12-money-review-B-ledger-invoices.md.
 
