@@ -1744,8 +1744,10 @@ generator needs Abhi's say-so.
 ## Open items
 
 - From money review B (11 Dec), nothing built yet: **for Abhi to
-  decide** (1) fix B-01 and B-02 now, before slice 6 (recommended; needs
-  a plan and a database update); (2) fix Overdue (B-03, B-05) as its own
+  decide** (1) fix B-01 and B-02 now, before slice 6: Abhi said yes
+  (11 Dec), and the plan is written and **waits for his approval**:
+  docs/plans/credit-taken-back-and-document-catch-up.md (three parts,
+  with B-08; database update 0070); (2) fix Overdue (B-03, B-05) as its own
   piece before slice 6 (recommended); (3) whether a charge may be dated
   in the future (B-04; recommended no). The rest (B-06, B-08, B-10,
   B-11, and the slice 7 notes B-07 and B-09) is on
