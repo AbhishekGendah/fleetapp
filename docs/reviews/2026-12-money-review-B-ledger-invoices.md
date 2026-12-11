@@ -13,7 +13,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] B5. Invoices and documents
 - [x] B6. Bonds
 - [x] B7. One-off charges and notices
-- [ ] B8. Tenancy and records
+- [x] B8. Tenancy and records
 - [ ] B9. Findings, checkers, test gaps
 - [ ] B10. Summary and finish
 
@@ -72,7 +72,7 @@ apps never use) is refused:
   tables (docs/runbooks/database-roles.md).
 
 Existing tests prove the same from the outside
-(packages/db/test/append-only.test.ts: 7 tests, all pass): the app login
+(packages/db/test/append-only.test.ts: 15 tests, all pass): the app login
 is refused an update and a delete, and so is a connection that grants do
 not stop.
 
@@ -459,7 +459,7 @@ settings say so). Only then may a debit include it.
 | Question | Answer |
 | --- | --- |
 | Can a one-off charge be debited before its notice date? | No. The database refuses a debit part for a one-off charge unless a notice exists for the plan as it stands, and the debit's day (on the business's own calendar) is on or after the notice date (`0065_debit_parts_left_out.sql:60-70`). The app checks first; the database is the backstop. Tested: refused with no notice, a day early, after it lapsed, and when dated ahead. |
-| Can it be debited with no notice at all? | No, same guard. If the email fails or the Renter has no email, there is no notice and no debit; the nightly run tries the email again, twice, then asks the business. |
+| Can it be debited with no notice at all? | No, same guard. If the email fails or the Renter has no email, there is no notice and no debit; the nightly run tries the email once more, then asks the business. |
 | Can the notice be backdated? | No. The database takes the email's send time only from the last hour, and counts the days itself from that time on the business's calendar (`0064:65-97`). Fewer than 3 days is refused whatever the settings say. |
 | Can two notices exist? | Yes, as history: notices are add-only. A plan points at one current notice. A new one is given when the old lapses (7 days after its date) or the plan changes; the old one stays on record and no longer counts. Recording a notice and changing the plan at the same moment was tested in both orders. |
 | What if the plan changes after the notice? | Any change of plan or number of weeks clears the notice in the database itself (`0064:131-139`), so the changed plan cannot be debited on the old email. Once any part is in a debit the plan can no longer change. |
@@ -481,3 +481,58 @@ settings say so). Only then may a debit include it.
   (`ledger/daily-rate-waiver.ts:104`), where the rest of the money code is
   handed the time. It makes those two harder to test at a date boundary;
   no wrong money found. Note B-12.
+
+## B8. Tenancy and records (rules 1, 2, 5, 19)
+
+Checked two ways: the catalogue of a throwaway database built from the
+real update files (as in B1), and the code of every money query.
+Existing tests: `packages/db/test/tenant-isolation.test.ts` (10),
+`schema-guards.test.ts` (10), `admin-app-rights.test.ts` (3),
+`role-check.test.ts` (5), plus the "keeps it from other Operators and the
+admin app" test in each of the ledger, bonds, billing and notice files;
+all pass.
+
+### The checklist
+
+| Check | Result |
+| --- | --- |
+| Every money table has `operator_id`, never empty | Yes: ledger lines, bond movements, billing documents and their lines, document numbering, issued documents, charge types, debit plans, notices and items. (The one table in the whole database where it may be empty is Stripe's raw event list, covered in review A.) |
+| The per-business lock is on **and forced** | Yes for every table that has an `operator_id`: the catalogue lists none where it is off or not forced. |
+| The lock's rule | One rule per table for the business app: the row's business must be the business set for this transaction, for reading and for adding. |
+| Links between money rows carry the business too | Yes. A ledger line's rental, charge type, damage record and the line it reverses; a document's rental, its PDF record and the invoice it corrects; a document line's document and ledger line; a bond entry's rental, payment and the entry it reverses; a notice's plan, rental and PDF: each is tied by id **and** business (and rental where it applies), so a row can never point into another business. |
+| The Admin logins | Granted nothing on any money table. On the activity log they may add rows (as Admin only) and read six plain columns (who, what kind of thing, when), never the details. So Admin cannot read a Renter's money. |
+| Narrow "which businesses have work" functions | The nightly jobs learn only business ids from functions that run with the owner's rights (`operators_with_rent_due`, `operators_with_unbilled_lines`, `operators_with_charge_notices_due`); each returns ids and nothing else, and only the business app may call them. Then each business is done in its own transaction with its own business set (rule 3). |
+| Activity log | Every writer I read logs in the same transaction as the change: a ledger line (kind and amount only, no description, rule 7), a bond entry, a document, a notice, a numbering or charge type change, with the right actor (User for hand entries, system for the nightly runs and Stripe's news). |
+
+### What is weaker than the rulebook
+
+Rule 1 says every query names the business from the session. These do
+not; they pick a row by its id alone and rely on the database's lock
+(the second layer) to keep businesses apart:
+
+- `apps/web/src/lib/ledger/charge-types.ts:163` and `:196-198` (the
+  update; the read just before it does name the business);
+- `ledger/daily-rate-waiver.ts:112`;
+- `billing/charge-notices.ts:336` (pointing a plan at its notice);
+- `contracts/issued-documents.ts:220` (the rental lock taken when a PDF
+  is recorded);
+- and, from review A and the 11 Dec note, look-ups in
+  `payments/renter-payment-records.ts:262, 404, 413, 480, 503, 516` and
+  `debits/debit-outcome.ts:121, 224, 271`, `debits/debit-pause.ts:32, 43`,
+  `debits/debit-plans.ts:170`.
+
+In every case the row was found a moment earlier by a query that did
+name the business, or the lock would refuse it anyway, so I found no way
+to cross businesses. But it is one layer where the rule asks for two.
+Finding **B-06** (Low), the same family as A-06.
+
+Two smaller points, both Notes (B-12):
+
+- "Who made this" links (`created_by_user_id` on ledger lines and bond
+  entries, and the like on documents and notices) point at the User by id
+  only, not id and business. The id always comes from the signed-in
+  session, so it cannot be another business's User in practice.
+- The database's "a number taken must be used" guard allows a document
+  to carry any number below the counter, including one below the
+  business's starting number. The app never does this, and the unique
+  rule stops a repeat.
