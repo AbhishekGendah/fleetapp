@@ -1,9 +1,9 @@
 import { daysBetween } from "./calendar-dates";
 import {
-  owingChargesWith,
-  type ChargeShare,
+  owingChargesBeyond,
   type DatedLedgerLine,
   type DirectedMoney,
+  type MoneyToCome,
 } from "./ledger";
 
 /**
@@ -34,9 +34,10 @@ export interface DebitStanding {
   directed: readonly DirectedMoney[];
   /**
    * Money that is not due yet, each for its own charges: a debit on its way
-   * at the bank, or one the Renter was told of whose day has not passed.
+   * at the bank, and what is booked for a debit the Renter was told of
+   * whose day has not passed.
    */
-  notDue: readonly ChargeShare[];
+  toCome: MoneyToCome;
   /** The charges a debit failed for: what is late on them is overdue at once. */
   failedChargeIds: ReadonlySet<string>;
 }
@@ -48,7 +49,11 @@ export interface RentalStanding {
 }
 
 /** A rental with no direct debits at all: every charge follows the grace days alone. */
-export const NO_DEBITS: DebitStanding = { directed: [], notDue: [], failedChargeIds: new Set() };
+export const NO_DEBITS: DebitStanding = {
+  directed: [],
+  toCome: { onItsWay: [], booked: [] },
+  failedChargeIds: new Set(),
+};
 
 /** A charge with money late on it: owing, and not covered by a debit on its way or still to come. */
 export interface LateCharge {
@@ -62,37 +67,18 @@ export interface LateCharge {
 /**
  * The charges with money late on them, oldest first: what is owing on each
  * (a debit's money counts against its own charges, everything else against
- * the oldest: `owingChargesWith`), less what is not due yet for it.
+ * the oldest), beyond what is still to come for it (`owingChargesBeyond`).
  */
 export function lateCharges(
   lines: readonly DatedLedgerLine[],
   debits: DebitStanding,
 ): LateCharge[] {
-  const owing = owingChargesWith(lines, debits.directed);
-  const left = new Map(owing.map((charge) => [charge.id, charge.owingCents]));
-  for (const share of debits.notDue) {
-    let cents = share.amountCents;
-    for (const chargeId of share.chargeIds) {
-      const covered = Math.min(left.get(chargeId) ?? 0, cents);
-      if (covered > 0) {
-        left.set(chargeId, (left.get(chargeId) ?? 0) - covered);
-        cents -= covered;
-      }
-    }
-  }
-  return owing.flatMap((charge) => {
-    const lateCents = left.get(charge.id) ?? 0;
-    return lateCents > 0
-      ? [
-          {
-            id: charge.id,
-            effectiveOn: charge.effectiveOn,
-            lateCents,
-            hasFailedDebit: debits.failedChargeIds.has(charge.id),
-          },
-        ]
-      : [];
-  });
+  return owingChargesBeyond(lines, debits.directed, debits.toCome).map((charge) => ({
+    id: charge.id,
+    effectiveOn: charge.effectiveOn,
+    lateCents: charge.owingCents,
+    hasFailedDebit: debits.failedChargeIds.has(charge.id),
+  }));
 }
 
 /**

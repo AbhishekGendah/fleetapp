@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { todayInTimeZone } from "./calendar-dates";
-import type { DatedLedgerLine } from "./ledger";
+import type { ChargeShare, DatedLedgerLine, MoneyToCome } from "./ledger";
 import {
   daysLateText,
   DEFAULT_PAYMENT_GRACE_DAYS,
@@ -166,11 +166,13 @@ describe("overdue", () => {
 describe("overdue with direct debits", () => {
   const debits = (changes: Partial<DebitStanding>): DebitStanding => ({ ...NO_DEBITS, ...changes });
   const share = (amountCents: number, ...chargeIds: string[]) => ({ chargeIds, amountCents });
+  const atTheBank = (...shares: ChargeShare[]): MoneyToCome => ({ onItsWay: shares, booked: [] });
+  const bookedFor = (...shares: ChargeShare[]): MoneyToCome => ({ onItsWay: [], booked: shares });
 
   it("is not overdue while the week's debit is on its way, and is the day it fails", () => {
     // Week of Fri 4 Dec, debited that night; the bank answers on Wed 9 Dec.
     const lines = [line("week", "charge", RENT, "2026-12-04")];
-    const onItsWay = debits({ notDue: [share(RENT, "week")] });
+    const onItsWay = debits({ toCome: atTheBank(share(RENT, "week")) });
     const failed = debits({ failedChargeIds: new Set(["week"]) });
 
     expect(overdueOf(lines, "2026-12-07", GRACE_DAYS, NO_DEBITS)?.daysLate).toBe(3);
@@ -218,7 +220,7 @@ describe("overdue with direct debits", () => {
 
   it("shows only the late part when some of a charge is on its way", () => {
     const lines = [line("repair", "charge", 400_00, "2026-11-01")];
-    const standing = debits({ notDue: [share(150_00, "repair")] });
+    const standing = debits({ toCome: atTheBank(share(150_00, "repair")) });
 
     expect(overdueOf(lines, "2026-11-10", GRACE_DAYS, standing)).toMatchObject({
       overdueCents: 250_00,
@@ -233,10 +235,10 @@ describe("overdue with direct debits", () => {
       line("part-1", "payment", 100_00, "2026-11-06"),
     ];
     const cleared = { lineId: "part-1", shares: [share(100_00, "repair")] };
-    const asAgreed = debits({ directed: [cleared], notDue: [share(300_00, "repair")] });
+    const asAgreed = debits({ directed: [cleared], toCome: bookedFor(share(300_00, "repair")) });
     const secondFailed = debits({
       directed: [cleared],
-      notDue: [share(200_00, "repair")],
+      toCome: bookedFor(share(200_00, "repair")),
       failedChargeIds: new Set(["repair"]),
     });
 
@@ -259,20 +261,47 @@ describe("overdue with direct debits", () => {
     expect(overdueOf(lines, "2026-12-11", GRACE_DAYS, failed)).toBeNull();
   });
 
-  it("follows the grace days again once a debit's money is taken back", () => {
-    // The debit cleared and was then lost to a dispute: the reversal leaves the week owing.
+  it("makes a week owing again from its own date when the bank takes its debit back", () => {
+    // The debit cleared on 9 Dec and was lost to a dispute on 20 Dec. The bank's take-back is
+    // a refund line of its own day; the debit's money counts against that line first.
     const lines = [
       line("week", "charge", RENT, "2026-12-04"),
       line("paid", "payment", RENT, "2026-12-09"),
-      line("taken-back", "reversal", RENT, "2026-12-20", "paid"),
+      line("taken-back", "refund", RENT, "2026-12-20"),
     ];
-    const standing = debits({ directed: [{ lineId: "paid", shares: [share(RENT, "week")] }] });
+    const paidForWeek = { lineId: "paid", shares: [share(RENT, "week")] };
+    const takenBack = {
+      lineId: "paid",
+      shares: [share(RENT, "taken-back"), share(RENT, "week")],
+    };
 
-    expect(overdueOf(lines, "2026-12-20", GRACE_DAYS, standing)).toEqual({
+    // Read as paying the week, the take-back would start its own grace days on 20 Dec.
+    expect(
+      overdueOf(lines, "2026-12-20", GRACE_DAYS, debits({ directed: [paidForWeek] })),
+    ).toBeNull();
+    expect(overdueOf(lines, "2026-12-20", GRACE_DAYS, debits({ directed: [takenBack] }))).toEqual({
       overdueCents: RENT,
       daysLate: 16,
       oldestDueOn: "2026-12-04",
     });
+  });
+
+  it("takes the newest charge's money first when the bank takes back part of a debit", () => {
+    // One debit for the week and a cleaning charge; the bank takes $50.00 of it back.
+    const lines = [
+      line("week", "charge", RENT, "2026-12-04"),
+      line("cleaning", "charge", 50_00, "2026-12-04"),
+      line("paid", "payment", RENT + 50_00, "2026-12-09"),
+      line("taken-back", "refund", 50_00, "2026-12-20"),
+    ];
+    const takenBack = {
+      lineId: "paid",
+      shares: [share(50_00, "taken-back"), share(RENT, "week"), share(50_00, "cleaning")],
+    };
+
+    expect(lateCharges(lines, debits({ directed: [takenBack] }))).toEqual([
+      { id: "cleaning", effectiveOn: "2026-12-04", lateCents: 50_00, hasFailedDebit: false },
+    ]);
   });
 
   it("covers a rent week and its corrections with the week's one debit", () => {
@@ -280,22 +309,75 @@ describe("overdue with direct debits", () => {
       line("week", "charge", RENT, "2026-12-04"),
       line("rate-rise", "charge", 20_00, "2026-12-04"),
     ];
-    const standing = debits({ notDue: [share(370_00, "week", "rate-rise")] });
+    const standing = debits({ toCome: atTheBank(share(370_00, "week", "rate-rise")) });
 
     expect(overdueOf(lines, "2026-12-10", GRACE_DAYS, standing)).toBeNull();
   });
 
   it("never counts more as not due than is owing on the charge it is for", () => {
-    // A debit on its way for a week already paid by hand does not hide another charge's arrears.
+    // A debit on its way for more than its week owes does not hide another charge's arrears.
     const lines = [
       line("old", "charge", 80_00, "2026-11-01"),
       line("week", "charge", RENT, "2026-12-04"),
     ];
-    const standing = debits({ notDue: [share(RENT + 80_00, "week")] });
+    const standing = debits({ toCome: atTheBank(share(RENT + 80_00, "week")) });
 
     expect(overdueOf(lines, "2026-12-10", GRACE_DAYS, standing)).toMatchObject({
       overdueCents: 80_00,
       oldestDueOn: "2026-11-01",
+    });
+  });
+
+  it("sets money on its way aside for its own charge, so money paid by hand reaches the charge it is for", () => {
+    // The week's debit is at the bank; a towing invoice is paid by transfer meanwhile.
+    const lines = [
+      line("week", "charge", RENT, "2026-12-04"),
+      line("towing", "charge", 200_00, "2026-12-05"),
+      line("transfer", "payment", 200_00, "2026-12-05"),
+    ];
+    const pending = debits({ toCome: atTheBank(share(RENT, "week")) });
+    const cleared = debits({ directed: [{ lineId: "debit", shares: [share(RENT, "week")] }] });
+    const onceCleared = [...lines, line("debit", "payment", RENT, "2026-12-09")];
+
+    // Oldest-first alone would spend the transfer on the week and call the towing late.
+    expect(overdueOf(lines, "2026-12-08", GRACE_DAYS, pending)).toBeNull();
+    expect(overdueOf(onceCleared, "2026-12-09", GRACE_DAYS, cleared)).toBeNull();
+  });
+
+  it("still shows what a payment by hand left unpaid while a debit is on its way", () => {
+    const lines = [
+      line("week", "charge", RENT, "2026-12-04"),
+      line("towing", "charge", 200_00, "2026-12-05"),
+      line("transfer", "payment", 120_00, "2026-12-05"),
+    ];
+    const pending = debits({ toCome: atTheBank(share(RENT, "week")) });
+
+    expect(overdueOf(lines, "2026-12-08", GRACE_DAYS, pending)).toEqual({
+      overdueCents: 80_00,
+      daysLate: 3,
+      oldestDueOn: "2026-12-05",
+    });
+  });
+
+  it("counts money paid by hand before a booked debit, as the debit run will when it sizes it", () => {
+    // $400.00 over four debits, one cleared, three booked; a later $80.00 invoice paid in cash.
+    const lines = [
+      line("repair", "charge", 400_00, "2026-11-01"),
+      line("part-1", "payment", 100_00, "2026-11-06"),
+      line("towing", "charge", 80_00, "2026-12-05"),
+      line("cash", "payment", 80_00, "2026-12-05"),
+    ];
+    const standing = debits({
+      directed: [{ lineId: "part-1", shares: [share(100_00, "repair")] }],
+      toCome: bookedFor(share(300_00, "repair")),
+    });
+
+    // The cash pays the oldest charge (the repair), so its debits will take $80.00 less and
+    // nothing will collect the towing: it is the one that needs chasing.
+    expect(overdueOf(lines, "2026-12-08", GRACE_DAYS, standing)).toEqual({
+      overdueCents: 80_00,
+      daysLate: 3,
+      oldestDueOn: "2026-12-05",
     });
   });
 
@@ -322,7 +404,7 @@ describe("overdue with direct debits", () => {
       line("week-2", "charge", RENT, "2026-03-08"),
     ];
     const standing = debits({
-      notDue: [share(RENT, "week-2")],
+      toCome: atTheBank(share(RENT, "week-2")),
       failedChargeIds: new Set(["week-1"]),
     });
 

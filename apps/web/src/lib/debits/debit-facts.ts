@@ -21,6 +21,18 @@ import { alias, type PgColumn } from "drizzle-orm/pg-core";
 /** Which rentals to read: these, or every rental of the business. */
 export type RentalScope = readonly string[] | "every_rental";
 
+/**
+ * Past this many rentals the whole business is read instead: each rental
+ * named is one more value sent with every read, and an export of every
+ * Renter names every rental.
+ */
+export const MOST_RENTALS_READ_BY_ID = 1000;
+
+/** The scope that reads these rentals: by name, or the whole business when they are very many. */
+export function rentalScopeOf(rentalIds: readonly string[]): RentalScope {
+  return rentalIds.length > MOST_RENTALS_READ_BY_ID ? "every_rental" : rentalIds;
+}
+
 /** The scope as a condition on a table's own rental column. */
 export function inRentalScope(rentalId: PgColumn, scope: RentalScope): SQL | undefined {
   return scope === "every_rental" ? undefined : inArray(rentalId, [...scope]);
@@ -34,6 +46,8 @@ export interface DebitLedgerLine extends DatedLedgerLine {
 
 /** One part of a debit: the charge it is recorded against, what was asked for it, and what came of the debit. */
 export interface DebitPartRow {
+  /** The debit it is part of; none for a part left out of its debit. */
+  paymentId: string | null;
   ledgerLineId: string;
   amountCents: number;
   /** The debit's state; none for a part left out of its debit (nothing was asked). */
@@ -42,15 +56,21 @@ export interface DebitPartRow {
 
 /** One part of a debit that cleared: the payment line its money came in on, and the charge it was for. */
 interface ClearedPart {
+  paymentId: string;
   paymentLineId: string;
   chargeId: string;
   amountCents: number;
 }
 
-/** A dispute the business won: the line that gave the money back, and the line that had taken it. */
-interface WonDispute {
-  wonLineId: string;
+/**
+ * A dispute over a debit: the line that took the money back, the payment
+ * line the debit's money had come in on, and the line that gave the money
+ * back if the business won.
+ */
+interface Dispute {
   lostLineId: string;
+  paymentLineId: string | null;
+  wonLineId: string | null;
 }
 
 export interface RentalDebitFacts {
@@ -58,11 +78,11 @@ export interface RentalDebitFacts {
   lines: DebitLedgerLine[];
   parts: DebitPartRow[];
   clearedParts: ClearedPart[];
-  wonDisputes: WonDispute[];
+  disputes: Dispute[];
 }
 
 /** A rental nothing was ever charged on. */
-const NO_FACTS: RentalDebitFacts = { lines: [], parts: [], clearedParts: [], wonDisputes: [] };
+const NO_FACTS: RentalDebitFacts = { lines: [], parts: [], clearedParts: [], disputes: [] };
 
 /**
  * The lines, oldest first: by the day each counts from, then in the order
@@ -95,6 +115,7 @@ export async function selectDebitParts(
   return tx
     .select({
       rentalId: debitItems.rentalId,
+      paymentId: debitItems.paymentId,
       ledgerLineId: debitItems.ledgerLineId,
       amountCents: debitItems.amountCents,
       status: payments.status,
@@ -112,6 +133,7 @@ function selectClearedParts(tx: AnyTransaction, operatorId: string, scope: Renta
   return tx
     .select({
       rentalId: paymentLedgerLines.rentalId,
+      paymentId: paymentLedgerLines.paymentId,
       paymentLineId: paymentLedgerLines.ledgerLineId,
       chargeId: debitItems.ledgerLineId,
       amountCents: debitItems.amountCents,
@@ -135,33 +157,43 @@ function selectClearedParts(tx: AnyTransaction, operatorId: string, scope: Renta
 }
 
 /**
- * The rentals' disputes that were lost and then won, each line that gave
- * the money back with the line that had taken it away (the same debit and
- * the same dispute at Stripe).
+ * The rentals' disputes: each line that took a debit's money back, with the
+ * payment line that money had come in on and, if the business then won, the
+ * line that gave it back (the same debit and the same dispute at Stripe).
  */
-function selectWonDisputes(tx: AnyTransaction, operatorId: string, scope: RentalScope) {
-  const lost = alias(paymentLedgerLines, "lost");
+function selectDisputes(tx: AnyTransaction, operatorId: string, scope: RentalScope) {
+  const settled = alias(paymentLedgerLines, "settled");
+  const won = alias(paymentLedgerLines, "won");
   return tx
     .select({
       rentalId: paymentLedgerLines.rentalId,
-      wonLineId: paymentLedgerLines.ledgerLineId,
-      lostLineId: lost.ledgerLineId,
+      lostLineId: paymentLedgerLines.ledgerLineId,
+      paymentLineId: settled.ledgerLineId,
+      wonLineId: won.ledgerLineId,
     })
     .from(paymentLedgerLines)
-    .innerJoin(
-      lost,
+    .leftJoin(
+      settled,
       and(
-        eq(lost.operatorId, paymentLedgerLines.operatorId),
-        eq(lost.paymentId, paymentLedgerLines.paymentId),
-        eq(lost.stripeObjectId, paymentLedgerLines.stripeObjectId),
-        eq(lost.reason, "dispute_lost"),
+        eq(settled.operatorId, paymentLedgerLines.operatorId),
+        eq(settled.paymentId, paymentLedgerLines.paymentId),
+        eq(settled.reason, "settled"),
+      ),
+    )
+    .leftJoin(
+      won,
+      and(
+        eq(won.operatorId, paymentLedgerLines.operatorId),
+        eq(won.paymentId, paymentLedgerLines.paymentId),
+        eq(won.stripeObjectId, paymentLedgerLines.stripeObjectId),
+        eq(won.reason, "dispute_won"),
       ),
     )
     .where(
       and(
         eq(paymentLedgerLines.operatorId, operatorId),
         inRentalScope(paymentLedgerLines.rentalId, scope),
-        eq(paymentLedgerLines.reason, "dispute_won"),
+        eq(paymentLedgerLines.reason, "dispute_lost"),
       ),
     );
 }
@@ -196,10 +228,13 @@ export async function selectDebitFacts(
   if (scope !== "every_rental" && scope.length === 0) {
     return new Map();
   }
+  // These reads are separate statements, so a debit can settle between two of them. The lines
+  // are read first on purpose: money that came in after them is then still "on its way" for
+  // this one answer (`onItsWayShares`), never both paid and on its way, or neither.
   const lines = byRental(await selectLines(tx, operatorId, scope));
   const parts = byRental(await selectDebitParts(tx, operatorId, scope));
   const clearedParts = byRental(await selectClearedParts(tx, operatorId, scope));
-  const wonDisputes = byRental(await selectWonDisputes(tx, operatorId, scope));
+  const disputes = byRental(await selectDisputes(tx, operatorId, scope));
   return new Map(
     [...lines].map(([rentalId, rentalLines]): [string, RentalDebitFacts] => [
       rentalId,
@@ -207,7 +242,7 @@ export async function selectDebitFacts(
         lines: rentalLines,
         parts: parts.get(rentalId) ?? [],
         clearedParts: clearedParts.get(rentalId) ?? [],
-        wonDisputes: wonDisputes.get(rentalId) ?? [],
+        disputes: disputes.get(rentalId) ?? [],
       },
     ]),
   );
@@ -275,12 +310,16 @@ function sharesByPaymentLine(
 export function directedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
   const chargeIdsOf = chargeGroupsOf(facts.lines);
   const amountOf = new Map(facts.lines.map((line) => [line.id, line.amountCents]));
-  const givenBack = facts.wonDisputes.map((dispute) => ({
-    lineId: dispute.wonLineId,
-    shares: [
-      { chargeIds: [dispute.lostLineId], amountCents: amountOf.get(dispute.wonLineId) ?? 0 },
-    ],
-  }));
+  const givenBack = facts.disputes.flatMap(({ wonLineId, lostLineId }) =>
+    wonLineId === null
+      ? []
+      : [
+          {
+            lineId: wonLineId,
+            shares: [{ chargeIds: [lostLineId], amountCents: amountOf.get(wonLineId) ?? 0 }],
+          },
+        ],
+  );
   const weekCredits = facts.lines
     .filter((line) => line.kind === "credit" && line.periodStartsAt !== null)
     .map((line) => ({
@@ -301,21 +340,53 @@ export function owingByCharge(facts: RentalDebitFacts): OwingCharge[] {
   return owingChargesWith(facts.lines, directedMoneyOf(facts));
 }
 
+/**
+ * The directed money as the business stands, for Overdue and "Owing since":
+ * as `directedMoneyOf`, but a debit the bank took back in a dispute (not
+ * won since) no longer pays its charges. Its money counts against the line
+ * that took it back first, so the charges it had paid are owing again from
+ * their own dates, not from the day the bank took the money. The debit run
+ * keeps `directedMoneyOf`: what it debits next is not changed by a dispute.
+ */
+export function standingDirectedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
+  const amountOf = new Map(facts.lines.map((line) => [line.id, line.amountCents]));
+  const takenBackFrom = new Map<string, ChargeShare[]>();
+  for (const { paymentLineId, lostLineId, wonLineId } of facts.disputes) {
+    // Won only once the line that gave the money back is among the lines held.
+    const isWon = wonLineId !== null && amountOf.has(wonLineId);
+    if (paymentLineId !== null && !isWon) {
+      takenBackFrom.set(paymentLineId, [
+        ...(takenBackFrom.get(paymentLineId) ?? []),
+        { chargeIds: [lostLineId], amountCents: amountOf.get(lostLineId) ?? 0 },
+      ]);
+    }
+  }
+  return directedMoneyOf(facts).map((money) => ({
+    lineId: money.lineId,
+    shares: [...(takenBackFrom.get(money.lineId) ?? []), ...money.shares],
+  }));
+}
+
 /** The oldest day still owing on any of these rentals, each by its own lines; none when all are paid. */
 export function oldestOwingOnOf(facts: Iterable<RentalDebitFacts>): string | null {
-  const oldestOfEach = [...facts].flatMap((rental) => owingByCharge(rental).slice(0, 1));
+  const oldestOfEach = [...facts].flatMap((rental) =>
+    owingChargesWith(rental.lines, standingDirectedMoneyOf(rental)).slice(0, 1),
+  );
   return oldestOfEach.map((charge) => charge.effectiveOn).sort()[0] ?? null;
+}
+
+/** What these parts ask for each charge, by ledger line. */
+function centsByCharge(parts: readonly DebitPartRow[]): Map<string, number> {
+  const cents = new Map<string, number>();
+  for (const part of parts) {
+    cents.set(part.ledgerLineId, (cents.get(part.ledgerLineId) ?? 0) + part.amountCents);
+  }
+  return cents;
 }
 
 /** What the debits still on their way are taking for each charge, by ledger line. */
 export function pendingCentsByCharge(parts: readonly DebitPartRow[]): Map<string, number> {
-  const pending = new Map<string, number>();
-  for (const part of parts) {
-    if (part.status === "pending") {
-      pending.set(part.ledgerLineId, (pending.get(part.ledgerLineId) ?? 0) + part.amountCents);
-    }
-  }
-  return pending;
+  return centsByCharge(parts.filter((part) => part.status === "pending"));
 }
 
 /**
@@ -330,10 +401,27 @@ export function partsDealtWithOf(parts: readonly DebitPartRow[]): Map<string, nu
   return dealtWith;
 }
 
-/** What is on its way for each charge, as money not due yet for the lines the charge stands for. */
+/**
+ * What is on its way for each charge, as money not due yet for the lines
+ * the charge stands for: the parts of debits still at the bank, and of any
+ * debit that cleared after these lines were read (its payment line is not
+ * among them). The reads are separate statements with no lock, so without
+ * the second a debit settling between them would be neither paid nor on
+ * its way, and its charge would show as overdue for that one answer.
+ */
 export function onItsWayShares(facts: RentalDebitFacts): ChargeShare[] {
   const chargeIdsOf = chargeGroupsOf(facts.lines);
-  return [...pendingCentsByCharge(facts.parts)].map(([lineId, amountCents]) => ({
+  const heldLineIds = new Set(facts.lines.map((line) => line.id));
+  const clearedSince = new Set(
+    facts.clearedParts
+      .filter((part) => !heldLineIds.has(part.paymentLineId))
+      .map((part) => part.paymentId),
+  );
+  const onItsWay = facts.parts.filter(
+    (part) =>
+      part.status === "pending" || (part.paymentId !== null && clearedSince.has(part.paymentId)),
+  );
+  return [...centsByCharge(onItsWay)].map(([lineId, amountCents]) => ({
     chargeIds: chargeIdsOf(lineId),
     amountCents,
   }));

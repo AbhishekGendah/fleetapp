@@ -12,11 +12,12 @@ import { and, eq, inArray } from "drizzle-orm";
 
 import {
   byRental,
-  directedMoneyOf,
   failedChargeIdsOf,
   onItsWayShares,
   partsDealtWithOf,
+  rentalScopeOf,
   selectDebitFacts,
+  standingDirectedMoneyOf,
   type RentalDebitFacts,
   type RentalScope,
 } from "./debit-facts";
@@ -179,8 +180,11 @@ export async function selectRentalStandings(
       {
         lines: rentalFacts.lines,
         debits: {
-          directed: directedMoneyOf(rentalFacts),
-          notDue: [...onItsWayShares(rentalFacts), ...(booked.get(rentalId) ?? [])],
+          directed: standingDirectedMoneyOf(rentalFacts),
+          toCome: {
+            onItsWay: onItsWayShares(rentalFacts),
+            booked: booked.get(rentalId) ?? [],
+          },
           failedChargeIds: failedChargeIdsOf(rentalFacts),
         },
       },
@@ -204,7 +208,9 @@ export async function loadRenterStandings(
       .from(rentals)
       .where(and(eq(rentals.operatorId, operatorId), inArray(rentals.renterId, [...renterIds])));
     const renterOf = new Map(ofRenters.map((rental) => [rental.rentalId, rental.renterId]));
-    const standings = await selectRentalStandings(tx, operatorId, [...renterOf.keys()], today);
+    // For very many rentals the scope is the whole business: the others are left out below.
+    const scope = rentalScopeOf([...renterOf.keys()]);
+    const standings = await selectRentalStandings(tx, operatorId, scope, today);
     return new Map(
       [...standings].flatMap(([rentalId, standing]) => {
         const renterId = renterOf.get(rentalId);

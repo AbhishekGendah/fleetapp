@@ -29,6 +29,7 @@ const WEEK_MS = 7 * DAY_MS;
 const RENT_CENTS = 350_00;
 const GRACE_DAYS = 2;
 const PERTH = "Australia/Perth";
+const INVOICE_ONLY = { plan: "not_debited", weeks: null, isStripeReady: true } as const;
 
 /**
  * Overdue that knows about direct debits (docs/plans/overdue-and-direct-debits.md,
@@ -61,9 +62,16 @@ describe("overdue with direct debits", () => {
   const runDebits = (owner: ActingUser = actor, now = new Date()) =>
     debitsForOperator(depsAt(now), owner.operatorId);
 
-  /** The bank's answer to the rental's debit still on its way, as Stripe's message brings it. */
-  async function bankAnswers(rentalId: string, isPaid: boolean, owner: ActingUser = actor) {
-    const [debit] = await withTenant(web.db, owner.operatorId, (tx) =>
+  const deliver = (event: { payload: string; signature: string }) =>
+    handlePaymentEvent(depsAt(new Date()), event.payload, event.signature);
+
+  /** Stripe's own names for the rental's debits in this state. */
+  async function debitIntentIds(
+    rentalId: string,
+    status: "pending" | "succeeded",
+    owner: ActingUser = actor,
+  ) {
+    const debits = await withTenant(web.db, owner.operatorId, (tx) =>
       tx
         .select({ intentId: payments.stripePaymentIntentId })
         .from(payments)
@@ -71,12 +79,17 @@ describe("overdue with direct debits", () => {
           and(
             eq(payments.operatorId, owner.operatorId),
             eq(payments.rentalId, rentalId),
-            eq(payments.status, "pending"),
+            eq(payments.status, status),
           ),
         ),
     );
-    const event = stripe.settleDebit(debit!.intentId!, isPaid);
-    await handlePaymentEvent(depsAt(new Date()), event.payload, event.signature);
+    return debits.map((debit) => debit.intentId!);
+  }
+
+  /** The bank's answer to the rental's debit still on its way, as Stripe's message brings it. */
+  async function bankAnswers(rentalId: string, isPaid: boolean, owner: ActingUser = actor) {
+    const [intentId] = await debitIntentIds(rentalId, "pending", owner);
+    await deliver(stripe.settleDebit(intentId!, isPaid));
   }
 
   async function payCash(rentalId: string, amountCents: number, owner: ActingUser = actor) {
@@ -191,6 +204,65 @@ describe("overdue with direct debits", () => {
 
     expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
     expect((await loadRentalLedger(web.db, actor.operatorId, rentalId)).oldestOwingOn).toBeNull();
+  });
+
+  it("keeps a debit on its way for its own week when another charge is paid by hand meanwhile (review)", async () => {
+    const { rentalId, renterId } = await rentalWithFirstWeekPaid();
+    await runDebits();
+    await addCleaning(rentalId, INVOICE_ONLY, 200_00);
+    await payCash(rentalId, 200_00);
+
+    // $350.00 owing, $350.00 at the bank: oldest-first alone would spend the cash on the week
+    // and call the cleaning late.
+    expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
+    expect(await renterOverdueOn(renterId, daysOn(5))).toEqual({ onList: null, onPage: null });
+
+    await bankAnswers(rentalId, true);
+    expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
+  });
+
+  it("makes a week owing again from its own date when the bank takes its debit back, until it is won (review)", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    await runDebits();
+    await bankAnswers(rentalId, true);
+    const [intentId] = await debitIntentIds(rentalId, "succeeded");
+    const dispute = stripe.takeBackDebit(intentId!, { kind: "dispute", amountCents: RENT_CENTS });
+    await deliver(dispute.event);
+    const ledger = await loadRentalLedger(web.db, actor.operatorId, rentalId);
+    const weekTwo = ledger.lines.filter((line) => line.kind === "charge")[1]!;
+
+    // The week is the unpaid one again, late from its own date: counted from today (the day
+    // the bank took the money) nothing would be overdue two days on.
+    expect(weekTwo.effectiveOn < today()).toBe(true);
+    expect(ledger.balanceCents).toBe(RENT_CENTS);
+    expect(ledger.oldestOwingOn).toBe(weekTwo.effectiveOn);
+    expect(await overdueOn(rentalId, daysOn(2))).toMatchObject({
+      overdueCents: RENT_CENTS,
+      oldestDueOn: weekTwo.effectiveOn,
+    });
+
+    // What is debited next is not changed by the dispute: the week is not asked for again.
+    await runDebits();
+    expect(await debitIntentIds(rentalId, "pending")).toEqual([]);
+
+    await deliver(stripe.settleTakeBack(dispute.objectId, "returned"));
+    expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
+    expect((await loadRentalLedger(web.db, actor.operatorId, rentalId)).oldestOwingOn).toBeNull();
+  });
+
+  it("counts a refund the business made in Stripe as owed from the day of the refund", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    await runDebits();
+    await bankAnswers(rentalId, true);
+    const [intentId] = await debitIntentIds(rentalId, "succeeded");
+    await deliver(stripe.takeBackDebit(intentId!, { kind: "refund", amountCents: 50_00 }).event);
+
+    expect(await overdueOn(rentalId, daysOn(GRACE_DAYS))).toBeNull();
+    expect(await overdueOn(rentalId, daysOn(GRACE_DAYS + 1))).toEqual({
+      overdueCents: 50_00,
+      daysLate: GRACE_DAYS + 1,
+      oldestDueOn: today(),
+    });
   });
 
   it("names the missed week, not the paid one, after a failed week and a paid week (B-05)", async () => {

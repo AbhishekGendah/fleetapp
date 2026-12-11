@@ -254,18 +254,49 @@ export function owingCharges(lines: readonly DatedLedgerLine[]): OwingCharge[] {
 }
 
 /**
- * Which charges are still owing, oldest first, when some money is known to
- * be for particular charges (`directed`: what a direct debit collected for
- * the charges it named): that money pays its own charges first, and
- * everything else paid or credited pays off the oldest charges first.
+ * Money that is still to come for particular charges, so not late: what a
+ * debit at the bank is taking for them (`onItsWay`), and what is booked for
+ * a debit whose day has not passed (`booked`).
  */
-export function owingChargesWith(
-  lines: readonly DatedLedgerLine[],
-  directed: readonly DirectedMoney[],
-): OwingCharge[] {
+export interface MoneyToCome {
+  onItsWay: readonly ChargeShare[];
+  booked: readonly ChargeShare[];
+}
+
+const NOTHING_TO_COME: MoneyToCome = { onItsWay: [], booked: [] };
+
+/**
+ * Takes up to `cents` off what is left on these charges, the first of them
+ * first, and says how much was taken. `left` is the caller's own working
+ * tally and is updated in place.
+ */
+function takeFromCharges(
+  left: Map<string, number>,
+  chargeIds: readonly string[],
+  cents: number,
+): number {
+  let taken = 0;
+  for (const chargeId of chargeIds) {
+    const part = Math.min(left.get(chargeId) ?? 0, cents - taken);
+    if (part > 0) {
+      left.set(chargeId, (left.get(chargeId) ?? 0) - part);
+      taken += part;
+    }
+  }
+  return taken;
+}
+
+/**
+ * The lines that count (a reversed line and its reversal cancel out), as
+ * what raises the balance, oldest first, and what each lowering line brings.
+ */
+function raisingAndLowering(lines: readonly DatedLedgerLine[]): {
+  raising: DatedLedgerLine[];
+  lowering: Map<string, number>;
+  left: Map<string, number>;
+} {
   const reversed = new Set(lines.flatMap((line) => (line.reversesId ? [line.reversesId] : [])));
   const linesById = new Map(lines.map((line) => [line.id, line]));
-  // A reversed line and its reversal cancel out: neither counts.
   const standing = lines.filter((line) => line.kind !== "reversal" && !reversed.has(line.id));
   const raising = standing
     .filter((line) => balanceEffect(line, linesById) > 0)
@@ -277,29 +308,57 @@ export function owingChargesWith(
     }),
   );
   const left = new Map(raising.map((line) => [line.id, balanceEffect(line, linesById)]));
-  const payOff = (chargeId: string, cents: number): number => {
-    const paid = Math.min(left.get(chargeId) ?? 0, cents);
-    if (paid > 0) {
-      left.set(chargeId, (left.get(chargeId) ?? 0) - paid);
-    }
-    return paid;
-  };
+  return { raising, lowering, left };
+}
+
+/**
+ * Which charges are still owing, oldest first, when some money is known to
+ * be for particular charges (`directed`: what a direct debit collected for
+ * the charges it named): that money pays its own charges first, and
+ * everything else paid or credited pays off the oldest charges first.
+ */
+export function owingChargesWith(
+  lines: readonly DatedLedgerLine[],
+  directed: readonly DirectedMoney[],
+): OwingCharge[] {
+  return owingChargesBeyond(lines, directed, NOTHING_TO_COME);
+}
+
+/**
+ * Which charges have money owing that nothing still to come covers, oldest
+ * first. `owingChargesWith`, less the money to come: what is on its way is
+ * set aside for its own charges before the oldest-first money is counted,
+ * because that is the order it will stand in once the debit clears (so
+ * money paid by hand meanwhile reaches the charges it would reach then);
+ * what is booked is taken off last, because the debit run sizes a later
+ * debit by what is owing on its charge after everything paid by hand.
+ * Money to come never covers more than is owing on its own charges.
+ */
+export function owingChargesBeyond(
+  lines: readonly DatedLedgerLine[],
+  directed: readonly DirectedMoney[],
+  toCome: MoneyToCome,
+): OwingCharge[] {
+  const { raising, lowering, left } = raisingAndLowering(lines);
   for (const money of directed) {
     let budget = lowering.get(money.lineId) ?? 0;
     for (const share of money.shares) {
-      let cents = Math.min(share.amountCents, budget);
-      for (const chargeId of share.chargeIds) {
-        const paid = payOff(chargeId, cents);
-        cents -= paid;
-        budget -= paid;
-      }
+      budget -= takeFromCharges(left, share.chargeIds, Math.min(share.amountCents, budget));
     }
     // What its own charges could not take pays the oldest charges, below.
     lowering.set(money.lineId, budget);
   }
+  for (const share of toCome.onItsWay) {
+    takeFromCharges(left, share.chargeIds, share.amountCents);
+  }
   let pool = [...lowering.values()].reduce((total, cents) => total + cents, 0);
+  for (const line of raising) {
+    pool -= takeFromCharges(left, [line.id], pool);
+  }
+  for (const share of toCome.booked) {
+    takeFromCharges(left, share.chargeIds, share.amountCents);
+  }
   return raising.flatMap((line) => {
-    pool -= payOff(line.id, pool);
     const owingCents = left.get(line.id) ?? 0;
     return owingCents > 0 ? [{ id: line.id, effectiveOn: line.effectiveOn, owingCents }] : [];
   });
