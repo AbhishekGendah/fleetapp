@@ -1,7 +1,6 @@
 import type { PaymentMethod } from "./bonds";
 import { formatDateTimeInTimeZone } from "./format-date-time";
 import { formatCents } from "./money";
-import { MILLISECONDS_PER_DAY } from "./time-units";
 
 /**
  * A Renter's direct debit and the payments they make through Stripe
@@ -95,20 +94,6 @@ export type CheckoutStatus = (typeof CHECKOUT_STATUSES)[number];
  * can't be paid (review KS-1).
  */
 export const CHECKOUT_LIFETIME_MS = 60 * 60 * 1000;
-
-/** How long Stripe keeps sending an event that isn't answered with success (live mode). */
-export const STRIPE_RETRY_WINDOW_MS = 3 * MILLISECONDS_PER_DAY;
-
-/**
- * Whether a page still "open" in our records was over long before the
- * business's Stripe account was disconnected: past its time by longer than
- * Stripe keeps sending its news. Had it been paid we would have heard while
- * still connected, so only its "expired" news was lost: it is not one the
- * disconnect cut off (review B-2 of docs/plans/bond-at-stripe-disconnect.md).
- */
-export function wasPageOverBeforeDisconnect(expiresAt: Date, disconnectedAt: Date): boolean {
-  return expiresAt.getTime() + STRIPE_RETRY_WINDOW_MS < disconnectedAt.getTime();
-}
 
 /** The rental's direct debit, as the Operator sees it. */
 export const DIRECT_DEBIT_STATES = ["not_set_up", "waiting", "active", "cancelled"] as const;
@@ -242,7 +227,9 @@ export function bondUnconfirmedText(
   const whatToDo = rental.canRecordByHand
     ? "If it was paid, record it here."
     : "If it was paid, refund it from your Stripe dashboard.";
-  return [...parts, "Check it in your Stripe dashboard.", whatToDo].join(" ");
+  // A bank debit made in the page's last minutes still shows as processing: "paid" means cleared.
+  const whereToCheck = `Check it in your Stripe dashboard; a bank debit can take ${BANK_DEBIT_CLEARING_TEXT} to clear there.`;
+  return [...parts, whereToCheck, whatToDo].join(" ");
 }
 
 /** The same, as the Renter is told: never that it failed, or that they paid, when we know neither. */

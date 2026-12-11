@@ -33,14 +33,11 @@ import { PAYMENTS_WEBHOOK_SECRET, paymentsTestKit } from "./payment-fixtures";
 const BOND_CENTS = 500_00;
 const DISCONNECTED_CODE = "stripe_disconnected";
 /**
- * A page lasts an hour. Disconnected this long from now, the page was over
- * for longer than Stripe keeps sending its news (STRIPE_RETRY_WINDOW_MS, 3
- * days) by then; disconnected a day from now, its news could still have
- * been on its way. The disconnect is moved, not the page: the database
- * refuses a change to a page's own times.
+ * Disconnected this long from now, a page (it lasts an hour) was over for
+ * longer than Stripe keeps sending its news. The disconnect is moved, not
+ * the page: the database refuses a change to a page's own times.
  */
 const LONG_AFTER_THE_PAGE = sql`interval '4 days'`;
-const SOON_AFTER_THE_PAGE = sql`interval '1 day'`;
 
 /**
  * A bond payment under way when the business's Stripe account is
@@ -372,8 +369,9 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       const CLOSED_ONCE = [
         {
           actorType: "system",
-          valuesBefore: { status: "complete" },
-          valuesAfter: { status: "disconnected", purpose: "bond", amountCents: BOND_CENTS },
+          // No "before": the rental's Log would list it as the rental's own fields changing.
+          valuesBefore: null,
+          valuesAfter: { purpose: "bond", amountCents: BOND_CENTS, pageWas: "complete" },
         },
       ];
       expect(await loggedFor(business, rentalId, "checkout_cut_off")).toEqual(CLOSED_ONCE);
@@ -403,38 +401,39 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       expect(await loggedFor(business, rentalId, "checkout_cut_off")).toEqual([
         {
           actorType: "system",
-          valuesBefore: { status: "open" },
-          valuesAfter: { status: "disconnected", purpose: "bond", amountCents: BOND_CENTS },
+          valuesBefore: null,
+          valuesAfter: { purpose: "bond", amountCents: BOND_CENTS, pageWas: "open" },
         },
       ]);
     });
 
-    it("marks a page that was over long before the disconnect as expired, with nothing to check", async () => {
+    it("closes and lists a page still open long past its time: its news was lost, so a payment may have been too", async () => {
       const { business, rentalId, sessionId } = await businessWithBondPage(
         "Bond Page Long Over Pty Ltd",
       );
-      // Still "open" only because its "expired" news was lost; a payment would have been heard of.
       await markDisconnected(business, LONG_AFTER_THE_PAGE);
-      const { deps, problems } = collecting();
-      expect(await closeDisconnectedPayments(deps, business.operatorId)).toBe(0);
+      await closeDisconnectedPayments(collecting().deps, business.operatorId);
 
-      expect(problems).toEqual([]);
-      expect((await pageOf(business, sessionId)).status).toBe("expired");
+      expect((await pageOf(business, sessionId)).status).toBe("disconnected");
       expect(await bondOf(business, rentalId)).toMatchObject({
-        unconfirmedCents: 0,
-        unconfirmedPageCents: 0,
-        unconfirmedPageExpiresAt: null,
-        toReceiveByHandCents: BOND_CENTS,
+        unconfirmedCents: BOND_CENTS,
+        unconfirmedPageCents: BOND_CENTS,
       });
-      expect(await loggedFor(business, rentalId, "checkout_cut_off")).toEqual([]);
-      expect((await loadDisconnectedPayments(web.db, business.operatorId)).total).toBe(0);
+      expect((await loadDisconnectedPayments(web.db, business.operatorId)).total).toBe(1);
     });
 
-    it("still closes a page that ran out of time only shortly before the disconnect", async () => {
-      const { business, sessionId } = await businessWithBondPage("Bond Page Just Over Pty Ltd");
-      await markDisconnected(business, SOON_AFTER_THE_PAGE);
+    it("closes a page the Renter finished long ago with nothing recorded, never leaving it on its way", async () => {
+      const { business, rentalId, sessionId } = await businessWithPageFinishedUnrecorded(
+        "Bond Page Finished Long Ago Pty Ltd",
+      );
+      await markDisconnected(business, LONG_AFTER_THE_PAGE);
       await closeDisconnectedPayments(collecting().deps, business.operatorId);
+
       expect((await pageOf(business, sessionId)).status).toBe("disconnected");
+      expect(await bondOf(business, rentalId)).toMatchObject({
+        onItsWayCents: 0,
+        unconfirmedPageCents: BOND_CENTS,
+      });
     });
 
     it("never records news of a page it closed, even news that passed the disconnect check first", async () => {

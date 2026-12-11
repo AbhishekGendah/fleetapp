@@ -1,7 +1,7 @@
 import {
   describeErrorForLog,
   isStripeAccountId,
-  STRIPE_RETRY_WINDOW_MS,
+  MILLISECONDS_PER_DAY,
   paymentAccountState,
   storedAccountStatus,
   type PaymentAccountState,
@@ -360,6 +360,9 @@ async function markDisconnected(tx: AnyTransaction, operatorId: string, now: Dat
  * alone rather than failing for days (deep review of batch 2).
  */
 const NOT_READY_WINDOW_MS = 60 * 60 * 1000;
+
+/** How long Stripe keeps sending an event that isn't answered with success (live mode). */
+const STRIPE_RETRY_WINDOW_MS = 3 * MILLISECONDS_PER_DAY;
 
 /**
  * Whether an event is about something of ours whose own record is still

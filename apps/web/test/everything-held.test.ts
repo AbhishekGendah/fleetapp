@@ -171,7 +171,7 @@ describe("everything held about a Renter", () => {
         "Not confirmed",
         "The business's Stripe account was disconnected before we heard how it ended",
       ],
-      ["Weekly debit", "Not taken", "It was never sent to the bank"],
+      ["Weekly debit", "Not sent", "We have no record of it reaching the bank"],
     ]);
     // Nothing tells the Renter their bank refused it, and our own codes stay ours.
     expect(JSON.stringify(sheet)).not.toMatch(/Failed|stripe_disconnected|not_sent/);

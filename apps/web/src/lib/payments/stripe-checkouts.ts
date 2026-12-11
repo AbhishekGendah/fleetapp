@@ -204,11 +204,9 @@ export function selectUnsettledBondPages(
 /** A bond page not settled, as it stands now. */
 export interface UnsettledBondPage {
   id: string;
-  sessionId: string;
   /** Still open, or finished by the Renter with no payment recorded yet. */
   status: CheckoutStatus;
   amountCents: number | null;
-  expiresAt: Date;
 }
 
 /** The bond page if it is still not settled; the caller holds its rental's lock. */
@@ -220,10 +218,8 @@ export async function findUnsettledBondPage(
   const [page] = await tx
     .select({
       id: stripeCheckouts.id,
-      sessionId: stripeCheckouts.stripeCheckoutSessionId,
       status: stripeCheckouts.status,
       amountCents: stripeCheckouts.amountCents,
-      expiresAt: stripeCheckouts.expiresAt,
     })
     .from(stripeCheckouts)
     .where(and(eq(stripeCheckouts.id, pageId), isUnsettledBondPage(tx, operatorId)));
@@ -306,7 +302,7 @@ export async function isBondPaymentAwaited(
 }
 
 /** A page's payment isn't recorded yet (no payment row for its session). */
-function hasNoPaymentRecorded(tx: AnyTransaction, operatorId: string): SQL {
+export function hasNoPaymentRecorded(tx: AnyTransaction, operatorId: string): SQL {
   return notExists(
     tx
       .select({ id: payments.id })

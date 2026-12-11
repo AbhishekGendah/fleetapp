@@ -317,6 +317,8 @@ describe("a payment as the Renter's own copy of their records reads it", () => {
       const outcome = renterPaymentOutcome({ status: "failed", failureCode });
       expect(outcome.status).not.toMatch(/fail/i);
       expect(outcome.reason).not.toContain(failureCode);
+      // "Not taken" would be more than we know: one can still be found at Stripe later.
+      expect(outcome.status).not.toMatch(/taken/i);
       expect(outcome.reason).toMatch(/^[A-Z]/);
     }
   });

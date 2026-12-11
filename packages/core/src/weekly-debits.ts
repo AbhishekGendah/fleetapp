@@ -376,7 +376,11 @@ export function debitFailureText(code: string | null): string {
  * docs/plans/bond-at-stripe-disconnect.md).
  */
 const RENTER_OWN_OUTCOMES: Readonly<Record<string, { status: string; reason: string }>> = {
-  [DEBIT_NOT_SENT_CODE]: { status: "Not taken", reason: "It was never sent to the bank" },
+  // Not "not taken": one found at Stripe after all is rare but possible (isNotSentButPaid).
+  [DEBIT_NOT_SENT_CODE]: {
+    status: "Not sent",
+    reason: "We have no record of it reaching the bank",
+  },
   [DEBIT_UNMATCHED_CODE]: {
     status: "Not confirmed",
     reason: "It did not match our records, so it was never confirmed",

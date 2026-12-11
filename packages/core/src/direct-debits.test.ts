@@ -10,8 +10,6 @@ import {
   isOvertakenMandate,
   mandateStatusOf,
   renterBondUnconfirmedText,
-  STRIPE_RETRY_WINDOW_MS,
-  wasPageOverBeforeDisconnect,
   STRIPE_ID_PATTERNS,
 } from "./direct-debits";
 
@@ -173,7 +171,7 @@ describe("bond that was being paid when Stripe was disconnected", () => {
   it("never calls a page that may not have been paid a payment under way", () => {
     const text = bondUnconfirmedText(ON_A_PAGE, { canRecordByHand: true });
     expect(text).toBe(
-      "Stripe's page for a bond payment of $500.00 was open or just finished when Stripe was disconnected, so we never heard whether it was paid. Check it in your Stripe dashboard. If it was paid, record it here.",
+      "Stripe's page for a bond payment of $500.00 was open or just finished when Stripe was disconnected, so we never heard whether it was paid. Check it in your Stripe dashboard; a bank debit can take up to 3 business days to clear there. If it was paid, record it here.",
     );
     expect(text).not.toMatch(/under way/);
   });
@@ -185,7 +183,7 @@ describe("bond that was being paid when Stripe was disconnected", () => {
         pagePayableUntilText: "11 Dec 2026, 3:40 pm",
       }),
     ).toMatch(
-      /The Renter may still be able to pay on it until 11 Dec 2026, 3:40 pm, so check after then\. Check it in your Stripe dashboard\./,
+      /The Renter may still be able to pay on it until 11 Dec 2026, 3:40 pm, so check after then\. Check it in your Stripe dashboard; a bank debit can take up to 3 business days to clear there\./,
     );
   });
 
@@ -209,21 +207,5 @@ describe("bond that was being paid when Stripe was disconnected", () => {
     const none = { unconfirmedCents: 0, unconfirmedPageCents: 0 };
     expect(bondUnconfirmedText(none, { canRecordByHand: true })).toBe("");
     expect(renterBondUnconfirmedText(none, "Perth Car Rentals")).toBe("");
-  });
-});
-
-describe("a page still open in our records when Stripe is disconnected", () => {
-  const DISCONNECTED_AT = new Date("2026-12-11T04:00:00Z");
-
-  it("was over before the disconnect once Stripe had stopped sending its news", () => {
-    const longPast = new Date(DISCONNECTED_AT.getTime() - STRIPE_RETRY_WINDOW_MS - 1);
-    expect(wasPageOverBeforeDisconnect(longPast, DISCONNECTED_AT)).toBe(true);
-  });
-
-  it("was cut off if its news could still have been on its way", () => {
-    const justInside = new Date(DISCONNECTED_AT.getTime() - STRIPE_RETRY_WINDOW_MS);
-    const stillOpen = new Date(DISCONNECTED_AT.getTime() + 60_000);
-    expect(wasPageOverBeforeDisconnect(justInside, DISCONNECTED_AT)).toBe(false);
-    expect(wasPageOverBeforeDisconnect(stillOpen, DISCONNECTED_AT)).toBe(false);
   });
 });
