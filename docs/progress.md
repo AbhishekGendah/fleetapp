@@ -1598,6 +1598,35 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     code pick a record by its ID alone and lean on the database's wall
     between businesses instead of also naming the business (rule 1).
 
+- **Money review B: ledger, invoices and bonds (11 Dec)**
+  (docs/reviews/2026-12-money-review-B-ledger-invoices.md, on branch
+  `ccr-46704b59-jjyhfo`, docs only, nothing built). All ten steps done.
+  Proved from a throwaway database built from the real update files: no
+  app login can change or delete a ledger line, bond entry or issued
+  document; numbers cannot skip or repeat; every money table has its
+  business with the lock on and forced; Admin is granted nothing on
+  them. The 662 existing tests in the area pass (493 pure logic, 83
+  database, 86 app). 12 findings: 2 High and 3 Medium (each confirmed by
+  two independent checkers; ten checks, none refuted), 4 Low, 3 Notes.
+  - B-01 (High): reversing a credit that already has its credit note
+    jams that rental's paperwork for good (the app plans an invoice, the
+    database refuses a reversal on an invoice); the screen still says
+    saved. Proved with a throwaway test run, deleted afterwards.
+  - B-02 (High): the nightly document catch-up stops for a whole
+    business at the first rental that fails, and it is the only thing
+    that issues the night's weekly rent invoices.
+  - B-03 (Medium): Overdue ignores direct debits (money on its way shows
+    as overdue; a failed debit is not overdue at once). Promised for
+    slice 5, assumed by the slice 6 plan, not built.
+  - B-05 (Medium): after a failed debit then a paid one, Overdue counts
+    the days from the wrong week.
+  - B-04 (Medium): a hand charge can be dated any day, past or future.
+  - Still open from 4 Nov, re-checked: A4-9, A4-10/G3-4, G3-6.
+  - New items on docs/launch-checklist.md ("Money review B") and
+    docs/legal-notes.md. No test checklist rows: no feature, screen,
+    field or button changed. Abhi's test checklist was read (11 Dec):
+    no Issues and no notes.
+
 ## Next
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
@@ -1714,15 +1743,23 @@ generator needs Abhi's say-so.
 
 ## Open items
 
+- From money review B (11 Dec), nothing built yet: **for Abhi to
+  decide** (1) fix B-01 and B-02 now, before slice 6 (recommended; needs
+  a plan and a database update); (2) fix Overdue (B-03, B-05) as its own
+  piece before slice 6 (recommended); (3) whether a charge may be dated
+  in the future (B-04; recommended no). The rest (B-06, B-08, B-10,
+  B-11, and the slice 7 notes B-07 and B-09) is on
+  docs/launch-checklist.md under "Money review B".
+
 - From money review A and its fixes (10 Dec): (1) The fixes for A-05,
   A-01, A-02 and leftover W5 are merged into main and live on the dev
   site (see Done). (2) **For Abhi:** try the new and changed rows in the
   test checklist on the dev site (O-343, O-362, O-557, O-563, O-571 and
   O-578 to O-583). (3) Before Package C, allow Stripe's and
   the regulators' websites in the cloud environment's network settings,
-  or its law and Stripe facts will all read "unverified". (4) Packages B
-  (ledger, invoices, bonds) and C (slice 6 plan) of the review brief are
-  not started. (5) The fix for a bond payment under way when Stripe is disconnected
+  or its law and Stripe facts will all read "unverified". (4) Package B
+  (ledger, invoices, bonds) is done, see the next item; Package C (slice 6
+  plan) of the review brief is not started. (5) The fix for a bond payment under way when Stripe is disconnected
   is merged into main and live on the dev site (see Done). **For Abhi:**
   try O-580, O-362 and O-584 to O-587 in the test checklist; the bond
   rows need a Stripe test account disconnected while a bond is still

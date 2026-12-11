@@ -15,14 +15,107 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] B7. One-off charges and notices
 - [x] B8. Tenancy and records
 - [x] B9. Findings, checkers, test gaps
-- [ ] B10. Summary and finish
+- [x] B10. Summary and finish
 
 If this session is cut off: start a new one with the same prompt; it
 resumes at the first unticked step.
 
 ## Summary for Abhi
 
-Written at the end (step B10).
+**In one minute.** The ledger, the numbering and the bond account are
+sound. I proved from the database itself that no login the apps use can
+change or delete a ledger line, a bond entry or an issued document; that
+invoice numbers cannot skip or repeat; and that one business cannot reach
+another's money records. All 662 existing tests in this area pass. But
+the paperwork that hangs off the ledger has two real holes, and Overdue
+is not ready for slice 6 to build late fees on.
+
+**Findings: 12.** Critical 0 · High 2 · Medium 3 · Low 4 · Note 3. The
+two High and three Medium were each checked by two independent checkers
+who tried to prove them wrong and could not (ten checks, none refuted).
+
+### Confirmed findings, worst first
+
+1. **B-01 (High). Taking back a credit can stop a rental's paperwork for
+   good.** If the Operator reverses a credit that already has its credit
+   note (for example the $250.00 for unused days after an early return),
+   the app tries to put it on an invoice, the database refuses, and from
+   then on that rental gets no invoice, credit note or receipt at all.
+   The screen still says "saved". A later one-off charge on it is never
+   invoiced, so never debited. Proved in a throwaway run.
+2. **B-02 (High). One stuck rental can stop a whole business's nightly
+   invoices.** Every weekly rent invoice made at night comes from one
+   catch-up job, and it gives up on a business at the first rental that
+   fails. The rentals after it get no invoice that night, while their
+   rent debits carry on. AGS gets an email; the business is told nothing.
+3. **B-03 (Medium). Overdue does not know about direct debits.** A week's
+   rent whose debit is still clearing shows as "overdue" once the grace
+   days pass, every week, for every Renter on direct debit. The plan said
+   slice 5 would fix this; it did not. Slice 6's late fee would charge
+   these Renters.
+4. **B-05 (Medium). After a failed debit, Overdue counts the wrong
+   week.** Week 1's debit fails, week 2's is paid: Overdue says week 2 is
+   the unpaid one, so "days late" is a week short and the rental can drop
+   off the Overdue list.
+5. **B-04 (Medium). A hand charge can be dated any day.** Dated next
+   week: Owing and a statement to today disagree. A slip of the year:
+   "overdue, 365 days late" at once. Across a GST registration day: GST
+   on the line, plain "Invoice" on the paper.
+6. **Low:** B-06 some money updates rely on one tenancy layer, not two ·
+   B-08 a document that cannot be made is silent to the business · B-10 a
+   receipt's "balance after it" is the balance when it was made · B-11
+   invoices and receipts can print the same number if given the same
+   prefix.
+7. **Notes:** B-07 four things the bond needs in slice 7 · B-09 a closed
+   rental can still be corrected (decide in slice 7) · B-12 six small
+   things.
+
+### What holds (proved, not assumed)
+
+- **Append-only:** the business app may only read and add ledger lines,
+  bond entries, documents and notices; the database refuses any change,
+  delete or emptying even from its owner. A line can be reversed once,
+  exactly, and a reversal can never be reversed.
+- **No stored balances:** Owing, bond held and every total are added up
+  from the lines each time.
+- **Rent:** a week cannot be charged twice (three separate safeguards);
+  early returns, part weeks and rate changes come out to the cent.
+- **Numbering:** a locked counter, not a sequence; a failed issue uses no
+  number; two at once take the next two.
+- **Documents:** stored once with a fingerprint, never changed; emails
+  resend the stored copy.
+- **Bonds:** held is always in minus out, and cannot go below nothing.
+- **Notices:** a one-off charge cannot be debited before its notice day;
+  the database itself refuses.
+- **Tenancy:** every money table has its business, the per-business lock
+  is on and forced, and the Admin logins are granted nothing on them.
+
+### Could not be verified from this session
+
+- How many days a bank debit takes to clear (B-03's example): Stripe's
+  pages are blocked here. **Unverified.**
+- What a tax invoice must show: the Tax Office's site is blocked here.
+  The earlier notes in docs/legal-notes.md stand; **unverified** again.
+
+### What Abhi must decide
+
+1. **Fix B-01 and B-02 now, before slice 6?** Recommended: yes, together,
+   as one small plan (it needs a database update, so the plan comes to
+   you first). Tradeoff: slice 6 starts a little later, but it sends more
+   invoices and notices, and would lean on paperwork that can jam.
+2. **Should Overdue be fixed (B-03, B-05) as the first step of slice 6,
+   or as its own piece first?** Recommended: its own piece first, since
+   the dashboard is already wrong today. Tradeoff: one more approval.
+3. **May a charge be dated in the future (B-04)?** Recommended: no; today
+   or earlier, and not before the rental began. Tradeoff: a charge for
+   something next week has to wait until next week.
+
+### What to do next
+
+Approve a fix plan for B-01 and B-02 (I will write it for your approval;
+it touches the database). Then the Overdue piece with B-04. Then Package
+C (the slice 6 plan), after Stripe's and the regulators' websites are
+allowed in the cloud environment's network settings.
 
 ## B1. The ledger is really append-only (rule 11)
 

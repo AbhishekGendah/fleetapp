@@ -1421,3 +1421,41 @@ Dec 2026); merged into main and on the dev site the same day.
   it cannot make a second debit. Stripe's pages could not be opened in
   this session, so how long Stripe keeps a key is still "unverified"
   (launch list); the app stops asking after 23 hours for that reason.
+
+## Money review B: ledger, invoices and bonds (11 Dec 2026)
+
+A review only (docs/reviews/2026-12-money-review-B-ledger-invoices.md);
+nothing was built or changed. What it means for the legal side:
+
+- **Tax invoices not issued (GST law, record keeping; findings B-01 and
+  B-02).** As the code stands, a rental whose credit was taken back gets
+  no further invoice, credit note or receipt, and one such rental can
+  leave other rentals of the same business without their weekly rent
+  invoice. Rent debits carry on meanwhile. A GST-registered business
+  would then be taking payment for taxable rent with no tax invoice
+  given, and a credit put back on the Renter's account ($250.00 with
+  $22.73 GST in the example) is on no document. No real business or
+  Renter exists yet; both are listed to fix before slice 6
+  (docs/launch-checklist.md).
+- **Telling a Renter they are overdue (consumer law, misleading
+  conduct; finding B-03).** Today "Overdue" is shown to the business
+  only. Slice 6 plans emails to the Renter and a late fee from the same
+  calculation, which counts a debit that is still clearing as unpaid.
+  Sending "your payment is overdue", or charging a late fee, while the
+  Renter's debit is on its way would be wrong and likely misleading. It
+  must be fixed before slice 6 sends anything.
+- **GST across the registration day (finding B-04).** A charge's GST
+  follows the date typed; the document's "Tax invoice" title follows the
+  day it is issued. With a date typed across the registration day the
+  two disagree (GST on the line, none shown on the paper). Fixed by
+  limiting the date.
+- **For the accountant.** (1) A rent week is taxed by the day it starts:
+  a week starting the day before registration carries no GST for all
+  seven days. Confirm that is acceptable, or the week must be split.
+  (2) GST is rounded on each line; a week later part-credited can differ
+  by one cent from one-eleventh of the net amount.
+- **Privacy.** Nothing new is collected, shown or sent anywhere by this
+  review. The proof run used made-up data in a throwaway database that
+  no longer exists. The Tax Office's and Stripe's websites could not be
+  opened from the session, so the tax invoice rules and bank debit
+  clearing times quoted are **unverified** here.

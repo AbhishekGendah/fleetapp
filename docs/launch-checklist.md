@@ -382,6 +382,35 @@ Before the first real business:
 - [ ] Sandbox checks not already listed above: the same request key sent twice at once and with a changed request; what Stripe sends when an account with debits on their way is disconnected or removed; how long a bank debit takes to settle.
 - [ ] Facts marked "unverified" in the review (Stripe's and Vercel's pages were blocked in that session): how long Stripe keeps a request key, its pricing for a failed bank debit, and how Vercel times scheduled runs. Check each against the official page and note the address and date.
 
+## Money review B: ledger, invoices and bonds (11 Dec 2026)
+
+From docs/reviews/2026-12-money-review-B-ledger-invoices.md (a review only;
+nothing was changed).
+
+Before slice 6 is built:
+
+- [ ] B-01 (High): a credit taken back after its credit note jams that rental's invoices, credit notes and receipts for good. New database update so an invoice may carry a reversal of a credit (and a credit note only a credit or a reversal of a charge); check the PDF's wording; test against the real database.
+- [ ] B-02 (High): the nightly document catch-up stops for a whole business at the first rental that fails. Give each rental its own try, a fixed order, and report the business as failed at the end.
+- [ ] B-03 (Medium): Overdue ignores direct debits. Money on its way by debit is not overdue; a failed debit is overdue at once. The slice 6 plan must stop assuming this exists.
+- [ ] B-05 (Medium): Overdue uses "oldest first" where the debit run uses "a debit pays its own charges first"; give both one shared rule, so days late is counted from the right week.
+- [ ] B-04 (Medium): limit a hand charge's date (Abhi to decide: not in the future, not before the rental began).
+
+Before the first real business:
+
+- [ ] B-06: add the business to the money updates that name only a row's ID (listed in the review's B8), with A-06's structural test.
+- [ ] B-08: when a document was expected and could not be made, tell the business on screen and on the charge's row.
+- [ ] B-10: label a receipt's balance with its date ("Balance on [date]").
+- [ ] B-11: refuse a numbering prefix the other series already uses.
+- [ ] Still open from 4 Nov, re-checked 11 Dec: A4-9 (a reversed damage charge still shows as charged on the damage record), A4-10 and G3-4 (a rent invoice whose email failed is never emailed again), G3-6 (the rent run charges a suspended or archived business's rentals: decide).
+- [ ] Ask the accountant: a rent week that starts before the GST registration day carries no GST for all seven days (the line's date decides); and each line's GST is rounded on its own, so a corrected week can differ by one cent from GST on the net amount (docs/legal-notes.md).
+
+For slice 7 (closing a rental; from B-07 and B-09):
+
+- [ ] Every new bond writer (hand refund, deduction) takes the rental's lock first, with a two-at-once test: the database's "never below nothing" guard does not stop two at the same moment by itself.
+- [ ] Add a database guard against hand correction of a Stripe bond entry, as the ledger has.
+- [ ] A deduction's two entries (bond and ledger) are written in one transaction.
+- [ ] Decide whether a closed rental's ledger lines and bond entries can still be reversed (today they can).
+
 ## Documents
 
 - [ ] The lawyer confirms 7 years: a Renter's personal details, signed PDFs
