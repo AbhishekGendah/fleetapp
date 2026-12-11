@@ -6,12 +6,15 @@ import {
   OWN_FAILURE_CODES,
   renterPaymentOutcome,
   debitPartOutcomes,
+  canPlanBeDebited,
   debitPlansOffered,
   debitRecoveryStep,
   firstWeekAfterNotice,
   instalmentShares,
   isRateRise,
+  isRentalOpenForDebit,
   isRentWeekDebitable,
+  plannedPartsLeft,
   rentWeekCents,
   signedRateChangeStartBlock,
   type DebitPartOutcome,
@@ -34,6 +37,61 @@ describe("the plans a one-off charge can take", () => {
   it("offers the weekly ones only while the car is out", () => {
     expect(debitPlansOffered(true)).toEqual(["not_debited", "next_debit", "own_debit", "split"]);
     expect(debitPlansOffered(false)).toEqual(["not_debited", "own_debit"]);
+  });
+});
+
+describe("the parts of a planned charge still to be taken", () => {
+  it("is the whole charge until it is dealt with, then nothing", () => {
+    for (const plan of ["next_debit", "own_debit"] as const) {
+      expect(plannedPartsLeft({ plan, weeks: null }, 120_00, 0)).toEqual([120_00]);
+      expect(plannedPartsLeft({ plan, weeks: null }, 120_00, 1)).toEqual([]);
+    }
+  });
+
+  it("is a split's shares not yet dealt with, in order", () => {
+    const split = { plan: "split", weeks: 3 } as const;
+
+    expect(plannedPartsLeft(split, 100_00, 0)).toEqual([33_34, 33_33, 33_33]);
+    expect(plannedPartsLeft(split, 100_00, 1)).toEqual([33_33, 33_33]);
+    expect(plannedPartsLeft(split, 100_00, 3)).toEqual([]);
+  });
+
+  it("is nothing for a charge that is invoice only", () => {
+    expect(plannedPartsLeft({ plan: "not_debited", weeks: null }, 120_00, 0)).toEqual([]);
+  });
+});
+
+describe("which rentals a debit can be made on", () => {
+  const out = { status: "active", rentModel: "blocks", isLongTerm: true } as const;
+
+  it("makes the week's debit only on a long-term weekly rental that is out", () => {
+    expect(isRentalOpenForDebit("scheduled_debit", out)).toBe(true);
+    expect(isRentalOpenForDebit("scheduled_debit", { ...out, status: "returned" })).toBe(false);
+    expect(isRentalOpenForDebit("scheduled_debit", { ...out, isLongTerm: false })).toBe(false);
+    expect(
+      isRentalOpenForDebit("scheduled_debit", { ...out, rentModel: "weekday", isLongTerm: null }),
+    ).toBe(false);
+  });
+
+  it("makes a charge's own debit while the rental is booked, out or back, never once closed", () => {
+    for (const status of ["booked", "active", "returned"] as const) {
+      expect(isRentalOpenForDebit("one_off_debit", { ...out, status })).toBe(true);
+    }
+    for (const status of ["draft", "closed", "cancelled"] as const) {
+      expect(isRentalOpenForDebit("one_off_debit", { ...out, status })).toBe(false);
+    }
+  });
+
+  it("takes a planned charge by the debit its plan waits for, never while paused", () => {
+    const back = { ...out, status: "returned", isPaused: false } as const;
+
+    expect(canPlanBeDebited("own_debit", back)).toBe(true);
+    expect(canPlanBeDebited("next_debit", back)).toBe(false);
+    expect(canPlanBeDebited("split", back)).toBe(false);
+    expect(canPlanBeDebited("split", { ...out, isPaused: false })).toBe(true);
+    expect(canPlanBeDebited("split", { ...out, isPaused: true })).toBe(false);
+    expect(canPlanBeDebited("own_debit", { ...out, isPaused: true })).toBe(false);
+    expect(canPlanBeDebited("not_debited", { ...out, isPaused: false })).toBe(false);
   });
 });
 

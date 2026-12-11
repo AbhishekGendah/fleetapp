@@ -5,7 +5,8 @@ import {
 } from "./direct-debits";
 import { DAYS_PER_WEEK, ledgerBalanceCents, type LedgerLineAmount } from "./ledger";
 import { AUSTRALIAN_LOCALE } from "./locale";
-import { BLOCK_MILLISECONDS } from "./rent-blocks";
+import { BLOCK_MILLISECONDS, type RentModel } from "./rent-blocks";
+import type { RentalStatus } from "./rentals";
 import { MILLISECONDS_PER_DAY, MILLISECONDS_PER_MINUTE } from "./time-units";
 
 /**
@@ -45,6 +46,58 @@ export function debitPlansOffered(isCarOut: boolean): DebitCollectionPlan[] {
   return DEBIT_COLLECTION_PLANS.filter((plan) => isCarOut || !WEEKLY_DEBIT_PLANS.has(plan));
 }
 
+/** The rentals a one-off charge can still be debited on (as "Debit on [date]" allows). */
+export const OWN_DEBIT_RENTAL_STATUSES = [
+  "booked",
+  "active",
+  "returned",
+] as const satisfies readonly RentalStatus[];
+
+/** What decides whether a rental's debits of a kind can be made. */
+export interface DebitedRental {
+  status: RentalStatus;
+  rentModel: RentModel;
+  /** None for a rental that is not on weekly rent. */
+  isLongTerm: boolean | null;
+}
+
+/**
+ * Whether a rental is open for a debit of this kind: the week's debit (and
+ * the one-off charges that wait for it) runs only on a long-term weekly
+ * rental that is out; a charge's own debit can still be made after the car
+ * is back. One rule for the debit run, its recovery and Overdue.
+ */
+export function isRentalOpenForDebit(
+  kind: "scheduled_debit" | "one_off_debit",
+  rental: DebitedRental,
+): boolean {
+  if (kind === "scheduled_debit") {
+    return (
+      rental.status === "active" && rental.rentModel === "blocks" && rental.isLongTerm === true
+    );
+  }
+  return OWN_DEBIT_RENTAL_STATUSES.some((status) => status === rental.status);
+}
+
+/**
+ * Whether a one-off charge's planned debit could be made on its rental:
+ * automatic debits not paused, and the rental open for the debit its plan
+ * waits for (next weekly debit and split go with the week's debit; "Debit
+ * on [date]" is a debit of its own).
+ */
+export function canPlanBeDebited(
+  plan: DebitCollectionPlan,
+  rental: DebitedRental & { isPaused: boolean },
+): boolean {
+  if (rental.isPaused || plan === "not_debited") {
+    return false;
+  }
+  return isRentalOpenForDebit(
+    WEEKLY_DEBIT_PLANS.has(plan) ? "scheduled_debit" : "one_off_debit",
+    rental,
+  );
+}
+
 export const MINIMUM_SPLIT_WEEKS = 2;
 export const MAXIMUM_SPLIT_WEEKS = 12;
 /** The split's box takes digits only and stops here (rule 31). */
@@ -59,6 +112,24 @@ export function instalmentShares(totalCents: number, instalments: number): numbe
   const base = Math.floor(totalCents / instalments);
   const left = totalCents - base * instalments;
   return Array.from({ length: instalments }, (_, index) => base + (index < left ? 1 : 0));
+}
+
+/**
+ * What a planned one-off charge's parts not yet dealt with would take, in
+ * order: the whole charge once, or a split's shares still to come.
+ */
+export function plannedPartsLeft(
+  plan: { plan: DebitCollectionPlan; weeks: number | null },
+  amountCents: number,
+  partsDealtWith: number,
+): number[] {
+  if (plan.plan === "not_debited") {
+    return [];
+  }
+  if (plan.plan !== "split") {
+    return partsDealtWith === 0 ? [amountCents] : [];
+  }
+  return instalmentShares(amountCents, plan.weeks ?? 0).slice(partsDealtWith);
 }
 
 /** Only rent weeks that started this recently are debited (decision 3); older ones stay owing. */

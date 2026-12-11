@@ -226,6 +226,12 @@ export interface OwingCharge {
   owingCents: number;
 }
 
+/** An amount that is for particular charges, the first of them first. */
+export interface ChargeShare {
+  chargeIds: readonly string[];
+  amountCents: number;
+}
+
 /**
  * Money that belongs to particular charges before anything else is counted:
  * a lowering line (a payment or a credit) and the charges it is for, share
@@ -235,7 +241,7 @@ export interface OwingCharge {
 export interface DirectedMoney {
   /** The payment or credit line that carries the money. */
   lineId: string;
-  shares: readonly { chargeIds: readonly string[]; amountCents: number }[];
+  shares: readonly ChargeShare[];
 }
 
 /**

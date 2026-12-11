@@ -1,11 +1,12 @@
 import {
   AUTOMATIC_NOTICE_LIMIT,
   billingDocumentTitle,
+  canPlanBeDebited,
   isDebitingPlan,
+  OWN_DEBIT_RENTAL_STATUSES,
   todayInTimeZone,
   type BillingDocumentKind,
   type DebitCollectionPlan,
-  type RentalStatus,
 } from "@fleetapp/core";
 import type { AnyDatabase } from "@fleetapp/db/client";
 import {
@@ -48,9 +49,6 @@ import { amountLineOf } from "./billing-email";
 import { readIssuedPdf } from "./billing-queries";
 import { issuePendingDocuments } from "./billing-run";
 import { emailBillingDocumentRecorded, type EmailRequester } from "./charge-notices";
-
-/** Rentals a one-off charge can still be debited on, so whose Renter still needs telling. */
-const NOTICE_STATUSES: readonly RentalStatus[] = ["booked", "active", "returned"];
 
 /** What the business sees of a one-off charge's invoice email and its debit. */
 export interface ChargeNotice {
@@ -157,20 +155,6 @@ export async function loadChargeNotices(
   );
 }
 
-/** Whether a plan's charge could be debited tonight on its rental, were its notice to come. */
-function couldBeDebited(row: {
-  plan: DebitCollectionPlan;
-  status: RentalStatus;
-  isPaused: boolean;
-  isWeekly: boolean;
-}): boolean {
-  if (row.isPaused || !NOTICE_STATUSES.includes(row.status)) {
-    return false;
-  }
-  // Next weekly debit and Split go with weekly debits: only on a long-term car out.
-  return row.plan === "own_debit" || (row.status === "active" && row.isWeekly);
-}
-
 /**
  * The business's one-off charges planned for a debit whose Renter has no
  * current notice (never given, voided by a change of plan, or lapsed): not
@@ -199,7 +183,8 @@ async function chargesAwaitingNotice(
         status: rentals.status,
         renterId: rentals.renterId,
         isPaused: sql<boolean>`${qualified(rentals.debitsPausedAt)} is not null`,
-        isWeekly: sql<boolean>`${qualified(rentals.rentModel)} = 'blocks' and ${qualified(rentals.isLongTerm)}`,
+        rentModel: rentals.rentModel,
+        isLongTerm: rentals.isLongTerm,
         ...PLAN_NOTICE_COLUMNS,
         partsDealtWith: PARTS_DEALT_WITH,
       })
@@ -217,7 +202,8 @@ async function chargesAwaitingNotice(
         and(
           eq(debitPlans.operatorId, operatorId),
           sql`${qualified(debitPlans.plan)}::text <> 'not_debited'`,
-          inArray(rentals.status, [...NOTICE_STATUSES]),
+          // Rentals a one-off charge can still be debited on, so whose Renter still needs telling.
+          inArray(rentals.status, [...OWN_DEBIT_RENTAL_STATUSES]),
           isNotNull(renters.email),
           sql`not exists (select 1 from ${ledgerLines} reversal
             where reversal.reverses_id = ${qualified(debitPlans.ledgerLineId)})`,
@@ -227,7 +213,7 @@ async function chargesAwaitingNotice(
     // The run stops after AUTOMATIC_NOTICE_LIMIT emails of a plan: the charge then asks the business.
     const untold = planned.filter(
       (row) =>
-        couldBeDebited(row) &&
+        canPlanBeDebited(row.plan, row) &&
         row.automaticNoticeCount < AUTOMATIC_NOTICE_LIMIT &&
         !currentNoticeOf(row, row.partsDealtWith, today),
     );

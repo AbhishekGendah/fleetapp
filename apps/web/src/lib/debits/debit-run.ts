@@ -4,6 +4,8 @@ import {
   debitRecoveryStep,
   type debitWorkLeft,
   describeErrorForLog,
+  isRentalOpenForDebit,
+  OWN_DEBIT_RENTAL_STATUSES,
   todayInTimeZone,
 } from "@fleetapp/core";
 import {
@@ -125,7 +127,8 @@ async function reservedDebitFacts(tx: AnyTransaction, operatorId: string, paymen
       purpose: payments.purpose,
       pausedAt: rentals.debitsPausedAt,
       rentalStatus: rentals.status,
-      isWeeklyRental: sql<boolean>`${qualified(rentals.rentModel)} = 'blocks' and ${qualified(rentals.isLongTerm)}`,
+      rentModel: rentals.rentModel,
+      isLongTerm: rentals.isLongTerm,
       mandateStatus: paymentMandates.status,
       mandateDetachedAt: paymentMandates.detachedAt,
       customerId: renterStripeCustomers.stripeCustomerId,
@@ -196,10 +199,10 @@ async function canStillBeMade(
     if (!facts || facts.pausedAt !== null || facts.customerId === null) {
       return true;
     }
-    const isRentalOpen =
-      facts.purpose === "scheduled_debit"
-        ? facts.rentalStatus === "active" && facts.isWeeklyRental
-        : OWN_DEBIT_STATUSES.some((status) => status === facts.rentalStatus);
+    const isRentalOpen = isRentalOpenForDebit(
+      facts.purpose === "scheduled_debit" ? "scheduled_debit" : "one_off_debit",
+      { status: facts.rentalStatus, rentModel: facts.rentModel, isLongTerm: facts.isLongTerm },
+    );
     const isMandateWorking = facts.mandateStatus === "active" && facts.mandateDetachedAt === null;
     return !isRentalOpen || !isMandateWorking || !(await isStillOwing(tx, operatorId, debit));
   });
@@ -329,9 +332,6 @@ async function canDebitNow(deps: PaymentDependencies, operatorId: string): Promi
   return (await debitDayNow(deps, operatorId)) !== null;
 }
 
-/** The rentals a one-off charge can still be debited on (as "Debit on [date]" allows). */
-const OWN_DEBIT_STATUSES = ["booked", "active", "returned"] as const;
-
 /**
  * The business's rentals to look at tonight, automatic debits not paused:
  * its long-term rentals out (the week's debit), and any rental with a
@@ -368,7 +368,7 @@ async function rentalsToDebit(
           eq(debitPlans.operatorId, operatorId),
           eq(debitPlans.plan, "own_debit"),
           lte(debitNotices.noticeDate, today),
-          inArray(rentals.status, [...OWN_DEBIT_STATUSES]),
+          inArray(rentals.status, [...OWN_DEBIT_RENTAL_STATUSES]),
           isNull(rentals.debitsPausedAt),
           sql`${PARTS_DEALT_WITH} = 0`,
           sql`not exists (select 1 from ${ledgerLines} reversal

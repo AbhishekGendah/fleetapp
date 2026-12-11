@@ -1,6 +1,7 @@
 import {
   instalmentShares,
   isCheckViolation,
+  isRentalOpenForDebit,
   isWithinNotice,
   isRentWeekDebitable,
   rentWeekCents,
@@ -11,16 +12,15 @@ import {
   ACTIVITY_ACTIONS,
   ACTIVITY_ENTITY_TYPES,
   debitItems,
-  debitNotices,
-  debitPlans,
   payments,
   rentals,
 } from "@fleetapp/db/schema";
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
-import { currentNoticeOf, NOTICE_OF_PLAN, PLAN_NOTICE_COLUMNS } from "./plan-notices";
+import { partsDealtWithOf, selectDebitParts, type DebitLedgerLine } from "./debit-facts";
+import { currentNoticeOf, selectPlansWithNotices } from "./plan-notices";
 import { debitsResumedAt, stripeCustomerOf, usableMandateOf } from "./debit-queries";
-import { debitRoomOf, type DebitLedgerLine, type DebitPart, type DebitRoom } from "./debit-room";
+import { debitRoomOf, type DebitPart, type DebitRoom } from "./debit-room";
 
 const SYSTEM_ACTOR = { type: "system", id: null } as const;
 
@@ -33,12 +33,7 @@ async function partsDealtWith(
   operatorId: string,
   rentalId: string,
 ): Promise<ReadonlyMap<string, number>> {
-  const rows = await tx
-    .select({ lineId: debitItems.ledgerLineId, parts: sql<number>`count(*)`.mapWith(Number) })
-    .from(debitItems)
-    .where(and(eq(debitItems.operatorId, operatorId), eq(debitItems.rentalId, rentalId)))
-    .groupBy(debitItems.ledgerLineId);
-  return new Map(rows.map((row) => [row.lineId, row.parts]));
+  return partsDealtWithOf(await selectDebitParts(tx, operatorId, [rentalId]));
 }
 
 /**
@@ -54,16 +49,7 @@ async function noticedPlans(
   today: string,
   dealtWith: ReadonlyMap<string, number>,
 ) {
-  const plans = await tx
-    .select({
-      lineId: debitPlans.ledgerLineId,
-      plan: debitPlans.plan,
-      weeks: debitPlans.weeks,
-      ...PLAN_NOTICE_COLUMNS,
-    })
-    .from(debitPlans)
-    .leftJoin(debitNotices, NOTICE_OF_PLAN)
-    .where(and(eq(debitPlans.operatorId, operatorId), eq(debitPlans.rentalId, rentalId)));
+  const plans = await selectPlansWithNotices(tx, operatorId, [rentalId]);
   return plans.filter((plan) => {
     const done = dealtWith.get(plan.lineId) ?? 0;
     return isWithinNotice(currentNoticeOf(plan, done, today), done + 1, today);
@@ -236,21 +222,19 @@ async function debitableRental(tx: AnyTransaction, operatorId: string, rentalId:
   const [rental] = await tx
     .select({
       renterId: rentals.renterId,
+      status: rentals.status,
+      rentModel: rentals.rentModel,
+      isLongTerm: rentals.isLongTerm,
       handedOverAt: rentals.handedOverAt,
       debitsPausedAt: rentals.debitsPausedAt,
     })
     .from(rentals)
-    .where(
-      and(
-        eq(rentals.id, rentalId),
-        eq(rentals.operatorId, operatorId),
-        eq(rentals.status, "active"),
-        eq(rentals.rentModel, "blocks"),
-        eq(rentals.isLongTerm, true),
-        isNotNull(rentals.handedOverAt),
-      ),
-    );
-  return rental?.handedOverAt && !rental.debitsPausedAt
+    .where(and(eq(rentals.id, rentalId), eq(rentals.operatorId, operatorId)));
+  const isDebitable =
+    rental !== undefined &&
+    isRentalOpenForDebit("scheduled_debit", rental) &&
+    rental.debitsPausedAt === null;
+  return isDebitable && rental.handedOverAt
     ? { renterId: rental.renterId, handedOverAt: rental.handedOverAt }
     : null;
 }
