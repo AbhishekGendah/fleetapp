@@ -3,6 +3,7 @@ import {
   directDebitState,
   isOvertakenMandate,
   mandateStatusOf,
+  type BondUnconfirmed,
   type DirectDebitState,
   type MandateEndReason,
   type MandateStatus,
@@ -52,14 +53,16 @@ export interface RentalPayments {
   bond: RentalBondByStripe;
 }
 
-/** A rental's bond as Stripe's payments leave it. */
-export interface RentalBondByStripe {
+/**
+ * A rental's bond as Stripe's payments leave it. With it, what was being
+ * paid when the Stripe account was disconnected: never confirmed, for the
+ * business to check.
+ */
+export interface RentalBondByStripe extends BondUnconfirmed {
   requiredCents: number;
   heldCents: number;
   pendingCents: number;
   toCollectCents: number;
-  /** Being paid when the Stripe account was disconnected: never confirmed, for the business to check. */
-  unconfirmedCents: number;
 }
 
 export function selectMandates(
@@ -162,6 +165,7 @@ export async function rentalPaymentsIn(
         pendingCents,
       }),
       unconfirmedCents: bond.unconfirmedCents,
+      unconfirmedPageCents: bond.unconfirmedPageCents,
     },
   };
 }

@@ -444,7 +444,10 @@ describe("Renter payments", () => {
       expect(page!.status).toBe("open");
     });
 
-    it("names a business with only a bond payment still clearing", async () => {
+    /** Leaves nothing of Operator A's waiting: its account disconnected, bond pages settled, payments ended. */
+    async function nothingOfAWaiting(): Promise<void> {
+      // Set here, not left over from the test before: each test stands alone (review B-5c).
+      await setDisconnected(operatorAId, true);
       // Only the direct-debit page is left open: nothing of the bond's is waiting.
       await superuser.db.execute(
         sql`UPDATE stripe_checkouts SET status = 'expired'
@@ -461,9 +464,27 @@ describe("Renter payments", () => {
         sql`UPDATE payments SET status = 'failed', settled_at = now()
           WHERE status = 'pending' AND rental_id = ${rentalId}`,
       );
+    }
+
+    it("names a business with only a bond payment still clearing", async () => {
+      await nothingOfAWaiting();
       expect(await operatorsToClose()).not.toContain(operatorAId);
       await addPayment({ method: "becs_debit" });
       expect(await operatorsToClose()).toContain(operatorAId);
+    });
+
+    it("names a business with only a finished bond page, until its payment is recorded (review B-5b)", async () => {
+      await nothingOfAWaiting();
+      const sessionId = stripeId("cs_test");
+      await bondPage("complete", sessionId);
+      expect(await operatorsToClose()).toContain(operatorAId);
+      // Its payment recorded, and already ended: the page is settled, so nothing is left to close.
+      await addPayment({
+        stripeCheckoutSessionId: sessionId,
+        status: "succeeded",
+        settledAt: new Date(),
+      });
+      expect(await operatorsToClose()).not.toContain(operatorAId);
     });
   });
 

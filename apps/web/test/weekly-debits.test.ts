@@ -8,6 +8,7 @@ import {
   paymentLedgerLines,
   paymentMandates,
   payments,
+  stripeCheckouts,
 } from "@fleetapp/db/schema";
 import { connectAs, type TestConnection } from "@fleetapp/db/testing";
 import { withTenant } from "@fleetapp/db/tenant-context";
@@ -1069,10 +1070,16 @@ describe("weekly debits", () => {
             ),
           ),
         );
+      // What it was and for how much is logged too, for checking in Stripe (review B-4).
       const CLOSED_ONCE = [
         {
           actorType: "system",
-          valuesAfter: { status: "failed", failureCode: "stripe_disconnected" },
+          valuesAfter: {
+            status: "failed",
+            failureCode: "stripe_disconnected",
+            purpose: "scheduled_debit",
+            amountCents: RENT_CENTS,
+          },
         },
       ];
       expect(await closingsLogged()).toEqual([CLOSED_ONCE, CLOSED_ONCE]);
@@ -1102,10 +1109,7 @@ describe("weekly debits", () => {
 
     it("is caught by the follow-up when closing them was missed at the time", async () => {
       const { business, rentalIds } = await businessWithWaitingDebits("Missed Disconnect Pty Ltd");
-      // Disconnected, as an account read finds it, with nothing closing its debits then.
-      await superuser.db.execute(
-        sql`update stripe_accounts set disconnected_at = now() where operator_id = ${business.operatorId}`,
-      );
+      await markDisconnected(business);
       expect((await waitingOf(business, rentalIds)).map((debit) => debit.status)).toEqual([
         "pending",
         "pending",
@@ -1119,6 +1123,110 @@ describe("weekly debits", () => {
       expect(problems.filter((problem) => problem.operatorId === business.operatorId)).toHaveLength(
         2,
       );
+    });
+
+    /** Disconnected, as an account read finds it, with nothing closed at the time. */
+    function markDisconnected(business: ActingUser) {
+      return superuser.db.execute(
+        sql`update stripe_accounts set disconnected_at = now() where operator_id = ${business.operatorId}`,
+      );
+    }
+
+    /** A new business on Stripe whose Renter has opened Stripe's bond page for a booked rental. */
+    async function businessWithBondPage(name: string) {
+      const business = await seedOperatorWithUser(admin, name);
+      await kit.connectStripe(business);
+      const rental = await kit.bookedRental(business);
+      const visit = await kit.openedPaymentsLink(business, rental.rentalId);
+      const sessionId = await kit.visitStripe(visit, "bond");
+      return { business, rentalId: rental.rentalId, sessionId };
+    }
+
+    /** The follow-up for every business, and what it told AGS about this one. */
+    async function followUpTold(business: ActingUser): Promise<DebitProblem[]> {
+      const { deps, problems } = collectingAt(new Date());
+      await runDebitFollowUp(deps);
+      return problems.filter((problem) => problem.operatorId === business.operatorId);
+    }
+
+    // The bond cases live here, not in bond-at-disconnect.test.ts: only this file
+    // runs the follow-up for every business (the files share one database).
+    it("is caught by the follow-up for a business with only a bond payment still clearing", async () => {
+      const { business, rentalId, sessionId } = await businessWithBondPage("Bond Missed Pty Ltd");
+      expect(await kit.deliver(stripe.finishCheckout(sessionId, "becs_debit"))).toBe("handled");
+      await markDisconnected(business);
+
+      const told = await followUpTold(business);
+
+      const [payment] = await debitsOf(rentalId, business);
+      expect(payment).toMatchObject({
+        purpose: "bond",
+        status: "failed",
+        failureCode: "stripe_disconnected",
+      });
+      expect(told).toEqual([
+        { kind: "bond_closed_on_disconnect", operatorId: business.operatorId, id: payment!.id },
+      ]);
+      expect(await followUpTold(business)).toEqual([]);
+    });
+
+    it("is caught by the follow-up for a business with only a bond page not settled", async () => {
+      const { business, sessionId } = await businessWithBondPage("Bond Page Missed Pty Ltd");
+      await markDisconnected(business);
+
+      const told = await followUpTold(business);
+
+      const [page] = await withTenant(web.db, business.operatorId, (tx) =>
+        tx
+          .select({ id: stripeCheckouts.id, status: stripeCheckouts.status })
+          .from(stripeCheckouts)
+          .where(eq(stripeCheckouts.stripeCheckoutSessionId, sessionId)),
+      );
+      expect(page!.status).toBe("disconnected");
+      // Its own kind: the ID is of our record of the page, not of a payment.
+      expect(told).toEqual([
+        { kind: "bond_page_closed_on_disconnect", operatorId: business.operatorId, id: page!.id },
+      ]);
+      expect(await followUpTold(business)).toEqual([]);
+    });
+
+    it("closes the rest when one cannot be closed, says so, and closes that one the next time", async () => {
+      const { business, rentalIds } = await businessWithWaitingDebits("Half Closed Pty Ltd");
+      await markDisconnected(business);
+      const { deps, problems } = collectingAt(new Date());
+      let isFirst = true;
+      const failingOnce: PaymentDependencies = {
+        ...deps,
+        now: () => {
+          if (isFirst) {
+            isFirst = false;
+            throw new Error("the first one cannot be closed");
+          }
+          return deps.now();
+        },
+      };
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await expect(closeDisconnectedPayments(failingOnce, business.operatorId)).rejects.toThrow(
+          "1 payments of a disconnected account could not be closed",
+        );
+        expect(logged).toHaveBeenCalledTimes(1);
+      } finally {
+        logged.mockRestore();
+      }
+      // One is closed and reported; the one that failed is still waiting, with nothing half-done.
+      expect((await waitingOf(business, rentalIds)).map((debit) => debit.status).sort()).toEqual([
+        "failed",
+        "pending",
+      ]);
+      expect(problems).toHaveLength(1);
+
+      expect(await closeDisconnectedPayments(deps, business.operatorId)).toBe(1);
+      expect((await waitingOf(business, rentalIds)).map((debit) => debit.failureCode)).toEqual([
+        "stripe_disconnected",
+        "stripe_disconnected",
+      ]);
+      expect(problems).toHaveLength(2);
     });
 
     /** The payments code with the business's Stripe account disconnected straight after its next debit is made. */

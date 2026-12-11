@@ -2,6 +2,7 @@ import {
   STRIPE_DISCONNECTED_CODE,
   DEBIT_NOT_SENT_CODE,
   DEBIT_UNMATCHED_CODE,
+  type PaymentPurpose,
 } from "@fleetapp/core";
 import { recordActivity } from "@fleetapp/db/activity";
 import type { AnyTransaction } from "@fleetapp/db/client";
@@ -26,6 +27,7 @@ const SYSTEM_ACTOR = { type: "system", id: null } as const;
 interface LockedDebit {
   id: string;
   rentalId: string;
+  purpose: PaymentPurpose;
   amountCents: number;
   status: "pending" | "succeeded" | "failed" | "refunded";
   stripePaymentIntentId: string | null;
@@ -108,6 +110,7 @@ async function lockDebit(tx: AnyTransaction, paymentId: string): Promise<LockedD
     .select({
       id: payments.id,
       rentalId: payments.rentalId,
+      purpose: payments.purpose,
       amountCents: payments.amountCents,
       status: payments.status,
       stripePaymentIntentId: payments.stripePaymentIntentId,
@@ -244,13 +247,17 @@ export async function applyDebitRead(
   return { rentalWithLine: isAdded ? debit.rentalId : null, problem: null };
 }
 
-/** Marks a debit failed and logs it; the caller holds its rental's lock and has checked the debit. */
+/**
+ * Marks a debit failed and logs it; the caller holds its rental's lock and
+ * has checked the debit. `logged` is anything more the log entry should say.
+ */
 async function markDebitFailed(
   tx: AnyTransaction,
   operatorId: string,
   debitId: string,
   failure: { failureCode: string | null; paymentIntentId: string | null },
   now: Date,
+  logged: Record<string, unknown> = {},
 ): Promise<void> {
   await tx
     .update(payments)
@@ -268,7 +275,7 @@ async function markDebitFailed(
     entityType: ACTIVITY_ENTITY_TYPES.payment,
     entityId: debitId,
     action: ACTIVITY_ACTIONS.statusChanged,
-    valuesAfter: { status: "failed", failureCode: failure.failureCode },
+    valuesAfter: { status: "failed", failureCode: failure.failureCode, ...logged },
   });
 }
 
@@ -322,7 +329,11 @@ export async function failDisconnectedPayment(
   if (!locked || locked.status !== "pending") {
     return false;
   }
-  await markDebitFailed(tx, operatorId, debit.id, DISCONNECTED, now);
+  // What it was and for how much: the business checks it in Stripe from the log too (review B-4).
+  await markDebitFailed(tx, operatorId, debit.id, DISCONNECTED, now, {
+    purpose: locked.purpose,
+    amountCents: locked.amountCents,
+  });
   return true;
 }
 

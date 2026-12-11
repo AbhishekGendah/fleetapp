@@ -5,6 +5,7 @@ import {
   bondUnconfirmedText,
   formatCalendarDate,
   formatCents,
+  formatDateTimeInTimeZone,
   operatorSettingsSchema,
   PAYMENT_METHOD_LABELS,
   readSettings,
@@ -97,6 +98,20 @@ function heldUntil(rental: RentalDetail, returnedAt: Date, timeZone: string): st
   return bondHeldUntil(returnedAt, settings.bondHoldDaysAfterReturn, timeZone);
 }
 
+/**
+ * Until when the Renter may still be able to pay on a Stripe page the
+ * disconnect cut off, in the business's time; nothing once it is past.
+ * Paid at Stripe after the business has looked would be missed, so it is
+ * told to check after then (review B-2 of
+ * docs/plans/bond-at-stripe-disconnect.md).
+ */
+function pagePayableUntilText(account: BondAccount, clock: RentalClock): string | null {
+  const lastsUntil = account.unconfirmedPageExpiresAt;
+  return lastsUntil && lastsUntil.getTime() > clock.now.getTime()
+    ? formatDateTimeInTimeZone(lastsUntil, clock.timeZone)
+    : null;
+}
+
 export async function BondCard({
   rental,
   user,
@@ -150,7 +165,10 @@ export async function BondCard({
         ) : null}
         {account.owingCents > 0 && account.unconfirmedCents > 0 ? (
           <p role="status" className="text-attention text-sm font-medium">
-            {bondUnconfirmedText(account.unconfirmedCents, BOND_OPEN_STATUSES.has(rental.status))}
+            {bondUnconfirmedText(account, {
+              canRecordByHand: BOND_OPEN_STATUSES.has(rental.status),
+              pagePayableUntilText: pagePayableUntilText(account, clock),
+            })}
           </p>
         ) : null}
         {toRefundCents > 0 ? (

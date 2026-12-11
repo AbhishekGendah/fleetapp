@@ -193,7 +193,9 @@ test.describe.serial("weekly debits on the rental page", () => {
     try {
       await page.goto("/settings/payments", { waitUntil: "networkidle" });
       await expect(
-        page.getByText(/These were on their way when Stripe was disconnected/),
+        page.getByText(
+          /These were on their way, or on Stripe's page, when Stripe was disconnected/,
+        ),
       ).toBeVisible();
       // This rental's own row: another test's bond payment may be listed too.
       const toCheck = page

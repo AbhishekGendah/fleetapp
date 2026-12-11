@@ -4,13 +4,13 @@ import type { DebitProblem } from "@fleetapp/core";
 import { activityLog, bondMovements, payments, stripeCheckouts } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { connectAs, type TestConnection } from "@fleetapp/db/testing";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import type { ActingUser } from "../src/lib/acting-user";
 import { loadBondAccount } from "../src/lib/bonds/bond-account";
 import { recordBondReceived } from "../src/lib/bonds/bond-records";
-import { runDebitFollowUp } from "../src/lib/debits/debit-run";
+import { followUpForOperator } from "../src/lib/debits/debit-run";
 import {
   closeDisconnectedPayments,
   loadDisconnectedPayments,
@@ -32,11 +32,27 @@ import { PAYMENTS_WEBHOOK_SECRET, paymentsTestKit } from "./payment-fixtures";
 /** The test rental's bond: $500 (bookTestRental). */
 const BOND_CENTS = 500_00;
 const DISCONNECTED_CODE = "stripe_disconnected";
+/**
+ * A page lasts an hour. Disconnected this long from now, the page was over
+ * for longer than Stripe keeps sending its news (STRIPE_RETRY_WINDOW_MS, 3
+ * days) by then; disconnected a day from now, its news could still have
+ * been on its way. The disconnect is moved, not the page: the database
+ * refuses a change to a page's own times.
+ */
+const LONG_AFTER_THE_PAGE = sql`interval '4 days'`;
+const SOON_AFTER_THE_PAGE = sql`interval '1 day'`;
 
 /**
  * A bond payment under way when the business's Stripe account is
  * disconnected (docs/plans/bond-at-stripe-disconnect.md): before, it stayed
  * "on its way" for ever and the bond could not be recorded by hand.
+ *
+ * The test files share one database, and weekly-debits.test.ts runs the
+ * debit follow-up for every business: it may close a business of this file
+ * in the moment between its disconnect and its own close, and is then the
+ * one told. So this file never runs the follow-up for all, and where it
+ * checks who was told it allows for that; weekly-debits.test.ts checks the
+ * follow-up and what AGS is told strictly (review B-7).
  */
 describe("a bond payment under way when Stripe is disconnected", () => {
   let admin: TestConnection;
@@ -68,6 +84,11 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       },
       problems,
     };
+  }
+
+  /** Told of exactly this, unless another file's follow-up closed it in the same moment (see above). */
+  function expectTold(problems: DebitProblem[], expected: DebitProblem): void {
+    expect([[], [expected]]).toContainEqual(problems);
   }
 
   /** A new business on Stripe with a booked rental whose Renter has opened Stripe's bond page. */
@@ -116,11 +137,28 @@ describe("a bond payment under way when Stripe is disconnected", () => {
     return problems;
   }
 
-  /** Disconnected as an account read finds it, with nothing closed at the time. */
-  function markDisconnected(business: ActingUser) {
+  /** Disconnected as an account read finds it, with nothing closed at the time; now, or this long from now. */
+  function markDisconnected(business: ActingUser, fromNow: SQL = sql`interval '0'`) {
     return superuser.db.execute(
-      sql`update stripe_accounts set disconnected_at = now() where operator_id = ${business.operatorId}`,
+      sql`update stripe_accounts set disconnected_at = now() + ${fromNow}
+        where operator_id = ${business.operatorId}`,
     );
+  }
+
+  /**
+   * Runs `work` with the business's account not marked disconnected, then
+   * marks it again: how Stripe's news lands when it was read just before
+   * the disconnect was saved and applied just after.
+   */
+  async function reconnectedWhile(business: ActingUser, work: () => Promise<void>): Promise<void> {
+    await superuser.db.execute(
+      sql`update stripe_accounts set disconnected_at = null where operator_id = ${business.operatorId}`,
+    );
+    try {
+      await work();
+    } finally {
+      await markDisconnected(business);
+    }
   }
 
   function bondOf(business: ActingUser, rentalId: string) {
@@ -169,7 +207,11 @@ describe("a bond payment under way when Stripe is disconnected", () => {
   function loggedFor(business: ActingUser, entityId: string, action: string) {
     return withTenant(web.db, business.operatorId, (tx) =>
       tx
-        .select({ actorType: activityLog.actorType, valuesAfter: activityLog.valuesAfter })
+        .select({
+          actorType: activityLog.actorType,
+          valuesBefore: activityLog.valuesBefore,
+          valuesAfter: activityLog.valuesAfter,
+        })
         .from(activityLog)
         .where(
           and(
@@ -205,20 +247,31 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       const [payment] = await bondPaymentsOf(business, rentalId);
       expect(payment).toMatchObject({ status: "failed", failureCode: DISCONNECTED_CODE });
       expect(payment!.settledAt).toBeInstanceOf(Date);
-      expect(problems).toEqual([
-        { kind: "bond_closed_on_disconnect", operatorId: business.operatorId, id: payment!.id },
-      ]);
+      expectTold(problems, {
+        kind: "bond_closed_on_disconnect",
+        operatorId: business.operatorId,
+        id: payment!.id,
+      });
       // Nothing was put on the bond by the close: it is the business's to check.
       expect(await bondEntriesOf(business, rentalId)).toEqual([]);
       expect(await bondOf(business, rentalId)).toMatchObject({
         heldCents: 0,
         onItsWayCents: 0,
         unconfirmedCents: BOND_CENTS,
+        // A payment we know was made, not a page that may never have been paid.
+        unconfirmedPageCents: 0,
         toReceiveByHandCents: BOND_CENTS,
       });
+      // What it was and for how much is in the log, for checking in Stripe (review B-4).
       expect(await loggedFor(business, payment!.id, "status_changed")).toContainEqual({
         actorType: "system",
-        valuesAfter: { status: "failed", failureCode: DISCONNECTED_CODE },
+        valuesBefore: null,
+        valuesAfter: {
+          status: "failed",
+          failureCode: DISCONNECTED_CODE,
+          purpose: "bond",
+          amountCents: BOND_CENTS,
+        },
       });
 
       // The bug: the bond can now be recorded by hand.
@@ -241,6 +294,7 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       expect(await bondShown()).toMatchObject({
         pendingCents: 0,
         unconfirmedCents: BOND_CENTS,
+        unconfirmedPageCents: 0,
         toCollectCents: BOND_CENTS,
       });
     });
@@ -256,6 +310,24 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       expect(payment).toMatchObject({ status: "failed", failureCode: DISCONNECTED_CODE });
       expect((await bondOf(business, rentalId)).heldCents).toBe(BOND_CENTS);
       expect(await bondEntriesOf(business, rentalId)).toHaveLength(1);
+    });
+
+    it("never records that it cleared after it was closed, even news that passed the disconnect check first", async () => {
+      const { business, rentalId, sessionId } = await businessWithBondClearing(
+        "Bond Payment Race Pty Ltd",
+      );
+      await markDisconnected(business);
+      await closeDisconnectedPayments(collecting().deps, business.operatorId);
+      expect((await receivedByHand(business, rentalId)).status).toBe("saved");
+
+      // The news as it would land had it been read just before the disconnect was saved.
+      await reconnectedWhile(business, async () => {
+        expect(await kit.deliver(stripe.settlePayment(sessionId, true))).toBe("handled");
+      });
+      const [payment] = await bondPaymentsOf(business, rentalId);
+      expect(payment).toMatchObject({ status: "failed", failureCode: DISCONNECTED_CODE });
+      expect(await bondEntriesOf(business, rentalId)).toHaveLength(1);
+      expect((await bondOf(business, rentalId)).heldCents).toBe(BOND_CENTS);
     });
 
     it("is left alone when it cleared before the disconnect", async () => {
@@ -284,40 +356,84 @@ describe("a bond payment under way when Stripe is disconnected", () => {
 
       const page = await pageOf(business, sessionId);
       expect(page.status).toBe("disconnected");
-      expect(problems).toEqual([
-        { kind: "bond_closed_on_disconnect", operatorId: business.operatorId, id: page.id },
-      ]);
+      // Its own kind: the ID is of our record of the page, not of a payment (review B-6).
+      expectTold(problems, {
+        kind: "bond_page_closed_on_disconnect",
+        operatorId: business.operatorId,
+        id: page.id,
+      });
       expect(await bondOf(business, rentalId)).toMatchObject({
         onItsWayCents: 0,
         unconfirmedCents: BOND_CENTS,
+        unconfirmedPageCents: BOND_CENTS,
         toReceiveByHandCents: BOND_CENTS,
       });
+      // The log says the Renter had finished the page, so a payment is likely (review B-2).
       const CLOSED_ONCE = [
-        { actorType: "system", valuesAfter: { purpose: "bond", amountCents: BOND_CENTS } },
+        {
+          actorType: "system",
+          valuesBefore: { status: "complete" },
+          valuesAfter: { status: "disconnected", purpose: "bond", amountCents: BOND_CENTS },
+        },
       ];
       expect(await loggedFor(business, rentalId, "checkout_cut_off")).toEqual(CLOSED_ONCE);
 
       // Done once (rule 20): run again, nothing more is closed, logged or reported.
       const again = collecting();
       expect(await closeDisconnectedPayments(again.deps, business.operatorId)).toBe(0);
-      await runDebitFollowUp(again.deps);
-      expect(again.problems.filter((each) => each.operatorId === business.operatorId)).toEqual([]);
+      await followUpForOperator(again.deps, business.operatorId);
+      expect(again.problems).toEqual([]);
       expect(await loggedFor(business, rentalId, "checkout_cut_off")).toEqual(CLOSED_ONCE);
       expect((await receivedByHand(business, rentalId)).status).toBe("saved");
     });
 
-    it("closes a page still open, which the Renter may have been paying", async () => {
+    it("closes a page still open, which the Renter may have been paying, and says it was only open", async () => {
       const { business, rentalId, sessionId } =
         await businessWithBondPage("Bond Page Open Pty Ltd");
+      const before = new Date();
       await disconnect(business);
       expect((await pageOf(business, sessionId)).status).toBe("disconnected");
-      expect((await bondOf(business, rentalId)).unconfirmedCents).toBe(BOND_CENTS);
+      const bond = await bondOf(business, rentalId);
+      expect(bond).toMatchObject({
+        unconfirmedCents: BOND_CENTS,
+        unconfirmedPageCents: BOND_CENTS,
+      });
+      // The page lasts a while yet at Stripe: the Bond card says to check after then.
+      expect(bond.unconfirmedPageExpiresAt!.getTime()).toBeGreaterThan(before.getTime());
+      expect(await loggedFor(business, rentalId, "checkout_cut_off")).toEqual([
+        {
+          actorType: "system",
+          valuesBefore: { status: "open" },
+          valuesAfter: { status: "disconnected", purpose: "bond", amountCents: BOND_CENTS },
+        },
+      ]);
     });
 
-    it("is caught by the follow-up for a business with only a page not settled", async () => {
-      const { business, sessionId } = await businessWithBondPage("Bond Page Missed Pty Ltd");
-      await markDisconnected(business);
-      await runDebitFollowUp(collecting().deps);
+    it("marks a page that was over long before the disconnect as expired, with nothing to check", async () => {
+      const { business, rentalId, sessionId } = await businessWithBondPage(
+        "Bond Page Long Over Pty Ltd",
+      );
+      // Still "open" only because its "expired" news was lost; a payment would have been heard of.
+      await markDisconnected(business, LONG_AFTER_THE_PAGE);
+      const { deps, problems } = collecting();
+      expect(await closeDisconnectedPayments(deps, business.operatorId)).toBe(0);
+
+      expect(problems).toEqual([]);
+      expect((await pageOf(business, sessionId)).status).toBe("expired");
+      expect(await bondOf(business, rentalId)).toMatchObject({
+        unconfirmedCents: 0,
+        unconfirmedPageCents: 0,
+        unconfirmedPageExpiresAt: null,
+        toReceiveByHandCents: BOND_CENTS,
+      });
+      expect(await loggedFor(business, rentalId, "checkout_cut_off")).toEqual([]);
+      expect((await loadDisconnectedPayments(web.db, business.operatorId)).total).toBe(0);
+    });
+
+    it("still closes a page that ran out of time only shortly before the disconnect", async () => {
+      const { business, sessionId } = await businessWithBondPage("Bond Page Just Over Pty Ltd");
+      await markDisconnected(business, SOON_AFTER_THE_PAGE);
+      await closeDisconnectedPayments(collecting().deps, business.operatorId);
       expect((await pageOf(business, sessionId)).status).toBe("disconnected");
     });
 
@@ -330,35 +446,16 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       expect((await receivedByHand(business, rentalId)).status).toBe("saved");
 
       // The news as it would land had it been read just before the disconnect was saved.
-      await superuser.db.execute(
-        sql`update stripe_accounts set disconnected_at = null where operator_id = ${business.operatorId}`,
-      );
-      try {
+      await reconnectedWhile(business, async () => {
         expect(await kit.deliver(paid)).toBe("handled");
-      } finally {
-        await markDisconnected(business);
-      }
+      });
       expect(await bondPaymentsOf(business, rentalId)).toEqual([]);
       expect(await bondEntriesOf(business, rentalId)).toHaveLength(1);
       expect((await bondOf(business, rentalId)).heldCents).toBe(BOND_CENTS);
     });
   });
 
-  describe("the follow-up and the list", () => {
-    it("is caught by the follow-up when closing was missed at the time, for a business with only a bond payment", async () => {
-      const { business, rentalId } = await businessWithBondClearing("Bond Missed Pty Ltd");
-      await markDisconnected(business);
-      expect((await bondOf(business, rentalId)).onItsWayCents).toBe(BOND_CENTS);
-
-      const { deps, problems } = collecting();
-      await runDebitFollowUp(deps);
-
-      expect((await bondOf(business, rentalId)).onItsWayCents).toBe(0);
-      expect(
-        problems.filter((each) => each.operatorId === business.operatorId).map((each) => each.kind),
-      ).toEqual(["bond_closed_on_disconnect"]);
-    });
-
+  describe("the list, and a business still connected", () => {
     it("lists each for the business in Settings, marked as bond, and never another business's", async () => {
       const clearing = await businessWithBondClearing("Bond Listed Pty Ltd");
       const other = await businessWithBondClearing("Bond Other Business Pty Ltd");
@@ -377,6 +474,8 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       for (const row of listed.payments) {
         expect(row).toMatchObject({ purpose: "bond", amountCents: BOND_CENTS });
         expect(row.startedAt).toBeInstanceOf(Date);
+        // The page is marked as one: it may never have been paid (review B-2).
+        expect(row.isStripePage).toBe(row.rentalId === second.rentalId);
       }
       // The other business is still connected: nothing of its was closed, and it sees none of these.
       expect(await bondOf(other.business, other.rentalId)).toMatchObject({

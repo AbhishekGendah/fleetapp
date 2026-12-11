@@ -1,9 +1,9 @@
-import { STRIPE_DISCONNECTED_CODE } from "@fleetapp/core";
+import { STRIPE_DISCONNECTED_CODE, type BondUnconfirmed } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import { payments } from "@fleetapp/db/schema";
 import { and, eq, sum, type SQL } from "drizzle-orm";
 
-import { unrecordedBondCents } from "../payments/stripe-checkouts";
+import { cutOffBondPages, unrecordedBondCents } from "../payments/stripe-checkouts";
 
 /** The total of a rental's bond payments through Stripe that are in one state. */
 async function bondPaymentCents(
@@ -42,25 +42,35 @@ export async function bondOnItsWayCents(
   return pendingCents + unrecordedCents;
 }
 
+/** Bond never confirmed after a disconnect, and until when a cut-off page of it lasts at Stripe. */
+export interface BondUnconfirmedAtDisconnect extends BondUnconfirmed {
+  /** The latest time a cut-off page lasts at Stripe: the Renter may be able to pay on it until then. */
+  unconfirmedPageExpiresAt: Date | null;
+}
+
 /**
  * Bond that was being paid through Stripe when the business's Stripe
  * account was disconnected (docs/plans/bond-at-stripe-disconnect.md): bank
  * debits closed unheard, and pages cut off. Never held and never on its
  * way: the business checks it in Stripe and records it by hand if it was
- * paid.
+ * paid. The pages' part is kept apart: there we don't know anyone paid.
  */
-export async function bondUnconfirmedCents(
+export async function bondUnconfirmedAtDisconnect(
   tx: AnyTransaction,
   operatorId: string,
   rentalId: string,
-): Promise<number> {
-  const [closedCents, cutOffCents] = await Promise.all([
+): Promise<BondUnconfirmedAtDisconnect> {
+  const [closedCents, cutOff] = await Promise.all([
     bondPaymentCents(
       tx,
       { operatorId, rentalId },
       and(eq(payments.status, "failed"), eq(payments.failureCode, STRIPE_DISCONNECTED_CODE)),
     ),
-    unrecordedBondCents(tx, operatorId, rentalId, "disconnected"),
+    cutOffBondPages(tx, operatorId, rentalId),
   ]);
-  return closedCents + cutOffCents;
+  return {
+    unconfirmedCents: closedCents + cutOff.cents,
+    unconfirmedPageCents: cutOff.cents,
+    unconfirmedPageExpiresAt: cutOff.lastExpiresAt,
+  };
 }

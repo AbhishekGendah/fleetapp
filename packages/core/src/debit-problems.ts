@@ -13,6 +13,7 @@ export const DEBIT_PROBLEM_KINDS = [
   "one_off_refused",
   "closed_on_disconnect",
   "bond_closed_on_disconnect",
+  "bond_page_closed_on_disconnect",
 ] as const;
 export type DebitProblemKind = (typeof DEBIT_PROBLEM_KINDS)[number];
 
@@ -37,13 +38,16 @@ const DEBIT_PROBLEM_TEXTS: Readonly<Record<DebitProblemKind, string>> = {
   closed_on_disconnect:
     "were still waiting when the business's Stripe account was disconnected and are closed as failed; the business is asked to check each in Stripe",
   bond_closed_on_disconnect:
-    "were under way on Stripe's page when the business's Stripe account was disconnected and are closed; nothing was put on a bond, and the business is asked to check each in Stripe",
+    "were still clearing when the business's Stripe account was disconnected and are closed as failed; nothing was put on a bond, and the business is asked to check each in Stripe",
+  bond_page_closed_on_disconnect:
+    "were open or just finished when the business's Stripe account was disconnected and are closed; it is not known whether any was paid, nothing was put on a bond, and the business is asked to check each in Stripe. These IDs are of our records of the pages, not of payments",
 };
 
-/** What is counted for a kind when it is not debits: rentals for a part never reserved, bond payments. */
+/** What is counted for a kind when it is not debits: rentals for a part never reserved, bond payments, Stripe pages. */
 const COUNTED_THINGS: Readonly<Partial<Record<DebitProblemKind, string>>> = {
   one_off_refused: "rentals",
   bond_closed_on_disconnect: "bond payments",
+  bond_page_closed_on_disconnect: "Stripe pages for a bond",
 };
 const DEBITS = "debits";
 /** An alert lists this many IDs for a kind and counts the rest: the server logs have them all. */

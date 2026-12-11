@@ -23,7 +23,8 @@ export function collectingDebitProblems(deps: PaymentDependencies): {
   };
 }
 
-const ALERT_HEADING = "A debit needs checking";
+/** Debits and, since bonds are closed at a disconnect too, bond payments: "payment" covers both (review B-6). */
+const ALERT_HEADING = "A payment needs checking";
 const ALERT_INTRO = "A message from Stripe, or a change to a business's Stripe account, left this:";
 const ALERT_ADVICE =
   "Nothing is charged twice. The server logs have the details (our own IDs only).";

@@ -1,6 +1,7 @@
 import type { PaymentMethod } from "./bonds";
 import { formatDateTimeInTimeZone } from "./format-date-time";
 import { formatCents } from "./money";
+import { MILLISECONDS_PER_DAY } from "./time-units";
 
 /**
  * A Renter's direct debit and the payments they make through Stripe
@@ -95,6 +96,20 @@ export type CheckoutStatus = (typeof CHECKOUT_STATUSES)[number];
  */
 export const CHECKOUT_LIFETIME_MS = 60 * 60 * 1000;
 
+/** How long Stripe keeps sending an event that isn't answered with success (live mode). */
+export const STRIPE_RETRY_WINDOW_MS = 3 * MILLISECONDS_PER_DAY;
+
+/**
+ * Whether a page still "open" in our records was over long before the
+ * business's Stripe account was disconnected: past its time by longer than
+ * Stripe keeps sending its news. Had it been paid we would have heard while
+ * still connected, so only its "expired" news was lost: it is not one the
+ * disconnect cut off (review B-2 of docs/plans/bond-at-stripe-disconnect.md).
+ */
+export function wasPageOverBeforeDisconnect(expiresAt: Date, disconnectedAt: Date): boolean {
+  return expiresAt.getTime() + STRIPE_RETRY_WINDOW_MS < disconnectedAt.getTime();
+}
+
 /** The rental's direct debit, as the Operator sees it. */
 export const DIRECT_DEBIT_STATES = ["not_set_up", "waiting", "active", "cancelled"] as const;
 export type DirectDebitState = (typeof DIRECT_DEBIT_STATES)[number];
@@ -161,31 +176,86 @@ export function bondOnItsWayText(onItsWayCents: number): string {
     : "";
 }
 
-/** How a bond payment closed because Stripe was disconnected reads in the rental's list, in place of its status. */
+/**
+ * How a bond payment closed because Stripe was disconnected reads in the
+ * rental's list, in place of its status. What to do if it was paid depends
+ * on the rental (record it, or refund it once the rental is closed), so the
+ * Bond card says that, not this line.
+ */
 export const BOND_PAYMENT_DISCONNECTED_TEXT =
-  "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it as bond received";
+  "Stripe was disconnected before we heard back. Check it in your Stripe account";
 
 /**
- * What the business is told about bond that was being paid through Stripe
- * when its account was disconnected (docs/plans/bond-at-stripe-disconnect.md):
- * we never heard how it ended, so it is theirs to check. A rental that is
- * closed or cancelled takes no bond by hand, so there it is refunded in Stripe.
+ * Bond that was being paid through Stripe when the business's Stripe
+ * account was disconnected, so we never heard how it ended
+ * (docs/plans/bond-at-stripe-disconnect.md).
  */
-export function bondUnconfirmedText(unconfirmedCents: number, canRecordByHand: boolean): string {
-  if (unconfirmedCents <= 0) {
-    return "";
-  }
-  const whatToDo = canRecordByHand
-    ? "If it was paid, record it here."
-    : "If it was paid, refund it from your Stripe dashboard.";
-  return `A bond payment of ${formatCents(unconfirmedCents)} through Stripe was under way when Stripe was disconnected, so we never heard how it ended. Check it in your Stripe dashboard. ${whatToDo}`;
+export interface BondUnconfirmed {
+  /** All of it: bank debits closed unheard, and Stripe pages cut off. */
+  unconfirmedCents: number;
+  /** The part on Stripe pages cut off: there we don't know that anyone paid at all. */
+  unconfirmedPageCents: number;
 }
 
-/** The same, as the Renter is told: never that it failed, which we do not know. */
-export function renterBondUnconfirmedText(unconfirmedCents: number, operatorName: string): string {
-  return unconfirmedCents > 0
-    ? `We could not confirm your bond payment of ${formatCents(unconfirmedCents)}. Please contact ${operatorName}.`
-    : "";
+/** What is said of each part: a payment we know was made, and a page that may never have been paid. */
+function unconfirmedParts(
+  unconfirmed: BondUnconfirmed,
+  texts: { payment: (amount: string) => string; page: (amount: string) => string },
+): string[] {
+  const pageCents = Math.min(
+    Math.max(unconfirmed.unconfirmedPageCents, 0),
+    unconfirmed.unconfirmedCents,
+  );
+  const paymentCents = unconfirmed.unconfirmedCents - pageCents;
+  return [
+    ...(paymentCents > 0 ? [texts.payment(formatCents(paymentCents))] : []),
+    ...(pageCents > 0 ? [texts.page(formatCents(pageCents))] : []),
+  ];
+}
+
+/**
+ * What the business is told about it: theirs to check in Stripe. A bank
+ * debit that was clearing is a payment we know was made; a page that was
+ * open or just finished may never have been paid, so it is not called a
+ * payment under way (review B-2). While the Renter may still be able to pay
+ * on a cut-off page, the business is told until when, so it does not check
+ * too early. A rental that is closed or cancelled takes no bond by hand, so
+ * there it is refunded in Stripe.
+ */
+export function bondUnconfirmedText(
+  unconfirmed: BondUnconfirmed,
+  rental: { canRecordByHand: boolean; pagePayableUntilText?: string | null },
+): string {
+  const parts = unconfirmedParts(unconfirmed, {
+    payment: (amount) =>
+      `A bond payment of ${amount} through Stripe was under way when Stripe was disconnected, so we never heard how it ended.`,
+    page: (amount) =>
+      `Stripe's page for a bond payment of ${amount} was open or just finished when Stripe was disconnected, so we never heard whether it was paid.${
+        rental.pagePayableUntilText
+          ? ` The Renter may still be able to pay on it until ${rental.pagePayableUntilText}, so check after then.`
+          : ""
+      }`,
+  });
+  if (parts.length === 0) {
+    return "";
+  }
+  const whatToDo = rental.canRecordByHand
+    ? "If it was paid, record it here."
+    : "If it was paid, refund it from your Stripe dashboard.";
+  return [...parts, "Check it in your Stripe dashboard.", whatToDo].join(" ");
+}
+
+/** The same, as the Renter is told: never that it failed, or that they paid, when we know neither. */
+export function renterBondUnconfirmedText(
+  unconfirmed: BondUnconfirmed,
+  operatorName: string,
+): string {
+  const parts = unconfirmedParts(unconfirmed, {
+    payment: (amount) => `We could not confirm your bond payment of ${amount}.`,
+    page: (amount) =>
+      `If you paid your bond of ${amount} on Stripe's page, we could not confirm it.`,
+  });
+  return parts.length > 0 ? [...parts, `Please contact ${operatorName}.`].join(" ") : "";
 }
 
 /** Stripe takes no payment under 50 cents (AUD), so a smaller bond remainder is left to the business. */

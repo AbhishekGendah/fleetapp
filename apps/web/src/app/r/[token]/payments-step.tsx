@@ -101,7 +101,7 @@ function BondStep(props: {
       ) : null}
       {bond.toCollectCents > 0 && bond.unconfirmedCents > 0 ? (
         <p role="status" className="text-sm">
-          {renterBondUnconfirmedText(bond.unconfirmedCents, props.operatorName)}
+          {renterBondUnconfirmedText(bond, props.operatorName)}
         </p>
       ) : null}
       {bond.toCollectCents > 0 && bondPayableOnlineCents(bond.toCollectCents) === 0 ? (

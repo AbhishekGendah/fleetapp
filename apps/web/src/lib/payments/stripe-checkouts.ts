@@ -1,7 +1,7 @@
-import type { CheckoutPurpose } from "@fleetapp/core";
+import type { CheckoutPurpose, CheckoutStatus } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import { payments, stripeCheckouts } from "@fleetapp/db/schema";
-import { and, eq, gt, lte, notExists, or, sql, sum, type SQL } from "drizzle-orm";
+import { and, eq, gt, lte, max, notExists, or, sql, sum, type SQL } from "drizzle-orm";
 
 import type { CheckoutOutcome } from "./payments-provider";
 
@@ -125,31 +125,56 @@ export async function settleCheckout(
     );
 }
 
+/** A rental's bond pages in one status that we have no payment for. */
+function isUnrecordedBondPage(
+  tx: AnyTransaction,
+  rental: { operatorId: string; rentalId: string },
+  status: "complete" | "disconnected",
+): SQL | undefined {
+  return and(
+    eq(stripeCheckouts.operatorId, rental.operatorId),
+    eq(stripeCheckouts.rentalId, rental.rentalId),
+    eq(stripeCheckouts.purpose, "bond"),
+    eq(stripeCheckouts.status, status),
+    hasNoPaymentRecorded(tx, rental.operatorId),
+  );
+}
+
 /**
- * Bond on Stripe pages we have no payment for: finished ones ("complete")
- * count as on its way, never as still to pay (review KS-1); ones cut off
- * when the account was disconnected ("disconnected") are the business's to
- * check, and count as neither.
+ * Bond on finished Stripe pages we have no payment for yet: on its way,
+ * never still to pay (review KS-1).
  */
 export async function unrecordedBondCents(
   tx: AnyTransaction,
   operatorId: string,
   rentalId: string,
-  status: "complete" | "disconnected" = "complete",
 ): Promise<number> {
   const [row] = await tx
     .select({ cents: sum(stripeCheckouts.amountCents).mapWith(Number) })
     .from(stripeCheckouts)
-    .where(
-      and(
-        eq(stripeCheckouts.operatorId, operatorId),
-        eq(stripeCheckouts.rentalId, rentalId),
-        eq(stripeCheckouts.purpose, "bond"),
-        eq(stripeCheckouts.status, status),
-        hasNoPaymentRecorded(tx, operatorId),
-      ),
-    );
+    .where(isUnrecordedBondPage(tx, { operatorId, rentalId }, "complete"));
   return row?.cents ?? 0;
+}
+
+/**
+ * Bond on a rental's Stripe pages cut off when the account was disconnected,
+ * with no payment known for them: the business's to check, counted as
+ * neither held nor on its way. With it, the latest time any of them lasts
+ * at Stripe: until then the Renter may still be able to pay on it.
+ */
+export async function cutOffBondPages(
+  tx: AnyTransaction,
+  operatorId: string,
+  rentalId: string,
+): Promise<{ cents: number; lastExpiresAt: Date | null }> {
+  const [row] = await tx
+    .select({
+      cents: sum(stripeCheckouts.amountCents).mapWith(Number),
+      lastExpiresAt: max(stripeCheckouts.expiresAt),
+    })
+    .from(stripeCheckouts)
+    .where(isUnrecordedBondPage(tx, { operatorId, rentalId }, "disconnected"));
+  return { cents: row?.cents ?? 0, lastExpiresAt: row?.lastExpiresAt ?? null };
 }
 
 /** A business's bond pages not settled: still open, or finished with no payment recorded yet. */
@@ -176,25 +201,60 @@ export function selectUnsettledBondPages(
     .orderBy(stripeCheckouts.rentalId, stripeCheckouts.createdAt, stripeCheckouts.id);
 }
 
+/** A bond page not settled, as it stands now. */
+export interface UnsettledBondPage {
+  id: string;
+  sessionId: string;
+  /** Still open, or finished by the Renter with no payment recorded yet. */
+  status: CheckoutStatus;
+  amountCents: number | null;
+  expiresAt: Date;
+}
+
+/** The bond page if it is still not settled; the caller holds its rental's lock. */
+export async function findUnsettledBondPage(
+  tx: AnyTransaction,
+  operatorId: string,
+  pageId: string,
+): Promise<UnsettledBondPage | null> {
+  const [page] = await tx
+    .select({
+      id: stripeCheckouts.id,
+      sessionId: stripeCheckouts.stripeCheckoutSessionId,
+      status: stripeCheckouts.status,
+      amountCents: stripeCheckouts.amountCents,
+      expiresAt: stripeCheckouts.expiresAt,
+    })
+    .from(stripeCheckouts)
+    .where(and(eq(stripeCheckouts.id, pageId), isUnsettledBondPage(tx, operatorId)));
+  return page ?? null;
+}
+
 /**
  * Closes a bond page that is still not settled as cut off by the
- * disconnect (docs/plans/bond-at-stripe-disconnect.md), giving back what it
- * asked for, or null if it was settled meanwhile. The caller holds its
+ * disconnect (docs/plans/bond-at-stripe-disconnect.md); false if it was
+ * settled, or its status moved on, since it was read. The caller holds its
  * rental's lock, which a payment being recorded for it takes too. The
  * database refuses it unless the account really is disconnected (0069).
  */
 export async function closeBondPageAsDisconnected(
   tx: AnyTransaction,
   operatorId: string,
-  pageId: string,
+  page: Pick<UnsettledBondPage, "id" | "status">,
   now: Date,
-): Promise<{ amountCents: number | null } | null> {
-  const [closed] = await tx
+): Promise<boolean> {
+  const closed = await tx
     .update(stripeCheckouts)
     .set({ status: "disconnected", updatedAt: now })
-    .where(and(eq(stripeCheckouts.id, pageId), isUnsettledBondPage(tx, operatorId)))
-    .returning({ amountCents: stripeCheckouts.amountCents });
-  return closed ?? null;
+    .where(
+      and(
+        eq(stripeCheckouts.id, page.id),
+        eq(stripeCheckouts.status, page.status),
+        isUnsettledBondPage(tx, operatorId),
+      ),
+    )
+    .returning({ id: stripeCheckouts.id });
+  return closed.length > 0;
 }
 
 /** Whether this page was closed as cut off by the disconnect: news of it is never recorded after. */

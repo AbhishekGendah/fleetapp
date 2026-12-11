@@ -3,7 +3,7 @@ import { scriptKilobytes } from "@fleetapp/e2e/download-size";
 import { expect, test, type Page } from "@playwright/test";
 
 import { PHONE_VIEWPORT } from "./e2e-settings";
-import { openRentalPage, rentalOutAndCharged } from "./money-steps";
+import { openRentalPage, recordBondOffered, rentalOutAndCharged } from "./money-steps";
 import { expectNoSidewaysScroll } from "./phone-checks";
 import {
   addCarToBook,
@@ -118,10 +118,7 @@ test.describe.serial("one rental's page", () => {
     await expect(tabLink(page, "Money")).toHaveAttribute("aria-current", "page");
     await page.waitForLoadState("networkidle");
     await page.getByRole("button", { name: "Record bond received" }).click();
-    const dialog = page.getByRole("dialog", { name: "Record bond received" });
-    await expect(dialog.getByRole("textbox", { name: /^Amount/ })).toHaveValue("$500.00");
-    await dialog.getByRole("button", { name: "Record bond" }).click();
-    await expect(dialog).toBeHidden();
+    await recordBondOffered(page, "$500.00");
 
     await openRentalTab(page, "Overview");
     await expect(ticks.getByText("Bond paid", { exact: true })).toBeVisible();

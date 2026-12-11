@@ -30,6 +30,7 @@ import { requireUser } from "../../../lib/require-user";
 import { wasRefusedOverLimitRecently } from "../../../lib/debits/debit-queries";
 import {
   loadDisconnectedPayments,
+  type DisconnectedPaymentRow,
   type DisconnectedPayments,
 } from "../../../lib/payments/disconnected-payments";
 import { choiceSettingValue } from "../../../lib/settings/choice-setting-input";
@@ -47,6 +48,16 @@ export const dynamic = "force-dynamic";
 
 /** The card listing what was on its way when Stripe was disconnected: its title and its list's name. */
 const PAYMENTS_TO_CHECK = "Payments to check";
+/** Said of a Stripe page cut off: unlike a payment that was clearing, it may never have been paid. */
+const STRIPE_PAGE_NOTE = " · Stripe's page, may not have been paid";
+
+/** What the time shown on a row is of: a debit we asked for, a bond payment started, a page opened. */
+function startedWord(row: Pick<DisconnectedPaymentRow, "purpose" | "isStripePage">): string {
+  if (row.isStripePage) {
+    return "Opened";
+  }
+  return row.purpose === "bond" ? "Started" : "Asked for";
+}
 
 /** Stripe's own dashboard, where the business runs its account (decision 1). */
 const STRIPE_DASHBOARD_URL = "https://dashboard.stripe.com";
@@ -118,9 +129,10 @@ function DisconnectedPaymentsCard(props: { listed: DisconnectedPayments; timeZon
       <CardHeader>
         <CardTitle>{PAYMENTS_TO_CHECK}</CardTitle>
         <CardDescription>
-          These were on their way when Stripe was disconnected, so we never heard whether they were
-          paid. Check each in your Stripe account. If it was paid, record it on the rental: a debit
-          as a payment, a bond as bond received.
+          These were on their way, or on Stripe&apos;s page, when Stripe was disconnected, so we
+          never heard whether they were paid. Check each in your Stripe account. If it was paid,
+          record it on the rental: a debit as a payment, a bond as bond received. If the rental is
+          already cancelled or closed, refund a bond from your Stripe account instead.
           {total > debits.length ? ` Showing the newest ${debits.length} of ${total}.` : null}
         </CardDescription>
       </CardHeader>
@@ -140,10 +152,13 @@ function DisconnectedPaymentsCard(props: { listed: DisconnectedPayments; timeZon
               amount={formatCents(debit.amountCents)}
               details={
                 <>
-                  <span>{debitListTitle(debit, props.timeZone)}</span>
+                  <span>
+                    {debitListTitle(debit, props.timeZone)}
+                    {debit.isStripePage ? STRIPE_PAGE_NOTE : null}
+                  </span>
                   {debit.startedAt ? (
                     <span>
-                      {debit.purpose === "bond" ? "Started" : "Asked for"}{" "}
+                      {startedWord(debit)}{" "}
                       {formatDateTimeInTimeZone(debit.startedAt, props.timeZone)}
                     </span>
                   ) : null}

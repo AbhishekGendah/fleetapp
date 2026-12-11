@@ -4,6 +4,7 @@ import {
   type DebitProblemKind,
   type PaymentPurpose,
   renterShownName,
+  wasPageOverBeforeDisconnect,
 } from "@fleetapp/core";
 import { recordActivity } from "@fleetapp/db/activity";
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
@@ -24,7 +25,12 @@ import { lockPaymentRental } from "../bonds/bond-records";
 import { failDisconnectedPayment } from "../debits/debit-outcome";
 import { RENTAL_OF_PAYMENT, VEHICLE_OF_RENTAL } from "../debits/debit-queries";
 import type { PaymentDependencies } from "./payment-accounts";
-import { closeBondPageAsDisconnected, selectUnsettledBondPages } from "./stripe-checkouts";
+import {
+  closeBondPageAsDisconnected,
+  findUnsettledBondPage,
+  selectUnsettledBondPages,
+  settleCheckout,
+} from "./stripe-checkouts";
 
 const SYSTEM_ACTOR = { type: "system", id: null } as const;
 
@@ -33,30 +39,38 @@ type WaitingOnStripe =
   | { kind: "payment"; id: string; rentalId: string; purpose: PaymentPurpose }
   | { kind: "bond_page"; id: string; rentalId: string };
 
-/** How AGS is told of each thing closed: a bond's own line, so nobody looks for a debit. */
+/** How AGS is told of each thing closed: a bond payment and a bond page each on its own line. */
 function problemKindOf(waiting: WaitingOnStripe): DebitProblemKind {
-  const isBond = waiting.kind === "bond_page" || waiting.purpose === "bond";
-  return isBond ? "bond_closed_on_disconnect" : "closed_on_disconnect";
+  if (waiting.kind === "bond_page") {
+    return "bond_page_closed_on_disconnect";
+  }
+  return waiting.purpose === "bond" ? "bond_closed_on_disconnect" : "closed_on_disconnect";
+}
+
+/** A disconnected business's things still waiting on Stripe, and when it was disconnected. */
+interface WaitingOfDisconnected {
+  disconnectedAt: Date;
+  waiting: WaitingOnStripe[];
 }
 
 /**
  * Everything of the business's still waiting on Stripe, when its Stripe
- * account is disconnected; nothing otherwise. Debits and bond payments
- * still clearing first, then bond pages not settled.
+ * account is disconnected; null otherwise. Debits and bond payments still
+ * clearing first, then bond pages not settled.
  */
 async function waitingOfDisconnected(
   database: AnyDatabase,
   operatorId: string,
-): Promise<WaitingOnStripe[]> {
+): Promise<WaitingOfDisconnected | null> {
   return withTenant(database, operatorId, async (tx) => {
     const [account] = await tx
-      .select({ operatorId: stripeAccounts.operatorId })
+      .select({ disconnectedAt: stripeAccounts.disconnectedAt })
       .from(stripeAccounts)
       .where(
         and(eq(stripeAccounts.operatorId, operatorId), isNotNull(stripeAccounts.disconnectedAt)),
       );
-    if (!account) {
-      return [];
+    if (!account?.disconnectedAt) {
+      return null;
     }
     const waitingPayments = await tx
       .select({ id: payments.id, rentalId: payments.rentalId, purpose: payments.purpose })
@@ -64,30 +78,52 @@ async function waitingOfDisconnected(
       .where(and(eq(payments.operatorId, operatorId), eq(payments.status, "pending")))
       .orderBy(payments.rentalId, payments.requestedAt, payments.id);
     const pages = await selectUnsettledBondPages(tx, operatorId);
-    return [
-      ...waitingPayments.map((payment) => ({ kind: "payment" as const, ...payment })),
-      ...pages.map((page) => ({ kind: "bond_page" as const, ...page })),
-    ];
+    return {
+      disconnectedAt: account.disconnectedAt,
+      waiting: [
+        ...waitingPayments.map((payment) => ({ kind: "payment" as const, ...payment })),
+        ...pages.map((page) => ({ kind: "bond_page" as const, ...page })),
+      ],
+    };
   });
 }
 
 /**
  * Closes a bond page cut off by the disconnect and logs it against its
- * rental as the system (amount only, rule 7). The rental is locked first,
- * as a payment being recorded for the page does, so the two never cross.
- * Whether it was closed now.
+ * rental as the system (amount and what it was, rule 7), with whether it
+ * was open or finished, so the business knows whether anyone got as far as
+ * paying. The rental is locked first, as a payment being recorded for the
+ * page does, so the two never cross. A page that was over long before the
+ * disconnect was not cut off by it: only its "expired" news was lost, so it
+ * is marked expired and nobody is asked to check it. Whether it was closed
+ * as cut off now.
  */
 async function closeBondPage(
   tx: AnyTransaction,
   operatorId: string,
   page: { id: string; rentalId: string },
-  now: Date,
+  times: { now: Date; disconnectedAt: Date },
 ): Promise<boolean> {
   if (!(await lockPaymentRental(tx, operatorId, page.rentalId))) {
     return false;
   }
-  const closed = await closeBondPageAsDisconnected(tx, operatorId, page.id, now);
-  if (!closed) {
+  const found = await findUnsettledBondPage(tx, operatorId, page.id);
+  if (!found) {
+    return false;
+  }
+  if (
+    found.status === "open" &&
+    wasPageOverBeforeDisconnect(found.expiresAt, times.disconnectedAt)
+  ) {
+    await settleCheckout(
+      tx,
+      operatorId,
+      { sessionId: found.sessionId, isComplete: false, isExpired: true },
+      times.now,
+    );
+    return false;
+  }
+  if (!(await closeBondPageAsDisconnected(tx, operatorId, found, times.now))) {
     return false;
   }
   await recordActivity(tx, {
@@ -96,7 +132,8 @@ async function closeBondPage(
     entityType: ACTIVITY_ENTITY_TYPES.rental,
     entityId: page.rentalId,
     action: ACTIVITY_ACTIONS.checkoutCutOff,
-    valuesAfter: { purpose: "bond", amountCents: closed.amountCents },
+    valuesBefore: { status: found.status },
+    valuesAfter: { status: "disconnected", purpose: "bond", amountCents: found.amountCents },
   });
   return true;
 }
@@ -118,14 +155,21 @@ export async function closeDisconnectedPayments(
   deps: PaymentDependencies,
   operatorId: string,
 ): Promise<number> {
+  const found = await waitingOfDisconnected(deps.database, operatorId);
+  if (!found) {
+    return 0;
+  }
   let closed = 0;
   let failed = 0;
-  for (const waiting of await waitingOfDisconnected(deps.database, operatorId)) {
+  for (const waiting of found.waiting) {
     try {
       const isClosed = await withTenant(deps.database, operatorId, (tx) =>
         waiting.kind === "payment"
           ? failDisconnectedPayment(tx, operatorId, waiting, deps.now())
-          : closeBondPage(tx, operatorId, waiting, deps.now()),
+          : closeBondPage(tx, operatorId, waiting, {
+              now: deps.now(),
+              disconnectedAt: found.disconnectedAt,
+            }),
       );
       if (isClosed) {
         closed += 1;
@@ -158,6 +202,8 @@ export interface DisconnectedPaymentRow {
   periodStartsAt: Date | null;
   /** When the debit was asked for, or the Renter's bond payment or page was started. */
   startedAt: Date | null;
+  /** A Stripe page cut off, not a payment: we don't know that anyone paid on it. */
+  isStripePage: boolean;
 }
 
 /** The most the page lists; it says how many there are in all when there are more. */
@@ -292,13 +338,14 @@ export async function loadDisconnectedPayments(
     pages: await selectCutOffPages(tx, operatorId),
   }));
   const rows = [
-    ...listed.closedPayments,
+    ...listed.closedPayments.map((payment) => ({ ...payment, isStripePage: false })),
     ...listed.pages.map((page) => ({
       ...page,
       // The database gives every bond page an amount (stripe_checkouts_amount).
       amountCents: page.amountCents ?? 0,
       purpose: "bond" as const,
       periodStartsAt: null,
+      isStripePage: true,
     })),
   ];
   const shown = rows

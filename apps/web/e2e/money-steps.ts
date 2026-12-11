@@ -73,3 +73,14 @@ export async function connectStripe(page: Page): Promise<void> {
   }
   await expect(page.getByText("Ready: cards and direct debit on")).toBeVisible();
 }
+
+/**
+ * The "Record bond received" dialog, just opened: it offers the whole bond
+ * still to receive, which is recorded as offered.
+ */
+export async function recordBondOffered(page: Page, amountOffered: string): Promise<void> {
+  const dialog = page.getByRole("dialog", { name: "Record bond received" });
+  await expect(dialog.getByRole("textbox", { name: /^Amount/ })).toHaveValue(amountOffered);
+  await dialog.getByRole("button", { name: "Record bond" }).click();
+  await expect(dialog).toBeHidden();
+}

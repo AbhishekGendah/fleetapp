@@ -1,7 +1,7 @@
 import {
   describeErrorForLog,
   isStripeAccountId,
-  MILLISECONDS_PER_DAY,
+  STRIPE_RETRY_WINDOW_MS,
   paymentAccountState,
   storedAccountStatus,
   type PaymentAccountState,
@@ -361,9 +361,6 @@ async function markDisconnected(tx: AnyTransaction, operatorId: string, now: Dat
  */
 const NOT_READY_WINDOW_MS = 60 * 60 * 1000;
 
-/** How long Stripe keeps sending an event that isn't answered with success (live mode). */
-const STRIPE_RETRY_WINDOW_MS = 3 * MILLISECONDS_PER_DAY;
-
 /**
  * Whether an event is about something of ours whose own record is still
  * on its way: "soon" within the hour, "late" for a refund or dispute still
@@ -487,7 +484,7 @@ export async function handlePaymentEvent(
       await closeDisconnectedPayments(deps, operatorId);
     } catch (error) {
       // The event is saved; the debit follow-up tries again.
-      console.error("Closing a disconnected account's debits failed", describeErrorForLog(error));
+      console.error("Closing a disconnected account's payments failed", describeErrorForLog(error));
     }
   }
   if (details.kind === "checkout" || details.kind === "mandate") {
