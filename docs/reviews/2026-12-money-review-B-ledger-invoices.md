@@ -10,7 +10,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] B2. Who owes what (allocation)
 - [x] B3. The nightly rent run
 - [x] B4. GST
-- [ ] B5. Invoices and documents
+- [x] B5. Invoices and documents
 - [ ] B6. Bonds
 - [ ] B7. One-off charges and notices
 - [ ] B8. Tenancy and records
@@ -302,3 +302,85 @@ all pass.
   $1,000 or more) was settled in earlier phases and is in
   docs/legal-notes.md. I could not re-check it against the Tax Office's
   site from this session (blocked): **unverified** here.
+
+## B5. Invoices and documents (rules 12 and 17)
+
+### Numbering: no gaps, proven
+
+Numbers do **not** come from a database sequence (a sequence skips a
+number whenever a transaction fails). Each business has one counter row
+per series ("Invoices and credit notes", default INV-1001; "Receipts",
+default RCT-1). Issuing a document:
+
+1. locks the rental;
+2. takes the number by moving the counter on by one, which locks the
+   counter row until the transaction ends
+   (`apps/web/src/lib/billing/numbering.ts:58-78`);
+3. makes the PDF, stores it, records its SHA-256, records the document
+   and its lines;
+4. commits everything together
+   (`billing/billing-documents.ts:334-377`).
+
+If anything fails, the counter moves back with the rest: no number is
+used. Two documents at once queue on the counter row and take the next
+two numbers.
+
+The database backs this with three guards (migration 0039): the counter
+only ever moves on by exactly one once started; a document may only use a
+number the counter has passed; and, checked at the moment of commit, a
+number taken must have its document. Plus a unique rule: one document per
+number per series per business.
+
+Existing tests (`packages/db/test/billing.test.ts`, 7 tests;
+`apps/web/test/billing.test.ts`, 7 tests; all pass) cover: a failed issue
+uses no number; documents issued at the same moment get the next numbers
+with no repeats or gaps; receipts number on their own; the starting
+number can be set only until the first document.
+
+### Immutability
+
+- The PDF is stored once, with its SHA-256, in `issued_documents`, which
+  nothing may change or delete (B1).
+- `billing_documents` and its lines are add-only too. Each ledger line can
+  be on one document only (unique rule), within its own rental and
+  business.
+- **Emails resend the stored copy.** Every "email again" path reads the
+  stored PDF back (`readIssuedPdf`, used in `billing-queries.ts:89`,
+  `charge-notice-run.ts:379`, `business-statements.ts:427`); none makes a
+  fresh PDF for an issued document.
+- A correction is a new document: a credit note (adjustment note) that
+  points at the invoice it corrects.
+
+### Statements and receipts
+
+- A Renter statement is made on request for a date range and is not
+  numbered; its figures are added up from the lines (B2).
+- Each payment gets one receipt. A payment reversed after its receipt
+  keeps the receipt; the statement shows both lines.
+
+### What I noticed
+
+- **One kind of correction has no document it is allowed on** (finding
+  **B-01**). The app plans to put "a credit taken back" on an invoice
+  (`packages/core/src/billing.ts:132-145`, `:188-204`), but the database
+  guard lets an invoice carry charges only (`0039_billing.sql:145-149`).
+  Issuing fails, every time, and because invoices are always tried first,
+  that rental never gets another invoice, credit note or receipt. I
+  proved this with a throwaway run (details in B-01).
+- **The nightly catch-up has no per-rental safety**
+  (`billing/billing-run.ts:162-172`): finding **B-02**.
+- **A failed rent invoice email is still never retried** (4 Nov findings
+  A4-10 and G3-4): the document is issued, the email fails, and the
+  catch-up looks only for lines with no document. One-off invoices are
+  retried (the notice catch-up); rent invoices are not. Listed under
+  "Still open".
+- **A receipt's "balance after it"** is the balance when the receipt is
+  made, not straight after its payment: finding **B-10**.
+- **Printed numbers can clash if the business sets both prefixes the
+  same** (or both empty): invoice 1001 and, in time, receipt 1001 would
+  print identically. Nothing checks one prefix against the other
+  (`billing/numbering-input.ts:19-29`). Finding **B-11** (Low).
+- Each failed try in B-01 stores a PDF first
+  (`billing-documents.ts:358`) that then belongs to no document. Whether
+  file housekeeping removes these was not checked (files are outside this
+  review's scope).
