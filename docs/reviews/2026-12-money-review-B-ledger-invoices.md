@@ -11,7 +11,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] B3. The nightly rent run
 - [x] B4. GST
 - [x] B5. Invoices and documents
-- [ ] B6. Bonds
+- [x] B6. Bonds
 - [ ] B7. One-off charges and notices
 - [ ] B8. Tenancy and records
 - [ ] B9. Findings, checkers, test gaps
@@ -280,7 +280,7 @@ all pass.
 | Does a document's GST equal the sum of its lines? | Yes, by construction; nothing is re-rounded at the document. |
 | Rounding | Per line, to the nearest cent. A $100.00 week has $9.09. If half comes back as a $50.00 credit, the credit has $4.55, leaving $4.54 on the $50.00 kept, where one-eleventh of $50.00 is $4.55. One cent, from rounding each line. Normal practice; Note B-12 so the accountant is not surprised. |
 | Treatment changed mid-rental | Old lines keep their GST; new lines use the new treatment; a correction follows its original. Correct. |
-| Registered part-way through | Lines dated before the day: no GST. After: GST. A week that starts the day before registration carries no GST for all seven days. Whether a week spanning the date should be split is one for the accountant (already in docs/legal-notes.md as a question on registration). |
+| Registered part-way through | Lines dated before the day: no GST. After: GST. A week that starts the day before registration carries no GST for all seven days. Whether a week spanning the date should be split is one for the accountant (added to docs/legal-notes.md by this review). |
 | Credit notes | A credit note for a tax invoice is an "Adjustment note" and shows the GST taken off; for a plain invoice it is a plain credit note, whatever the business's GST status is on the day (`billing-documents.ts:268-292`). This closed the 4 Nov finding G8-1. |
 
 ### What I noticed
@@ -384,3 +384,54 @@ number can be set only until the first document.
   (`billing-documents.ts:358`) that then belongs to no document. Whether
   file housekeeping removes these was not checked (files are outside this
   review's scope).
+
+## B6. Bonds
+
+Read: `packages/core/src/bonds.ts`, `packages/db/src/schema/bonds.ts`,
+migration 0032 (and the bond parts of 0041, 0063, 0069),
+`apps/web/src/lib/bonds/*`, the bond parts of
+`payments/renter-payment-records.ts` and `payments/stripe-money-back.ts`.
+Existing tests: `packages/db/test/bonds.test.ts` (4),
+`apps/web/test/bonds.test.ts` (5), `bond-lock-order.test.ts` (9),
+`bond-at-disconnect.test.ts`; all pass.
+
+### How it works
+
+- The bond is its own account, separate from the ledger: a list of
+  entries (received, refunded, deducted, reversal), add-only like the
+  ledger (B1). **Held = received − refunded − deducted**, with a reversed
+  entry cancelled exactly (`bonds.ts:93-102`). Never stored.
+- Bond money carries no GST and is never counted in Owing.
+
+### The questions in the brief
+
+| Question | Answer |
+| --- | --- |
+| Does held always equal in − out? | Yes; one function works it out everywhere (`bonds.ts:93`), and the database works out the same sum in its own guard (`0032_bonds.sql:51-59`). |
+| Can more go out than is held? | Not today. The database refuses any entry that would leave held below nothing (`0032:60-62`), and the app checks first (`bond-records.ts:178`). |
+| Two at once? | The database guard alone is **not** enough for two entries at the same moment: each would add up the bond without seeing the other, and both could pass. What makes it safe is that every writer first takes the rental's lock, so they go one after the other: hand entry (`bond-records.ts:105`), correction (`:168`), Stripe's bond payment and Stripe's money back (both through `lockPaymentRental`, `bond-records.ts:57`). Tested both ways round in `bond-lock-order.test.ts`. |
+| Lock order | Always the rental first, then anything else (payment, page). A hand entry and Stripe's news for the same bond cannot deadlock; tested. |
+| Cash and Stripe for the same bond | If the cash is recorded while a Stripe page is open, the page is expired. If both still land, the app records Stripe's once and says the bond is held twice, so the business can refund one. Tested. |
+| Card bond, then a refund | The refund is made in Stripe; Stripe's news adds a "refunded" entry tied to that payment, capped at the payment's amount by a database guard (`check_bond_payment`). A Stripe entry is never offered for hand correction (`bonds.ts:105-115`). |
+| Refund or deduction by hand | **Not built yet** (slice 7). There is no screen or code path that adds a hand "refunded" or "deducted" entry. So "bond out can never exceed bond held under two at once" is true today because nothing by hand takes bond out. |
+| Interaction with debits | None by design: a debit never touches the bond, and the bond never pays a charge. |
+| Interaction with closing a rental | Closing is slice 7. Nothing in the app sets a rental to "closed" today, so "closed with a bond still held" cannot happen yet. |
+
+### What I noticed (for slice 7; finding B-07, Note)
+
+1. **Every new bond writer must take the rental's lock first.** When
+   slice 7 adds hand refunds and deductions, the "never below nothing"
+   promise rests on that lock, not on the database guard. A test like
+   `bond-lock-order.test.ts` should be written for each new writer.
+2. **Hand correction of a Stripe bond entry is stopped by the app only.**
+   The ledger has a database guard for the same thing (migration 0063,
+   `refuse_hand_reversal_of_stripe_line`); the bond does not. The app
+   never offers it, so this is belt-and-braces, worth adding when slice 7
+   touches the bond table.
+3. **A correction is allowed on a rental in any state**
+   (`bond-records.ts:168-180` has no state check; receiving money does,
+   `:109`). Same as the ledger (B-09). Slice 7 should decide whether a
+   closed rental's bond can still be corrected.
+4. **A deduction is two entries in two accounts** (bond "deducted", ledger
+   "payment" or similar). Slice 7 must write both in one transaction
+   under the rental lock, or the bond and the ledger can disagree.
