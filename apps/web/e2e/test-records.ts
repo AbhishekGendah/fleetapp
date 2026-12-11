@@ -324,6 +324,76 @@ export async function recordDebits(rentalId: string): Promise<void> {
 }
 
 /**
+ * A direct debit for one of the rental's charges (found by its description),
+ * straight in the test database as the debit run and then the bank's answer
+ * leave it: on its way, or refused. The first call gives the Renter a
+ * working direct debit and reserves the debit with its part; a later call
+ * only changes what came of it. Set with the database's own rules skipped,
+ * as the notice a one-off charge's debit needs is proven in the app's own
+ * tests (one-off-notice.test.ts). For what Overdue makes of a debit.
+ */
+export async function recordChargeDebit(
+  rentalId: string,
+  description: string,
+  status: "pending" | "failed",
+): Promise<void> {
+  const client = new Client({ connectionString: process.env.E2E_SUPERUSER_URL });
+  await client.connect();
+  const madeUp = (prefix: string) => `${prefix}_e2e${randomUUID().replaceAll("-", "")}`;
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL session_replication_role = replica");
+    const updated = await client.query(
+      `UPDATE payments SET status = $3::payment_status,
+         failure_code = CASE WHEN $3::text = 'failed' THEN 'insufficient_funds' END,
+         settled_at = CASE WHEN $3::text = 'pending' THEN NULL ELSE now() END
+       WHERE id IN (SELECT item.payment_id FROM debit_items item
+         JOIN ledger_lines line ON line.id = item.ledger_line_id
+         WHERE line.rental_id = $1 AND line.description = $2)`,
+      [rentalId, description, status],
+    );
+    if (updated.rowCount === 0) {
+      await client.query(
+        `INSERT INTO renter_stripe_customers (operator_id, renter_id, stripe_customer_id)
+         SELECT operator_id, renter_id, $2 FROM rentals WHERE id = $1 ON CONFLICT DO NOTHING`,
+        [rentalId, madeUp("cus")],
+      );
+      await client.query(
+        `INSERT INTO payment_mandates (operator_id, renter_id, method, status, stripe_setup_intent_id,
+           stripe_payment_method_id, stripe_mandate_id, set_up_at, activated_at)
+         SELECT operator_id, renter_id, 'becs_debit', 'active', $2, $3, $4, now(), now()
+         FROM rentals WHERE id = $1 ON CONFLICT DO NOTHING`,
+        [rentalId, madeUp("seti"), madeUp("pm"), madeUp("mandate")],
+      );
+      await client.query(
+        `WITH debit AS (
+           INSERT INTO payments (operator_id, renter_id, rental_id, purpose, method, amount_cents,
+             status, mandate_id, requested_at, stripe_payment_intent_id, failure_code, settled_at)
+           SELECT line.operator_id, rental.renter_id, line.rental_id, 'one_off_debit', 'becs_debit',
+             line.amount_cents, $3::payment_status, mandate.id, now(), $4,
+             CASE WHEN $3::text = 'failed' THEN 'insufficient_funds' END,
+             CASE WHEN $3::text = 'pending' THEN NULL ELSE now() END
+           FROM ledger_lines line
+           JOIN rentals rental ON rental.id = line.rental_id
+           JOIN payment_mandates mandate ON mandate.renter_id = rental.renter_id
+             AND mandate.operator_id = rental.operator_id AND mandate.status = 'active'
+           WHERE line.rental_id = $1 AND line.description = $2
+           RETURNING id, operator_id, rental_id, amount_cents)
+         INSERT INTO debit_items (operator_id, rental_id, payment_id, ledger_line_id, instalment,
+           amount_cents)
+         SELECT debit.operator_id, debit.rental_id, debit.id, line.id, 1, debit.amount_cents
+         FROM debit JOIN ledger_lines line
+           ON line.rental_id = debit.rental_id AND line.description = $2`,
+        [rentalId, description, status, madeUp("pi")],
+      );
+    }
+    await client.query("COMMIT");
+  } finally {
+    await client.end();
+  }
+}
+
+/**
  * The business's Stripe account as a disconnect leaves it, the rental's
  * debits and bond payments still waiting closed for the business to check,
  * and its bond page still open cut off (the closing itself is proven in the

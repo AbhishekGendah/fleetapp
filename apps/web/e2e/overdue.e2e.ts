@@ -6,7 +6,7 @@ import { MINIMUM_TOUCH_TARGET_PX, PHONE_VIEWPORT } from "./e2e-settings";
 import { openRentalPage, rentalOutAndCharged } from "./money-steps";
 import { expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
-import { recordUnpaidCharge } from "./test-records";
+import { recordChargeDebit, recordUnpaidCharge } from "./test-records";
 
 /**
  * Overdue money and the rental's money at a glance
@@ -20,6 +20,8 @@ const PARTIES: RentalParties = { renterName: RENTER.name, carRego: "E2E9201" };
 /** Longer late than anything else the browser tests make, so it is always first. */
 const DAYS_LATE = 400;
 const OVERDUE_WORDS = `$120.00 overdue · ${DAYS_LATE} days late`;
+/** What recordUnpaidCharge calls its charge. */
+const UNPAID_CHARGE = "Unpaid towing";
 /** The rental page's JavaScript, compressed: as in rental-page.e2e.ts. */
 const RENTAL_PAGE_BUDGET_KB = 400;
 const COMPUTER_VIEWPORT = { width: 1280, height: 900 } as const;
@@ -97,6 +99,36 @@ test.describe.serial("overdue money", () => {
       await row.getByRole("link", { name: `$120.00 overdue, ${RENTER.name}` }).focus();
       await page.keyboard.press("Enter");
       await expect(page).toHaveURL(isAt(moneyTabPath()));
+    });
+  });
+
+  test.describe("with a direct debit for it, on the Operator's phone", () => {
+    test.use({ viewport: PHONE_VIEWPORT });
+
+    const overdueList = async (page: Page): Promise<Locator> => {
+      await page.goto("/attention?kind=overdue_payment", { waitUntil: "networkidle" });
+      return page.getByRole("main").getByText(RENTER.name);
+    };
+
+    test("is not overdue while its debit is on its way, and is again once the bank refuses it", async ({
+      page,
+    }) => {
+      // Money at the bank is not overdue, however old the charge (docs/plans/overdue-and-direct-debits.md).
+      await recordChargeDebit(rentalId, UNPAID_CHARGE, "pending");
+      await expect(await overdueList(page)).toHaveCount(0);
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+      await page.goto("/renters", { waitUntil: "networkidle" });
+      const renterRow = page.getByRole("listitem").filter({ hasText: RENTER.name });
+      await expect(renterRow).toHaveCount(1);
+      await expect(renterRow.getByText("Overdue", { exact: true })).toHaveCount(0);
+
+      await recordChargeDebit(rentalId, UNPAID_CHARGE, "failed");
+      await expect(await overdueList(page)).not.toHaveCount(0);
+      await expect(page.getByRole("main")).toContainText(OVERDUE_WORDS);
+      await page.goto("/renters", { waitUntil: "networkidle" });
+      await expect(renterRow.getByText("Overdue", { exact: true })).toBeVisible();
+      await expectAccessible(page);
     });
   });
 
