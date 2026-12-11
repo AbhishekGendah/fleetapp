@@ -1,4 +1,8 @@
-import { STRIPE_MINIMUM_CHARGE_CENTS } from "./direct-debits";
+import {
+  PAYMENT_STATUS_LABELS,
+  STRIPE_MINIMUM_CHARGE_CENTS,
+  type PaymentStatus,
+} from "./direct-debits";
 import { DAYS_PER_WEEK, ledgerBalanceCents, type LedgerLineAmount } from "./ledger";
 import { AUSTRALIAN_LOCALE } from "./locale";
 import { BLOCK_MILLISECONDS } from "./rent-blocks";
@@ -363,6 +367,37 @@ export function debitFailureText(code: string | null): string {
     return OVER_LIMIT_TEXT;
   }
   return (code ? DEBIT_FAILURE_TEXTS[code] : undefined) ?? UNKNOWN_FAILURE_TEXT;
+}
+
+/**
+ * How a payment that ended for a reason of ours reads in the Renter's own
+ * copy of what is held about them: never "Failed", which would say their
+ * bank refused it, and never our code (review B-1 of
+ * docs/plans/bond-at-stripe-disconnect.md).
+ */
+const RENTER_OWN_OUTCOMES: Readonly<Record<string, { status: string; reason: string }>> = {
+  [DEBIT_NOT_SENT_CODE]: { status: "Not taken", reason: "It was never sent to the bank" },
+  [DEBIT_UNMATCHED_CODE]: {
+    status: "Not confirmed",
+    reason: "It did not match our records, so it was never confirmed",
+  },
+  [STRIPE_DISCONNECTED_CODE]: {
+    status: "Not confirmed",
+    reason: "The business's Stripe account was disconnected before we heard how it ended",
+  },
+};
+
+/**
+ * A payment's status and why it ended, as the Renter it is about reads
+ * them. A reason of ours is put in plain words; the bank's own reason is
+ * given as Stripe gave it.
+ */
+export function renterPaymentOutcome(payment: {
+  status: PaymentStatus;
+  failureCode: string | null;
+}): { status: string; reason: string | null } {
+  const own = payment.failureCode ? RENTER_OWN_OUTCOMES[payment.failureCode] : undefined;
+  return own ?? { status: PAYMENT_STATUS_LABELS[payment.status], reason: payment.failureCode };
 }
 
 /** The BECS-limit reminder shows again for this long after a debit was refused for the limit. */

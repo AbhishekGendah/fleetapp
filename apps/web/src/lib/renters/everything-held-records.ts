@@ -9,7 +9,8 @@ import {
   ISSUED_DOCUMENT_NAMES,
   LEDGER_LINE_KIND_LABELS,
   PAYMENT_METHOD_LABELS,
-  PAYMENT_STATUS_LABELS,
+  PAYMENT_PURPOSE_LABELS,
+  renterPaymentOutcome,
   RENTAL_CHANGE_KIND_LABELS,
   RENTAL_CHANGE_STATUS_LABELS,
   RENTAL_STATUS_LABELS,
@@ -414,16 +415,20 @@ function directDebitSheet(records: HeldRecords, words: Wording): WorkbookSheet {
         words.when(mandate.endedAt),
         mandate.endReason ? MANDATE_END_REASON_LABELS[mandate.endReason] : null,
       ]),
-      ...records.payments.map((payment) => [
-        "Bond payment",
-        PAYMENT_METHOD_LABELS[payment.method],
-        PAYMENT_STATUS_LABELS[payment.status],
-        money(payment.amountCents),
-        words.rentalOf(payment.rentalId),
-        words.when(payment.createdAt),
-        words.when(payment.settledAt),
-        payment.failureCode,
-      ]),
+      ...records.payments.map((payment) => {
+        // A reason of ours never reads as the Renter's bank refusing it, nor as our code (review B-1).
+        const outcome = renterPaymentOutcome(payment);
+        return [
+          PAYMENT_PURPOSE_LABELS[payment.purpose],
+          PAYMENT_METHOD_LABELS[payment.method],
+          outcome.status,
+          money(payment.amountCents),
+          words.rentalOf(payment.rentalId),
+          words.when(payment.createdAt),
+          words.when(payment.settledAt),
+          outcome.reason,
+        ];
+      }),
     ],
   };
 }

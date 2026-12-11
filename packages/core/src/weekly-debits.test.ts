@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   debitDescription,
   debitFailureText,
+  OWN_FAILURE_CODES,
+  renterPaymentOutcome,
   debitPartOutcomes,
   debitPlansOffered,
   debitRecoveryStep,
@@ -306,6 +308,35 @@ describe("what a debit says", () => {
     expect(debitFailureText("amount_too_large")).toBe("Over your Stripe direct-debit limit");
     expect(debitFailureText("something_new")).toBe("The bank did not pay it");
     expect(debitFailureText(null)).toBe("The bank did not pay it");
+  });
+});
+
+describe("a payment as the Renter's own copy of their records reads it", () => {
+  it("never says Failed, or shows our code, for a reason that is ours", () => {
+    for (const failureCode of OWN_FAILURE_CODES) {
+      const outcome = renterPaymentOutcome({ status: "failed", failureCode });
+      expect(outcome.status).not.toMatch(/fail/i);
+      expect(outcome.reason).not.toContain(failureCode);
+      expect(outcome.reason).toMatch(/^[A-Z]/);
+    }
+  });
+
+  it("says a payment closed at a Stripe disconnect was not confirmed", () => {
+    expect(renterPaymentOutcome({ status: "failed", failureCode: "stripe_disconnected" })).toEqual({
+      status: "Not confirmed",
+      reason: "The business's Stripe account was disconnected before we heard how it ended",
+    });
+  });
+
+  it("keeps the bank's own reason as Stripe gave it", () => {
+    expect(renterPaymentOutcome({ status: "failed", failureCode: "insufficient_funds" })).toEqual({
+      status: "Failed",
+      reason: "insufficient_funds",
+    });
+    expect(renterPaymentOutcome({ status: "succeeded", failureCode: null })).toEqual({
+      status: "Paid",
+      reason: null,
+    });
   });
 });
 

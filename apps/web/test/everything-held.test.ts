@@ -1,5 +1,5 @@
 import { addNote } from "../src/lib/renters/notes";
-import { rentals } from "@fleetapp/db/schema";
+import { paymentMandates, payments, rentals } from "@fleetapp/db/schema";
 import { connectAs, type TestConnection } from "@fleetapp/db/testing";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import type { EmailMessage } from "@fleetapp/email";
@@ -15,6 +15,7 @@ import {
   type MemoryFileStorage,
 } from "../src/lib/storage/memory-file-storage";
 import { seedOperatorWithUser } from "./car-fixtures";
+import { debitTestKit } from "./debit-fixtures";
 import { checklistKit } from "./handover-fixtures";
 
 const PERTH = "Australia/Perth";
@@ -30,6 +31,7 @@ async function zipEntries(stream: ReadableStream<Uint8Array>): Promise<Record<st
 describe("everything held about a Renter", () => {
   let admin: TestConnection;
   let web: TestConnection;
+  let superuser: TestConnection;
   let storage: MemoryFileStorage;
   let actor: ActingUser;
   let otherBusiness: ActingUser;
@@ -45,6 +47,7 @@ describe("everything held about a Renter", () => {
   beforeAll(async () => {
     admin = connectAs(inject("adminAppRoleUrl"));
     web = connectAs(inject("webAppRoleUrl"));
+    superuser = connectAs(inject("superuserUrl"));
     storage = createMemoryFileStorage();
     const sentEmails: EmailMessage[] = [];
     actor = await seedOperatorWithUser(admin, "Held Rentals Pty Ltd");
@@ -53,7 +56,7 @@ describe("everything held about a Renter", () => {
   });
 
   afterAll(async () => {
-    await Promise.all([admin.close(), web.close()]);
+    await Promise.all([admin.close(), web.close(), superuser.close()]);
   });
 
   it("holds every section, the documents themselves, and no staff names", async () => {
@@ -115,6 +118,63 @@ describe("everything held about a Renter", () => {
     );
 
     expect(strFromU8(entries["files-not-included.txt"]!)).toContain("documents/gone.pdf");
+  });
+
+  it("puts a payment that ended for a reason of ours in plain words, never as Failed or as our code (review B-1)", async () => {
+    const { rentalId } = await kit.readyRental();
+    const renterId = await renterOf(rentalId);
+    await debitTestKit(() => ({ web, superuser })).addDirectDebit(actor, renterId);
+    const closed = {
+      operatorId: actor.operatorId,
+      renterId,
+      rentalId,
+      method: "becs_debit",
+      status: "failed",
+      settledAt: new Date(),
+    } as const;
+    await withTenant(web.db, actor.operatorId, async (tx) => {
+      const [mandate] = await tx
+        .select({ id: paymentMandates.id })
+        .from(paymentMandates)
+        .where(eq(paymentMandates.renterId, renterId));
+      await tx.insert(payments).values([
+        {
+          ...closed,
+          purpose: "bond",
+          amountCents: 500_00,
+          failureCode: "stripe_disconnected",
+          stripeCheckoutSessionId: "cs_test_heldbond",
+          stripePaymentIntentId: "pi_heldbond",
+          createdAt: new Date("2026-12-01T02:00:00Z"),
+        },
+        {
+          ...closed,
+          purpose: "scheduled_debit",
+          amountCents: 350_00,
+          failureCode: "not_sent",
+          mandateId: mandate!.id,
+          requestedAt: new Date("2026-12-02T02:00:00Z"),
+          periodStartsAt: new Date("2026-12-02T02:00:00Z"),
+          createdAt: new Date("2026-12-02T02:00:00Z"),
+        },
+      ]);
+    });
+
+    const held = await buildEverythingHeld(web.db, actor, renterId, PERTH);
+
+    const sheet = held!.sheets.find((each) => each.name === "Direct debit and Stripe")!;
+    const paymentRows = sheet.table!.slice(1).filter((row) => row[0] !== "Direct debit agreement");
+    // What it was, its status and why it ended.
+    expect(paymentRows.map((row) => [row[0], row[2], row[7]])).toEqual([
+      [
+        "Bond",
+        "Not confirmed",
+        "The business's Stripe account was disconnected before we heard how it ended",
+      ],
+      ["Weekly debit", "Not taken", "It was never sent to the bank"],
+    ]);
+    // Nothing tells the Renter their bank refused it, and our own codes stay ours.
+    expect(JSON.stringify(sheet)).not.toMatch(/Failed|stripe_disconnected|not_sent/);
   });
 
   it("gives another business nothing", async () => {
