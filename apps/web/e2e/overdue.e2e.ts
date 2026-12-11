@@ -22,6 +22,8 @@ const DAYS_LATE = 400;
 const OVERDUE_WORDS = `$120.00 overdue · ${DAYS_LATE} days late`;
 /** What recordUnpaidCharge calls its charge. */
 const UNPAID_CHARGE = "Unpaid towing";
+/** The Renters list searched for the Renter, as other tests' Renters fill its first page. */
+const RENTERS_LIST_PATH = `/renters?q=${encodeURIComponent(RENTER.name)}`;
 /** The rental page's JavaScript, compressed: as in rental-page.e2e.ts. */
 const RENTAL_PAGE_BUDGET_KB = 400;
 const COMPUTER_VIEWPORT = { width: 1280, height: 900 } as const;
@@ -118,7 +120,7 @@ test.describe.serial("overdue money", () => {
       await expect(await overdueList(page)).toHaveCount(0);
       await expectNoSidewaysScroll(page);
       await expectAccessible(page);
-      await page.goto("/renters", { waitUntil: "networkidle" });
+      await page.goto(RENTERS_LIST_PATH, { waitUntil: "networkidle" });
       const renterRow = page.getByRole("listitem").filter({ hasText: RENTER.name });
       await expect(renterRow).toHaveCount(1);
       await expect(renterRow.getByText("Overdue", { exact: true })).toHaveCount(0);
@@ -126,7 +128,7 @@ test.describe.serial("overdue money", () => {
       await recordChargeDebit(rentalId, UNPAID_CHARGE, "failed");
       await expect(await overdueList(page)).not.toHaveCount(0);
       await expect(page.getByRole("main")).toContainText(OVERDUE_WORDS);
-      await page.goto("/renters", { waitUntil: "networkidle" });
+      await page.goto(RENTERS_LIST_PATH, { waitUntil: "networkidle" });
       await expect(renterRow.getByText("Overdue", { exact: true })).toBeVisible();
       await expectAccessible(page);
     });
