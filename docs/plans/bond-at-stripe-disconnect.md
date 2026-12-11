@@ -2,7 +2,8 @@
 
 **Status: approved by Abhi, 11 Dec 2026 ("Yes"), including database
 update 0069. Built and reviewed 11 Dec 2026; see "As built" and "Review"
-at the end.**
+at the end. Merged into main 11 Dec 2026 (Abhi: "Yes"); update 0069 has
+run on the dev database.**
 Written 10 Dec 2026. Found in the review of part 4 of
 docs/plans/money-fixes-before-slice-6.md; the problem was there before
 those fixes.

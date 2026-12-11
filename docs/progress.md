@@ -1546,9 +1546,11 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     not by installing browsers.
 - **A bond payment under way when Stripe is disconnected** (plan:
   docs/plans/bond-at-stripe-disconnect.md, approved by Abhi 11 Dec 2026
-  with database update 0069). Built, reviewed and pushed on branch
-  `ccr-46704b59-jjyhfo`; **not on main and not on the dev site until Abhi
-  says to merge** (0069 runs only from main).
+  with database update 0069). Built and reviewed on branch
+  `ccr-46704b59-jjyhfo`, then merged into main on 11 Dec 2026 (Abhi:
+  "Yes"). GitHub's checks and "Migrate and deploy" both passed, so
+  database update 0069 has run on the dev database and the fix is on the
+  dev site.
   - Before: such a bond showed "on its way" for ever and the app refused
     a hand entry for it. Now, when a business's Stripe account is
     disconnected, each unfinished bond payment is closed (straight away,
@@ -1720,11 +1722,11 @@ generator needs Abhi's say-so.
   the regulators' websites in the cloud environment's network settings,
   or its law and Stripe facts will all read "unverified". (4) Packages B
   (ledger, invoices, bonds) and C (slice 6 plan) of the review brief are
-  not started. (5) **Waiting for Abhi:** the fix for a bond payment under way when
-  Stripe is disconnected is built and reviewed on branch
-  `ccr-46704b59-jjyhfo` (see Done). It needs his go to merge into main,
-  which runs database update 0069 on the dev database and puts the fix on
-  the dev site. Then: try O-580, O-362 and O-584 to O-587.
+  not started. (5) The fix for a bond payment under way when Stripe is disconnected
+  is merged into main and live on the dev site (see Done). **For Abhi:**
+  try O-580, O-362 and O-584 to O-587 in the test checklist; the bond
+  rows need a Stripe test account disconnected while a bond is still
+  clearing (steps given in chat, one at a time).
 
 - Abhi's request (11 Nov, for later, needs a plan and his go): a new
   Operator's first sign-in should take them to an onboarding page where
