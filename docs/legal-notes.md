@@ -1491,3 +1491,38 @@ The fix for findings B-01, B-02 and B-08 of money review B
 - **Spam Act, third parties' terms.** No new kind of message; no change
   to anything sent to Stripe, Postmark or Amazon.
 
+
+## Overdue that knows about direct debits (11 Dec 2026)
+
+The fix for findings B-03 and B-05 of money review B
+(docs/plans/overdue-and-direct-debits.md).
+
+- **Consumer law (misleading conduct).** Overdue is still shown to the
+  business only: no Renter is told anything, charged anything or
+  debited differently by this change. What it changes is what the
+  business is told to chase: money a bank is already collecting, or a
+  charge booked for a debit the Renter was emailed about, is no longer
+  called overdue, and a debit that failed is called overdue the same
+  day. Slice 6 plans to email Renters and add a late fee from this same
+  calculation. Two conditions for that are on docs/launch-checklist.md:
+  a late fee or a "your debit failed" message may use only failures that
+  came from the Renter's bank (never a debit we failed to send or one
+  closed when Stripe was disconnected), and neither may happen while a
+  debit for the money is on its way or before a booked debit's day.
+  From the review: a debit the bank took back in a dispute now reads
+  as late from the charge's own date. Before slice 6 adds a late fee,
+  decide whether a fee may be counted from before the dispute (the
+  Renter had paid until the bank took it back), and whether a payment
+  by hand should name the charge it is for, so a Renter who paid an
+  invoice on time is never told it is overdue (both on the launch
+  checklist).
+- **Privacy.** Nothing new is collected, stored, shown or sent
+  overseas. The business sees the same people and amounts it could
+  already see, on fewer or different lines. Nothing new is logged.
+- **Stripe's terms.** Nothing is sent to Stripe and no debit changes.
+  How many days a bank debit takes to clear or be refused is Stripe's
+  to say; their pages could not be opened from the cloud session, so
+  that number is **unverified**. The fix does not depend on it: it
+  reads each debit's own state.
+- **Record keeping, Spam Act.** No document, ledger line or message is
+  added or changed.

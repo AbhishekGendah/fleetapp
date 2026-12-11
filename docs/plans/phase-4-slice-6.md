@@ -48,9 +48,24 @@ What changed under this plan, to settle when it is approved:
   "Needs attention" alert on the dashboard and an email; the Renter by email
   (SMS once a provider is chosen), with the amount and what happens next.
   The alert is Needs attention's existing red "Overdue" line (built 7 Nov
-  2026, docs/plans/look-slice-2-overdue.md): slice 5 makes a failed debit
-  overdue at once through `overdueOf` (see its TODO), so this slice adds
-  no second kind for it.
+  2026, docs/plans/look-slice-2-overdue.md). A failed debit is overdue at
+  once, and money on its way or booked for a debit is not overdue: built
+  11 Dec 2026 (docs/plans/overdue-and-direct-debits.md; slice 5 had not
+  built it, money review B-03). So this slice adds no second kind for it.
+  Two things that plan leaves for this slice: (1) a late fee, and any
+  "your debit failed" message to a Renter, use only failures that came
+  from the Renter's bank, never our own (a debit never sent, a Stripe
+  disconnect; `OWN_FAILURE_CODES`), though the business's Overdue list
+  counts both; (2) the arrears list's age bands read the same shared
+  reader (`lateCharges` in packages/core), so "how long" matches Overdue.
+  The retry is a second debit for the same week: `debit_items` allows one
+  part per charge today, so the retry's part needs that rule widened.
+  From the review of that fix (docs/launch-checklist.md, "Money review
+  B"): "a debit failed" is kept per charge, not per dollar, so this slice
+  needs failure per part; anything that acts on Overdue (an email, a
+  fee) decides under the rental's lock, not on the screens' unlocked
+  read; and Abhi decides first whether a payment by hand may name the
+  charge it is for.
 - **One automatic retry** after 3 banking days (a setting), counting
   weekends and the national and the business's state public and bank
   holidays. Only when the failure can be fixed by waiting (e.g. not enough

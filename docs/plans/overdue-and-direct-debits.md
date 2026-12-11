@@ -1,7 +1,8 @@
 # Plan: Overdue that knows about direct debits
 
-**Status: written 11 Dec 2026, waiting for Abhi's approval. Nothing is
-built. No database update is expected.**
+**Status: approved by Abhi and built 11 Dec 2026, on the branch (not yet
+merged into main). No database update. See "As built" and "Review" at
+the end.**
 Fixes findings B-03 and B-05 of
 docs/reviews/2026-12-money-review-B-ledger-invoices.md.
 
@@ -251,3 +252,123 @@ Every one fails today and passes after.
   arrears list:** slice 6.
 - **The one-off charge notice run's "one stuck rental stops the rest"
   fault** (found 11 Dec): on the launch checklist.
+
+## As built (11 Dec 2026)
+
+Built as planned. What differs from the plan, or was decided while
+building:
+
+- **Where things live.** The shared reader is
+  `apps/web/src/lib/debits/debit-facts.ts` (what each debit did to each
+  charge) with `debit-standing.ts` beside it (each rental's lines plus
+  "on its way", "booked" and "failed"). The rules for "is this rental
+  open for a debit" moved into packages/core
+  (`isRentalOpenForDebit`, `canPlanBeDebited`, `plannedPartsLeft`), and
+  the debit run, the notice run and Overdue all call them. The Overdue
+  calculation is `overdueOf` and `lateCharges` in
+  `packages/core/src/overdue.ts`; its debit facts are a required
+  argument, so no caller can leave them out by accident.
+- **The database tests are in a new file**,
+  `apps/web/test/overdue-debits.test.ts` (the plan said
+  `overdue.test.ts`, which keeps its existing tests untouched). The
+  existing pure-logic tests each gained a "no debits" argument; what
+  they expect did not change.
+- **A failed rent debit covers the whole week.** A correction added to
+  a week after its debit failed is overdue at once with the week, not
+  after its own grace days: the debit run treats the week and its
+  corrections as one charge, so Overdue does too.
+- **"Booked" is only believed when the debit would really go.** A
+  charge booked for a debit counts as not due only while the notice the
+  Renter was emailed still covers it, the business can make debits (not
+  suspended, Stripe connected), the rental is open for that kind of
+  debit and not paused, and the Renter's direct debit still works. Each
+  check is the debit run's own.
+- **"Owing since" for a Renter with several rentals** is the earliest
+  owing day across their rentals, each worked out by its own debits, and
+  shows only when the Renter owes overall (as before).
+- **A part left out of a debit as under Stripe's 50 cents** is aged as
+  an ordinary unpaid charge. On the launch checklist to decide with
+  slice 6.
+- **Wording.** "due today", "1 day late", "9 days late" now come from
+  one place for the dashboard, the Renter page and the badge (the badge
+  keeps its shorter "Overdue · 9 days").
+- **No index was needed**, so no database update. The lists read the
+  business's debit parts and plans in a fixed number of reads. The
+  launch-checklist item to measure Overdue's speed for a very large
+  business now names these reads too.
+- **Money on its way is set aside before money paid by hand** (from the
+  review). A debit at the bank is kept for its own charge first, as it
+  will stand once it clears, so a charge the Renter paid by hand
+  meanwhile is not called late. Money only booked for a later debit is
+  counted after hand money, because the debit run takes less for a
+  charge hand money has already paid down.
+- **A debit the bank takes back** (the plan's first "smaller case") is
+  built as the plan says, for a dispute: the charges it paid are owing
+  again from their own dates, for Overdue and "Owing since". The debit
+  run's own reading is left as it was, so what it debits next does not
+  change. A refund the business makes in Stripe is owed from the day of
+  the refund (the ordinary rule for money handed back).
+- **Found beside the work, not fixed** (docs/launch-checklist.md, under
+  "Money review B"): a one-off charge's own debit does not re-check the
+  rental's status at the moment it is put together (it is checked before
+  and again before sending, so no money moves); the browser tests'
+  older debit helper records debits without their per-charge parts; "the
+  next part of a split" is still worked out in two places.
+
+## Review (11 Dec 2026)
+
+Reviewed as money: a separate reviewer read the whole change, then two
+independent checkers each re-worked every finding by hand. All seven
+findings were confirmed by both; none was High. The moved debit-run code
+was compared line by line with what it replaced and found to behave the
+same, and the tenancy of every new read was checked.
+
+Fixed, each with tests that fail without the fix:
+
+1. **A charge paid by hand while a debit was on its way could show as
+   overdue** (Medium). $350.00 rent at the bank, a $200.00 invoice paid
+   by transfer: the transfer was counted against the rent, and the
+   invoice was called late until the debit cleared. Money on its way is
+   now set aside for its own charge first.
+2. **Money the bank took back was given fresh grace days and counted
+   from the wrong day** (Medium; against this plan). The app records a
+   lost dispute as a new line dated that day, so the week showed as
+   owing only from then. It is now owing again from its own date. The
+   earlier test had modelled a shape the app never writes; it is
+   replaced, and the real path is tested against the database.
+3. **A debit clearing between two of the reads could show its charge as
+   overdue for one page load** (Low). It now counts as still on its way
+   for that answer.
+4. **An export of every Renter named every rental in each read** (Low;
+   it would fail only past about 65,000 rentals). Past 1,000 rentals the
+   whole business is read instead.
+
+A second reviewer then read the four fixes. The reviewer compared the
+debit run's readings with the version before and found them unchanged
+(20,000 made-up cases gave identical results), traced every order in
+which a debit can settle between the reads, and found one more fault,
+which a new database test reproduces and which is fixed:
+
+5. **After a lost dispute on one part of a split, with some of the
+   charge paid by hand, the parts still booked could cover money the
+   debit run would not take** (Medium, introduced by fix 2), hiding a
+   shortfall until the split ended. A booked debit now counts for no
+   more than the debit run itself will take for that charge
+   (`chargeRoomOf`, shared with the run).
+
+Not fixed, on docs/launch-checklist.md under "Money review B":
+
+- **For Abhi to decide before slice 6:** money paid by hand always pays
+  the oldest charge first, even one being paid off by booked debits, so
+  a new invoice paid in cash while an older split is running can show
+  as overdue (the split's later debits take that much less).
+- "A debit failed" is kept per charge, not per dollar (Low): in two
+  corner cases more is shown as overdue at once than strictly failed.
+  Slice 6 needs failure per part anyway.
+- Anything that acts on Overdue (slice 6's emails and late fee) must
+  decide under the rental's lock, not on the screens' unlocked read.
+- The debit run's own reading of a lost dispute, and a refund the
+  business makes in Stripe: to confirm with slice 6.
+- One older fault found in passing (a debit not yet sent can be dropped
+  when cash arrives for a different charge), and two places that read
+  more than they need.

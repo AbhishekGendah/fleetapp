@@ -66,6 +66,54 @@
 - Stripe's own pre-debit notification emails stay on: the business's own
   Stripe settings (Settings → Payments asks it to leave them on).
 
+## Overdue
+
+What counts as overdue (the red line in Needs attention, the Overdue
+badge on a Renter, "days late"), built 11 Dec 2026
+(docs/plans/overdue-and-direct-debits.md):
+
+- Each rental is worked out on its own, charge by charge. Which charge
+  is still owing is decided the way the debit run decides it: money a
+  direct debit collected counts against the charges that debit was for;
+  money paid by hand, and other credits, count against the oldest charge
+  first. Overdue, "Owing since" and the debit run read this from one
+  shared place (`apps/web/src/lib/debits/debit-facts.ts`).
+- Of what is owing on a charge, some is not due yet:
+  - a debit for it is on its way at the bank. That money is set aside
+    for its own charge before money paid by hand is counted, because
+    that is how it will stand once the debit clears; so a charge the
+    Renter paid by hand meanwhile is not called late;
+  - or it is a one-off charge booked for a debit (with the next weekly
+    debit, on its own date, or split), the Renter has been emailed the
+    notice, its window has not passed, and the debit run would really
+    take it (the business can debit, the rental is open for that kind of
+    debit and not paused, the Renter's direct debit works). Booked money
+    is counted after money paid by hand, because the debit run takes
+    less for a charge that hand money has already paid down.
+- What is left is late. A charge with something late is overdue at once
+  if a debit for it has failed (of any kind, ours included), and
+  otherwise once more than the grace days have passed since its date.
+- The amount shown is the late part only. Days late count from the
+  oldest overdue charge's own date; a debit that fails on the charge's
+  own day reads "due today".
+- A debit the bank takes back in a dispute: the charges it had paid are
+  owing again from their own dates (so usually overdue at once, counted
+  from the charge's date, not from the day the bank took the money), for
+  Overdue and "Owing since". Winning the dispute undoes this. The debit
+  run is not changed by a dispute: it never asks again for a week or a
+  part it has already dealt with. A refund the business itself makes in
+  Stripe is different: it is owed from the day of the refund, like money
+  handed back.
+- Money paid by hand always pays the oldest charge first, even when that
+  charge is being paid off by booked debits. So a new invoice paid in
+  cash while an older split is still running pays down the split (its
+  later debits take that much less) and the new invoice stays owing, and
+  becomes overdue. The totals are right; the business may need to tell
+  the Renter which charge the cash went to.
+- Overdue is shown to the business only. A late fee or a message to a
+  Renter (slice 6) must use only failures that came from the Renter's
+  bank, never our own.
+
 ## Failed payments
 
 - No payment line was ever added (only a success adds one), so nothing

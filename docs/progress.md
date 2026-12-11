@@ -1660,6 +1660,40 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     format, both builds; 27 browser tests for money pages.
   - Test checklist: new rows O-588 and O-589; O-326, O-327 and O-328
     updated and set back to "Not tested".
+- **Overdue that knows about direct debits (11 Dec)**
+  (docs/plans/overdue-and-direct-debits.md; money review B-03 and B-05).
+  Approved by Abhi and built on the branch `ccr-46704b59-jjyhfo`;
+  **not yet merged into main** (waiting for Abhi's say-so). No database
+  update.
+  - What changed: money a direct debit is collecting, or a charge booked
+    for a debit the Renter was emailed about, is no longer shown as
+    Overdue; a debit that fails is Overdue the same day; after a missed
+    week and a paid week, the missed week is the one named late. Home,
+    Needs attention, the Renters list badge, the Renter and business
+    pages and "Owing since" all read one answer, from the same facts the
+    debit run uses (`apps/web/src/lib/debits/debit-facts.ts`). The debit
+    run itself behaves as before.
+  - Review: a separate reviewer, then two independent checkers on every
+    finding; all seven confirmed, no High. Four fixed with tests: a
+    charge paid by hand while a debit was on its way could show as
+    overdue; a debit the bank took back (a dispute) was counted from the
+    wrong day; a debit clearing between two reads could show as overdue
+    for one page load; an export of every Renter named every rental. A
+    second reviewer then read the fixes and found one more case (a lost
+    dispute on one part of a split could hide a shortfall), fixed with a
+    test that reproduces it.
+  - Left open on docs/launch-checklist.md ("Money review B"): **for
+    Abhi to decide before slice 6**, whether a payment by hand may name
+    the charge it is for (today it always pays the oldest charge, so cash
+    for a new invoice while an older split is running leaves the new
+    invoice showing as overdue); "a debit failed" is kept per charge, not
+    per dollar; slice 6 must act on Overdue under the rental's lock.
+  - Checks: 1,941 automatic tests pass; typecheck, lint, duplicates,
+    format, both builds; 127 browser tests (Overdue, weekly debits,
+    Renters, Renter and business pages, rental money pages, demo data,
+    accessibility, download size).
+  - Test checklist: new rows O-590 to O-594; O-471, O-475, O-485 and
+    O-553 updated and set back to "Not tested".
 
 ## Next
 
@@ -1780,13 +1814,14 @@ generator needs Abhi's say-so.
 - From money review B (11 Dec): B-01, B-02 and B-08 are fixed, merged
   into main and live on the dev site (see Done). **For Abhi:** try
   O-588, O-326, O-327 and O-328 in the test checklist. The plan for
-  Overdue (B-03, B-05) is written, on the branch and **waiting for
-  Abhi's approval** (docs/plans/overdue-and-direct-debits.md; nothing
-  built; no database update expected). It also covers a fault found
-  while planning: a charge booked for a later debit (a split's later
-  parts) shows as overdue before its debit day. Still **for Abhi to
+  Overdue (B-03, B-05) is approved and **built on the branch
+  `ccr-46704b59-jjyhfo`, waiting for Abhi's say-so to merge into main**
+  (docs/plans/overdue-and-direct-debits.md; no database update; see
+  Done). After the merge, **for Abhi:** try O-590 to O-593 and the
+  changed rows O-471, O-475, O-485 and O-553. Still **for Abhi to
   decide:** whether a charge may be dated in the future (B-04;
-  recommended no). The rest (B-06, B-10, B-11, what the fix left open, and the
+  recommended no), and, before slice 6, whether a payment by hand may
+  name the charge it is for (from the review of the Overdue fix). The rest (B-06, B-10, B-11, what the fix left open, and the
   slice 7 notes B-07 and B-09) is on docs/launch-checklist.md under
   "Money review B".
 

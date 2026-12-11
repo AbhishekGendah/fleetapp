@@ -39,7 +39,8 @@ setting (default 2) used here now and by Phase 4 slice 6's late fee later.
 - **Direct debits** do not exist yet (Phase 4 slice 5). When slice 5 adds
   them, a failed debit makes the rental overdue at once, and money still on
   its way by debit is not counted as overdue. This plan only reserves that:
-  nothing about debits is built here.
+  nothing about debits is built here. (Slice 5 did not build it; it was
+  built on 11 Dec 2026: docs/plans/overdue-and-direct-debits.md.)
 
 ## One setting, not two
 
@@ -118,7 +119,8 @@ New rows: the Overdue line, the setting.
   names of those shown.
 - **Direct debits**: not built. A TODO in `overdueOf` (and the loader)
   points at Phase 4 slice 5, where a failed debit becomes overdue at once
-  and money still on its way by debit is not counted.
+  and money still on its way by debit is not counted. (Built on 11 Dec
+  2026, and the TODOs removed: docs/plans/overdue-and-direct-debits.md.)
 - **Next rent on the strip**: worked out by the rent run's own rule
   (packages/core rent-blocks `nextRentOf` and `firstRentOf`, sharing the
   run's test for a period already charged). The page reads the rental the
