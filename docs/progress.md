@@ -1779,11 +1779,14 @@ generator needs Abhi's say-so.
 
 - From money review B (11 Dec): B-01, B-02 and B-08 are fixed, merged
   into main and live on the dev site (see Done). **For Abhi:** try
-  O-588, O-326, O-327 and O-328 in the test checklist. Still **for Abhi
-  to decide:** (1) fix
-  Overdue (B-03, B-05) as its own piece before slice 6 (recommended);
-  (2) whether a charge may be dated in the future (B-04; recommended
-  no). The rest (B-06, B-10, B-11, what the fix left open, and the
+  O-588, O-326, O-327 and O-328 in the test checklist. The plan for
+  Overdue (B-03, B-05) is written, on the branch and **waiting for
+  Abhi's approval** (docs/plans/overdue-and-direct-debits.md; nothing
+  built; no database update expected). It also covers a fault found
+  while planning: a charge booked for a later debit (a split's later
+  parts) shows as overdue before its debit day. Still **for Abhi to
+  decide:** whether a charge may be dated in the future (B-04;
+  recommended no). The rest (B-06, B-10, B-11, what the fix left open, and the
   slice 7 notes B-07 and B-09) is on docs/launch-checklist.md under
   "Money review B".
 
