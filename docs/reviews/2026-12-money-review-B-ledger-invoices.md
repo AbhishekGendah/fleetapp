@@ -9,7 +9,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] B1. The ledger is really append-only
 - [x] B2. Who owes what (allocation)
 - [x] B3. The nightly rent run
-- [ ] B4. GST
+- [x] B4. GST
 - [ ] B5. Invoices and documents
 - [ ] B6. Bonds
 - [ ] B7. One-off charges and notices
@@ -245,3 +245,60 @@ all pass.
 - The built-in charge type "Part-week rent" is never used by the run
   (it uses weekly or daily rent, `rent-job.ts:175-179`). Harmless;
   Note B-12.
+
+## B4. GST (rule 9)
+
+### How it works
+
+- **Stored on every line, once.** A line's GST is one-eleventh of a
+  taxable amount, to the nearest cent, and only when the business is
+  registered on the line's own date (`packages/core/src/ledger.ts:81-92`,
+  `money.ts:69`). $350.00 rent carries $31.82. It is never worked out
+  again.
+- **Treatment is per charge type** (taxable, GST-free, not subject to
+  GST), changed in Settings. A change touches new lines only; existing
+  lines keep the GST they were added with
+  (`apps/web/src/lib/ledger/charge-types.ts:139-173`).
+- **Registration date.** A line dated before the business's "registered
+  from" day carries no GST; on or after, it does. For rent the line's
+  date is the day its week starts.
+- **A reversal** copies the amount and GST of its line exactly; the
+  database refuses anything else (B1).
+- **A correction to rent** (early return, re-pricing) follows the line it
+  corrects: GST if the original had GST, none if it did not, whatever the
+  business's registration or the type's treatment is today
+  (`rent-blocks.ts:213-231`).
+- **A document's GST is the sum of its lines' GST**
+  (`packages/core/src/billing.ts:243`), so a document can never disagree
+  with the ledger.
+- **Payments, refunds and bond money carry no GST.**
+
+### The questions in the brief
+
+| Question | Answer |
+| --- | --- |
+| Does a document's GST equal the sum of its lines? | Yes, by construction; nothing is re-rounded at the document. |
+| Rounding | Per line, to the nearest cent. A $100.00 week has $9.09. If half comes back as a $50.00 credit, the credit has $4.55, leaving $4.54 on the $50.00 kept, where one-eleventh of $50.00 is $4.55. One cent, from rounding each line. Normal practice; Note B-12 so the accountant is not surprised. |
+| Treatment changed mid-rental | Old lines keep their GST; new lines use the new treatment; a correction follows its original. Correct. |
+| Registered part-way through | Lines dated before the day: no GST. After: GST. A week that starts the day before registration carries no GST for all seven days. Whether a week spanning the date should be split is one for the accountant (already in docs/legal-notes.md as a question on registration). |
+| Credit notes | A credit note for a tax invoice is an "Adjustment note" and shows the GST taken off; for a plain invoice it is a plain credit note, whatever the business's GST status is on the day (`billing-documents.ts:268-292`). This closed the 4 Nov finding G8-1. |
+
+### What I noticed
+
+- **"Tax invoice" is decided by the day the document is issued; each
+  line's GST by the line's own date.** They are usually the same day. They
+  differ for a hand charge dated across the registration day. Business
+  registers from 1 Jan. On 20 Dec it adds a $110.00 charge dated 5 Jan:
+  the line carries $10.00 GST (registered on 5 Jan), but the document is
+  issued 20 Dec, so it is titled plain "Invoice", which shows no GST. The
+  reverse (charge back-dated to before registration, issued after) gives
+  a "Tax invoice" with a $0.00 GST line, which is harmless. Part of
+  finding **B-04**: both vanish if a hand charge cannot be dated outside
+  a sensible window.
+- **A credit that is taken back never reaches a document** (finding
+  **B-01**), so the GST that comes back with it ($22.73 on a $250.00
+  credit) is on the ledger but on no tax invoice.
+- What a tax invoice must show by law (and the extra details needed at
+  $1,000 or more) was settled in earlier phases and is in
+  docs/legal-notes.md. I could not re-check it against the Tax Office's
+  site from this session (blocked): **unverified** here.
