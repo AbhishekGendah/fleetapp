@@ -19,6 +19,7 @@ import {
   listRenterStatements,
   prepareBusinessStatement,
 } from "../src/lib/billing/business-statements";
+import { loadRenterStandings } from "../src/lib/debits/debit-standing";
 import { listChargeTypes } from "../src/lib/ledger/charge-types";
 import { loadRenterLedger, loadRentalLedger } from "../src/lib/ledger/ledger-queries";
 import { addCharge, recordPayment } from "../src/lib/ledger/ledger-records";
@@ -331,9 +332,13 @@ describe("a business's money documents", () => {
       });
       // The Cerato's credit never hides the Camry's arrears.
       expect(money.get(acme.businessId)?.overdue).not.toBeNull();
-      expect(longestLateRental(ledger.lines, "2026-11-08", GRACE_DAYS)?.rentalId).toBe(
-        acme.camryId,
+      const standings = await loadRenterStandings(
+        web.db,
+        actor.operatorId,
+        [acme.businessId],
+        "2026-11-08",
       );
+      expect(longestLateRental(standings, "2026-11-08", GRACE_DAYS)?.rentalId).toBe(acme.camryId);
     });
 
     it("makes a statement equal to the sum of its rentals, car by car, to the cent", async () => {

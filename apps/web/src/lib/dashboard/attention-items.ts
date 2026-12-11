@@ -2,6 +2,7 @@ import {
   addDays,
   CLAIM_STATUS_LABELS,
   daysBetween,
+  daysLateText,
   formatCents,
   formatShortCalendarDate,
   formatShortDayInTimeZone,
@@ -207,7 +208,7 @@ function overduePaymentItem(rental: OverdueRental): AttentionItem {
       text: `${formatCents(overdueCents)} overdue`,
       href: rentalMoneyPath(rental.rentalId),
     },
-    more: [`${plural(daysLate, "day")} late`, carLink(rental)],
+    more: [daysLateText(daysLate), carLink(rental)],
     waitingSince: oldestDueOn,
   };
 }

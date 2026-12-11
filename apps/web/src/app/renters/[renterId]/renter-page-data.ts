@@ -3,7 +3,8 @@ import { expiryStatus, todayInTimeZone, type ExpiryStatus, type Overdue } from "
 import { appDb } from "../../../lib/app-db";
 import { loadBondsToRefund } from "../../../lib/dashboard/bonds-to-refund";
 import { MOST_OF_A_KIND } from "../../../lib/dashboard/fleet-overview";
-import { loadRenterLedger, type LedgerView } from "../../../lib/ledger/ledger-queries";
+import { loadRenterStandings } from "../../../lib/debits/debit-standing";
+import { loadRenterLedger, type OwingLedgerView } from "../../../lib/ledger/ledger-queries";
 import type { RentalClock } from "../../../lib/rentals/rental-records";
 import type { SignedInUser } from "../../../lib/require-user";
 import {
@@ -27,7 +28,7 @@ import { loadExpiryContext } from "../../../lib/vehicles/expiry-context";
 /** What the strip and the Overview show beyond the Renter themselves, loaded once for the page. */
 export interface RenterPageData {
   /** Every line of every rental of theirs, and the balance added up from them (rule 11). */
-  ledger: LedgerView;
+  ledger: OwingLedgerView;
   overdue: Overdue | null;
   /** The car of their longest-late rental: a business's strip names it. */
   lateRego: string | null;
@@ -51,22 +52,32 @@ export async function loadRenterPageData(
   clock: RentalClock,
 ): Promise<RenterPageData> {
   const today = todayInTimeZone(clock.now, clock.timeZone);
-  const [summary, ledger, underWay, rentalCount, licenceExpiry, settings, bonds, businessesOf] =
-    await Promise.all([
-      loadRenterSummary(appDb, user.operatorId, renter.id),
-      loadRenterLedger(appDb, user.operatorId, renter.id),
-      loadRenterRentalsUnderWay(appDb, user.operatorId, [renter.id], clock),
-      countRenterRentals(appDb, user.operatorId, renter.id),
-      loadExpiryContext(user, "licenceExpiryWarningDays"),
-      loadOperatorSettings(appDb, user.operatorId),
-      loadBondsToRefund(appDb, user.operatorId, MOST_OF_A_KIND),
-      loadCurrentBusinessesOf(appDb, user.operatorId, [renter.id]),
-    ]);
+  const [
+    summary,
+    ledger,
+    standings,
+    underWay,
+    rentalCount,
+    licenceExpiry,
+    settings,
+    bonds,
+    businessesOf,
+  ] = await Promise.all([
+    loadRenterSummary(appDb, user.operatorId, renter.id),
+    loadRenterLedger(appDb, user.operatorId, renter.id),
+    loadRenterStandings(appDb, user.operatorId, [renter.id], today),
+    loadRenterRentalsUnderWay(appDb, user.operatorId, [renter.id], clock),
+    countRenterRentals(appDb, user.operatorId, renter.id),
+    loadExpiryContext(user, "licenceExpiryWarningDays"),
+    loadOperatorSettings(appDb, user.operatorId),
+    loadBondsToRefund(appDb, user.operatorId, MOST_OF_A_KIND),
+    loadCurrentBusinessesOf(appDb, user.operatorId, [renter.id]),
+  ]);
   if (!summary) {
     throw new Error("The Renter went missing while their page loaded.");
   }
   const rentalsUnderWay = underWay.get(renter.id) ?? [];
-  const late = longestLateRental(ledger.lines, today, settings.paymentGraceDays);
+  const late = longestLateRental(standings, today, settings.paymentGraceDays);
   const overdue = late?.overdue ?? null;
   const lateRego =
     ledger.lines.filter((line) => line.rentalId === late?.rentalId).at(-1)?.rego ?? null;

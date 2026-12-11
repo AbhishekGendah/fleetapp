@@ -1,4 +1,4 @@
-import type { DatedLedgerLine, ExpiryStatus, Overdue, RenterStatus } from "@fleetapp/core";
+import type { ExpiryStatus, Overdue, RentalStanding, RenterStatus } from "@fleetapp/core";
 import { overdueOf } from "@fleetapp/core";
 import type { BadgeTone } from "@fleetapp/ui/badge";
 
@@ -121,15 +121,16 @@ export function renterBadges(standing: RenterStanding): RenterBadge[] {
 
 /**
  * Whether any of a Renter's rentals is overdue, and the longest late: each
- * rental is worked out from its own lines (`overdueOf`, rule 11), as Needs
- * attention does, so a credit on one rental never hides another's arrears.
+ * rental is worked out from its own lines and debits (`overdueOf`, rule
+ * 11), as Needs attention does, so a credit on one rental never hides
+ * another's arrears.
  */
 export function renterOverdueOf(
-  lines: readonly (DatedLedgerLine & { rentalId: string })[],
+  standings: ReadonlyMap<string, RentalStanding>,
   today: string,
   graceDays: number,
 ): Overdue | null {
-  return longestLateRental(lines, today, graceDays)?.overdue ?? null;
+  return longestLateRental(standings, today, graceDays)?.overdue ?? null;
 }
 
 /** A rental of the Renter's that is overdue, and by how much. */
@@ -140,24 +141,14 @@ export interface LateRental {
 
 /** The same, with which rental it is: a business's strip names its car. */
 export function longestLateRental(
-  lines: readonly (DatedLedgerLine & { rentalId: string })[],
+  standings: ReadonlyMap<string, RentalStanding>,
   today: string,
   graceDays: number,
 ): LateRental | null {
-  const byRental = new Map<string, DatedLedgerLine[]>();
-  for (const line of lines) {
-    // Added to in place: copying the list for every line grows with the square of the lines.
-    const rentalLines = byRental.get(line.rentalId);
-    if (rentalLines) {
-      rentalLines.push(line);
-    } else {
-      byRental.set(line.rentalId, [line]);
-    }
-  }
-  return [...byRental]
-    .map(([rentalId, rentalLines]) => ({
+  return [...standings]
+    .map(([rentalId, { lines, debits }]) => ({
       rentalId,
-      overdue: overdueOf(rentalLines, today, graceDays),
+      overdue: overdueOf(lines, today, graceDays, debits),
     }))
     .filter((late): late is LateRental => late.overdue !== null)
     .reduce<LateRental | null>(

@@ -4,7 +4,7 @@ import { rentals, renters, vehicles } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, eq, inArray } from "drizzle-orm";
 
-import { selectLinesByRental } from "../ledger/rental-balances";
+import { selectRentalStandings } from "../debits/debit-standing";
 import { CAR_OF_RENTAL, RENTER_OF_RENTAL } from "../rentals/rental-queries";
 import type { FewOfMany } from "./fleet-overview";
 
@@ -33,13 +33,12 @@ function longestLateFirst(
  * The Operator's rentals with money overdue on `today` (a cancelled booking
  * too, so an unpaid cancellation fee is not forgotten: Abhi, 7 Nov 2026)
  * (their own calendar day) after `graceDays`, longest late first: the first
- * `limit` of them, and how many there are. Every rental's lines are read in
- * one query and each is worked out by `overdueOf` from its own lines
- * (rule 11), inside the Operator's tenant context (rules 1 and 2). Read only.
- *
- * TODO(Phase 4 slice 5): a failed direct debit makes its rental overdue at
- * once, and money still on its way by debit is not overdue; both plug in
- * through `overdueOf`.
+ * `limit` of them, and how many there are. Every rental's lines and what
+ * its direct debits say about them are read in a fixed number of queries
+ * and each is worked out by `overdueOf` from its own (rule 11), inside the
+ * Operator's tenant context (rules 1 and 2). Read only. Money on its way by
+ * debit, or booked for a debit whose day has not passed, is not overdue; a
+ * failed debit is overdue at once (docs/plans/overdue-and-direct-debits.md).
  */
 export async function loadOverdueRentals(
   database: AnyDatabase,
@@ -47,10 +46,10 @@ export async function loadOverdueRentals(
   request: { today: string; graceDays: number; limit: number },
 ): Promise<FewOfMany<OverdueRental>> {
   return withTenant(database, operatorId, async (tx) => {
-    const linesByRental = await selectLinesByRental(tx, operatorId, undefined);
-    const overdueRentals = [...linesByRental]
-      .flatMap(([rentalId, lines]) => {
-        const overdue = overdueOf(lines, request.today, request.graceDays);
+    const standings = await selectRentalStandings(tx, operatorId, "every_rental", request.today);
+    const overdueRentals = [...standings]
+      .flatMap(([rentalId, { lines, debits }]) => {
+        const overdue = overdueOf(lines, request.today, request.graceDays, debits);
         return overdue ? [{ rentalId, overdue }] : [];
       })
       .sort(longestLateFirst);

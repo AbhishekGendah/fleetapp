@@ -11,7 +11,7 @@ import { RecordItem, RecordList } from "@fleetapp/ui/record-list";
 import { balanceAmountText, BalanceText } from "../../components/balance-amount";
 import { DetailLines } from "../../components/detail-lines";
 import { balanceText } from "../../lib/ledger/balance-text";
-import type { LedgerLineView, LedgerView } from "../../lib/ledger/ledger-queries";
+import type { LedgerLineView, LedgerView, OwingLedgerView } from "../../lib/ledger/ledger-queries";
 
 /** Lines that lower what is owed show with a minus. */
 const LOWERS_BALANCE = new Set(["payment", "credit"]);
@@ -116,7 +116,9 @@ function LedgerTotals({ ledger }: { ledger: LedgerView }) {
  * The balance (or, with `hasTotals`, charged, paid and owing), how long it
  * has been owed, and the lines (or a note that there are none yet).
  */
-export function LedgerSummary(props: LedgerLineListProps & { hasTotals?: boolean }) {
+export function LedgerSummary(
+  props: LedgerLineListProps & { ledger: OwingLedgerView; hasTotals?: boolean },
+) {
   const { ledger, hasTotals, ...listProps } = props;
   const owingSince = ledger.oldestOwingOn
     ? ([["Owing since", formatCalendarDate(ledger.oldestOwingOn)]] as const)

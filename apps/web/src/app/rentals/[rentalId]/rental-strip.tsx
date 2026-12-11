@@ -12,7 +12,7 @@ import { InlineRecordLink } from "@fleetapp/ui/row-link";
 import Link from "next/link";
 
 import type { BondAccount } from "../../../lib/bonds/bond-account";
-import type { LedgerView } from "../../../lib/ledger/ledger-queries";
+import type { OwingLedgerView } from "../../../lib/ledger/ledger-queries";
 import type { NextRent } from "../../../lib/ledger/next-rent";
 import { carPath, rentalDriverChangePath, RENTALS_PATH, renterPath } from "../../../lib/paths";
 import { rentalRateOf } from "../../../lib/rentals/rental-labels";
@@ -33,7 +33,7 @@ import { ChecklistMainButton, isReturnWaiting, type ReturnProgress } from "./han
 
 /** What the strip shows that is not on the rental itself. */
 export interface RentalStripData {
-  ledger: LedgerView | null;
+  ledger: OwingLedgerView | null;
   /** The next rent charge, from the rent run's own rule; none when nothing more is to come. */
   nextRent: NextRent | null;
   bond: BondAccount;

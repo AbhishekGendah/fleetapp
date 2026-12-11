@@ -1,4 +1,5 @@
 import {
+  daysLateText,
   formatCalendarDate,
   formatMonthYearInTimeZone,
   LICENCE_TYPE_LABELS,
@@ -30,7 +31,7 @@ export function renterOwingFact(
   }
   return {
     ...fact,
-    note: overdue.daysLate === 1 ? "1 day late" : `${overdue.daysLate} days late`,
+    note: daysLateText(overdue.daysLate),
   };
 }
 

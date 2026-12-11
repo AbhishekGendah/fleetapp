@@ -1,3 +1,4 @@
+import { NO_DEBITS, type DatedLedgerLine, type RentalStanding } from "@fleetapp/core";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -74,18 +75,28 @@ describe("the Renters list's filters", () => {
 
 describe("whether a Renter is overdue", () => {
   const TODAY = "2026-11-10";
-  const charge = (id: string, rentalId: string, effectiveOn: string, amountCents: number) => ({
+  const charge = (id: string, effectiveOn: string, amountCents: number): DatedLedgerLine => ({
     id,
-    rentalId,
-    kind: "charge" as const,
+    kind: "charge",
     amountCents,
     reversesId: null,
     effectiveOn,
   });
+  /** Rentals with no direct debits, each with its own lines. */
+  const rentals = (linesByRental: Record<string, DatedLedgerLine[]>): Map<string, RentalStanding> =>
+    new Map(
+      Object.entries(linesByRental).map(([rentalId, lines]) => [
+        rentalId,
+        { lines, debits: NO_DEBITS },
+      ]),
+    );
 
   it("works out each rental on its own, and gives the longest late", () => {
     const overdue = renterOverdueOf(
-      [charge("a", "one", "2026-11-05", 100_00), charge("b", "two", "2026-11-01", 50_00)],
+      rentals({
+        one: [charge("a", "2026-11-05", 100_00)],
+        two: [charge("b", "2026-11-01", 50_00)],
+      }),
       TODAY,
       2,
     );
@@ -93,21 +104,26 @@ describe("whether a Renter is overdue", () => {
   });
 
   it("never lets credit on one rental hide another's arrears", () => {
-    const credit = {
+    const credit: DatedLedgerLine = {
       id: "c",
-      rentalId: "one",
-      kind: "payment" as const,
+      kind: "payment",
       amountCents: 500_00,
       reversesId: null,
       effectiveOn: "2026-11-01",
     };
     expect(
-      renterOverdueOf([credit, charge("b", "two", "2026-11-01", 50_00)], TODAY, 2),
+      renterOverdueOf(
+        rentals({ one: [credit], two: [charge("b", "2026-11-01", 50_00)] }),
+        TODAY,
+        2,
+      ),
     ).toMatchObject({ daysLate: 9 });
   });
 
   it("is not overdue inside the grace days, or with nothing owing", () => {
-    expect(renterOverdueOf([charge("a", "one", "2026-11-08", 100_00)], TODAY, 2)).toBeNull();
-    expect(renterOverdueOf([], TODAY, 2)).toBeNull();
+    expect(
+      renterOverdueOf(rentals({ one: [charge("a", "2026-11-08", 100_00)] }), TODAY, 2),
+    ).toBeNull();
+    expect(renterOverdueOf(rentals({}), TODAY, 2)).toBeNull();
   });
 });

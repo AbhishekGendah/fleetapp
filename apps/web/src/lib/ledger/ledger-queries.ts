@@ -1,7 +1,6 @@
 import {
   BUILT_IN_CHARGE_TYPE_LABELS,
   ledgerBalanceCents,
-  owingCharges,
   reversibleLineIds,
   type GstTreatment,
   type LedgerLineKind,
@@ -21,6 +20,8 @@ import {
 import { qualified } from "@fleetapp/db/qualified";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, asc, eq, sql, type SQL } from "drizzle-orm";
+
+import { oldestOwingOnOf, selectDebitFacts } from "../debits/debit-facts";
 
 export interface LedgerLineView {
   id: string;
@@ -65,9 +66,13 @@ export interface LedgerView {
   lines: LedgerLineView[];
   /** Owed by the Renter; negative when they are in credit. */
   balanceCents: number;
-  /** The oldest day still owing, for how long it has been owed. */
-  oldestOwingOn: string | null;
   reversibleIds: Set<string>;
+}
+
+/** A rental's or a Renter's whole ledger, with how long money has been owing on it. */
+export interface OwingLedgerView extends LedgerView {
+  /** The oldest day still owing, for how long it has been owed; none when nothing is owing overall. */
+  oldestOwingOn: string | null;
 }
 
 /** The car a possession of this rental was of, its rego. */
@@ -193,9 +198,26 @@ export function ledgerViewOf(lines: LedgerLineView[]): LedgerView {
   return {
     lines,
     balanceCents: ledgerBalanceCents(lines),
-    oldestOwingOn: owingCharges(lines)[0]?.effectiveOn ?? null,
     reversibleIds: reversible,
   };
+}
+
+/**
+ * A whole ledger with the oldest day still owing on it. Which charge is the
+ * unpaid one is decided rental by rental, the way the debit run decides it
+ * (money a debit collected counts against the charges that debit named:
+ * docs/plans/overdue-and-direct-debits.md), so this, Overdue and the debit
+ * run never disagree.
+ */
+async function owingLedgerViewOf(
+  tx: AnyTransaction,
+  operatorId: string,
+  lines: LedgerLineView[],
+): Promise<OwingLedgerView> {
+  const ledger = ledgerViewOf(lines);
+  const rentalIds = [...new Set(lines.map((line) => line.rentalId))];
+  const facts = ledger.balanceCents > 0 ? await selectDebitFacts(tx, operatorId, rentalIds) : null;
+  return { ...ledger, oldestOwingOn: facts ? oldestOwingOnOf(facts.values()) : null };
 }
 
 /** One rental's lines and balance. */
@@ -203,9 +225,13 @@ export async function loadRentalLedger(
   database: AnyDatabase,
   operatorId: string,
   rentalId: string,
-): Promise<LedgerView> {
+): Promise<OwingLedgerView> {
   return withTenant(database, operatorId, async (tx) =>
-    ledgerViewOf(await selectLedgerLines(tx, operatorId, eq(ledgerLines.rentalId, rentalId))),
+    owingLedgerViewOf(
+      tx,
+      operatorId,
+      await selectLedgerLines(tx, operatorId, eq(ledgerLines.rentalId, rentalId)),
+    ),
   );
 }
 
@@ -222,9 +248,9 @@ export async function loadRenterLedger(
   database: AnyDatabase,
   operatorId: string,
   renterId: string,
-): Promise<LedgerView> {
+): Promise<OwingLedgerView> {
   return withTenant(database, operatorId, async (tx) =>
-    ledgerViewOf(await selectRenterLedger(tx, operatorId, renterId)),
+    owingLedgerViewOf(tx, operatorId, await selectRenterLedger(tx, operatorId, renterId)),
   );
 }
 

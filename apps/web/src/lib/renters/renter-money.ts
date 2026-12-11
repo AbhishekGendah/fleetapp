@@ -1,10 +1,7 @@
-import { ledgerBalanceCents, type DatedLedgerLine, type Overdue } from "@fleetapp/core";
+import { ledgerBalanceCents, type Overdue, type RentalStanding } from "@fleetapp/core";
 import type { AnyDatabase } from "@fleetapp/db/client";
-import { rentals } from "@fleetapp/db/schema";
-import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, eq, inArray } from "drizzle-orm";
 
-import { selectLinesByRental } from "../ledger/rental-balances";
+import { loadRenterStandings } from "../debits/debit-standing";
 import { renterOverdueOf } from "./renter-list-status";
 
 export interface RenterMoney {
@@ -19,10 +16,11 @@ export interface RenterMoney {
 /**
  * What each of these Renters owes, added up from their rentals' ledger lines
  * by the one ledger rule (rule 11, the same as their Money tab), and whether
- * any of those rentals is overdue (each worked out from its own lines, as
- * Needs attention does). Two queries for a whole page of Renters, inside the
- * Operator's tenant context (rules 1 and 2). A Renter with no lines at all is
- * left out, so a list can tell "nothing charged yet" from "all paid up".
+ * any of those rentals is overdue (each worked out from its own lines and
+ * debits, as Needs attention does). A fixed number of queries for a whole
+ * page of Renters, inside the Operator's tenant context (rules 1 and 2). A
+ * Renter with no lines at all is left out, so a list can tell "nothing
+ * charged yet" from "all paid up".
  */
 export async function loadRenterMoney(
   database: AnyDatabase,
@@ -30,31 +28,22 @@ export async function loadRenterMoney(
   renterIds: readonly string[],
   overdueRule: { today: string; graceDays: number },
 ): Promise<Map<string, RenterMoney>> {
-  if (renterIds.length === 0) {
-    return new Map();
-  }
-  const ofTheseRenters = inArray(rentals.renterId, [...renterIds]);
-  const [linesByRental, renterOfRental] = await withTenant(database, operatorId, async (tx) => [
-    await selectLinesByRental(tx, operatorId, ofTheseRenters),
-    await tx
-      .select({ rentalId: rentals.id, renterId: rentals.renterId })
-      .from(rentals)
-      .where(and(eq(rentals.operatorId, operatorId), ofTheseRenters)),
-  ]);
-  const linesByRenter = new Map<string, (DatedLedgerLine & { rentalId: string })[]>();
-  for (const { rentalId, renterId } of renterOfRental) {
-    const lines = (linesByRental.get(rentalId) ?? []).map((line) => ({ ...line, rentalId }));
-    if (lines.length > 0) {
-      linesByRenter.set(renterId, [...(linesByRenter.get(renterId) ?? []), ...lines]);
-    }
+  const standings = await loadRenterStandings(database, operatorId, renterIds, overdueRule.today);
+  const byRenter = new Map<string, Map<string, RentalStanding>>();
+  for (const [rentalId, standing] of standings) {
+    const ofRenter = byRenter.get(standing.renterId) ?? new Map<string, RentalStanding>();
+    byRenter.set(standing.renterId, ofRenter.set(rentalId, standing));
   }
   return new Map(
-    [...linesByRenter].map(([renterId, lines]): [string, RenterMoney] => [
+    [...byRenter].map(([renterId, rentals]): [string, RenterMoney] => [
       renterId,
       {
-        balanceCents: ledgerBalanceCents(lines),
-        overdue: renterOverdueOf(lines, overdueRule.today, overdueRule.graceDays),
-        rentalCount: new Set(lines.map((line) => line.rentalId)).size,
+        balanceCents: [...rentals.values()].reduce(
+          (total, rental) => total + ledgerBalanceCents(rental.lines),
+          0,
+        ),
+        overdue: renterOverdueOf(rentals, overdueRule.today, overdueRule.graceDays),
+        rentalCount: rentals.size,
       },
     ]),
   );

@@ -3,6 +3,7 @@ import {
   formatDateTimeInTimeZone,
   LICENCE_CLASS_LABELS,
   LICENCE_TYPE_LABELS,
+  overdueDaysText,
   type ExpiryStatus,
 } from "@fleetapp/core";
 import { Badge, type BadgeTone } from "@fleetapp/ui/badge";
@@ -45,11 +46,7 @@ export function OwingLine({ data }: { data: Pick<RenterPageData, "ledger" | "ove
           text={balanceWordsText(ledger.balanceCents)}
         />
       </span>
-      {overdue ? (
-        <Badge tone="danger">
-          Overdue · {overdue.daysLate === 1 ? "1 day" : `${overdue.daysLate} days`}
-        </Badge>
-      ) : null}
+      {overdue ? <Badge tone="danger">Overdue · {overdueDaysText(overdue.daysLate)}</Badge> : null}
     </div>
   );
 }

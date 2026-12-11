@@ -2,6 +2,8 @@ import {
   OVER_LIMIT_FAILURE_CODES,
   OVER_LIMIT_REMINDER_DAYS,
   MILLISECONDS_PER_DAY,
+  paymentAccountState,
+  storedAccountStatus,
   type PaymentPurpose,
   type PaymentStatus,
 } from "@fleetapp/core";
@@ -12,10 +14,12 @@ import {
   ACTIVITY_ENTITY_TYPES,
   debitItems,
   ledgerLines,
+  operators,
   paymentMandates,
   payments,
   rentals,
   renterStripeCustomers,
+  stripeAccounts,
   vehicles,
 } from "@fleetapp/db/schema";
 import { qualified } from "@fleetapp/db/qualified";
@@ -28,6 +32,12 @@ export interface UsableMandate {
   stripePaymentMethodId: string;
   stripeMandateId: string;
 }
+
+/** A direct debit that can be debited now: active, its bank account still attached. */
+export const IS_USABLE_MANDATE = and(
+  eq(paymentMandates.status, "active"),
+  isNull(paymentMandates.detachedAt),
+);
 
 export async function usableMandateOf(
   tx: AnyTransaction,
@@ -45,8 +55,7 @@ export async function usableMandateOf(
       and(
         eq(paymentMandates.operatorId, operatorId),
         eq(paymentMandates.renterId, renterId),
-        eq(paymentMandates.status, "active"),
-        isNull(paymentMandates.detachedAt),
+        IS_USABLE_MANDATE,
       ),
     );
   return mandate ?? null;
@@ -85,6 +94,28 @@ export function canMakeNewDebits(
 ): boolean {
   return (
     operator.suspendedAt === null && operator.archivedAt === null && account?.state === "ready"
+  );
+}
+
+/** Whether the business may make new debits now (`canMakeNewDebits`), read inside the caller's transaction. */
+export async function canBusinessDebitNow(
+  tx: AnyTransaction,
+  operatorId: string,
+): Promise<boolean> {
+  const [operator] = await tx
+    .select({ suspendedAt: operators.suspendedAt, archivedAt: operators.archivedAt })
+    .from(operators)
+    .where(eq(operators.id, operatorId));
+  const [account] = await tx
+    .select()
+    .from(stripeAccounts)
+    .where(eq(stripeAccounts.operatorId, operatorId));
+  return (
+    operator !== undefined &&
+    canMakeNewDebits(
+      operator,
+      account ? { state: paymentAccountState(storedAccountStatus(account)) } : null,
+    )
   );
 }
 
