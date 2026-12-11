@@ -1525,10 +1525,10 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     a debit; the findings (5 in parts 1 and 2, 15 in parts 3 and 4) were
     all "late, shown wrongly or not told", and are in the plan's "Review"
     notes.
-  - Found in the review and not fixed (there before this slice): a bond
-    being paid by bank debit when Stripe is disconnected stays "on its
-    way" for ever and cannot be recorded by hand. Needs its own short
-    plan and Abhi's approval (launch checklist).
+  - Found in the review and not fixed then (there before this slice): a
+    bond being paid by bank debit when Stripe is disconnected stays "on
+    its way" for ever and cannot be recorded by hand. Fixed 11 Dec: see
+    "A bond payment under way when Stripe is disconnected" below.
   - Not done, on docs/launch-checklist.md ("Left over from the fixes"):
     automatic retry of a "not sent" debit (slice 6), hourly follow-up, a
     "Checked" tick for "Debits to check", clean-up of the job runs
@@ -1544,6 +1544,49 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     the session's Chromium with PLAYWRIGHT_BROWSERS_PATH set to a folder
     holding links named as that build (chromium_headless_shell-1194),
     not by installing browsers.
+- **A bond payment under way when Stripe is disconnected** (plan:
+  docs/plans/bond-at-stripe-disconnect.md, approved by Abhi 11 Dec 2026
+  with database update 0069). Built, reviewed and pushed on branch
+  `ccr-46704b59-jjyhfo`; **not on main and not on the dev site until Abhi
+  says to merge** (0069 runs only from main).
+  - Before: such a bond showed "on its way" for ever and the app refused
+    a hand entry for it. Now, when a business's Stripe account is
+    disconnected, each unfinished bond payment is closed (straight away,
+    and again by the debit follow-up as a safety net): a bank debit that
+    was clearing becomes failed with our own reason; a Stripe page that
+    was open, or finished with nothing recorded, gets the new status
+    "Stripe was disconnected". Nothing is put on the bond. The business
+    is told to check it in Stripe and can record the bond by hand.
+  - Screens: rental Bond card (note, with "check after [time]" while a
+    cut-off page can still be paid), the bond payment's row on the
+    rental, Settings → Payments "Payments to check" (was "Debits to
+    check"; lists bonds too), the Renter's link page.
+  - Migration 0069: page status "disconnected"; the status rule allows
+    it only for a bond page of a disconnected account with no payment
+    recorded; the follow-up's look-up also finds bond payments and pages
+    (with read access of its own to the pages table).
+  - Differences from the plan are in its "As built" section: a page that
+    was only opened is not called a payment under way (to the business
+    or the Renter); a page long past its time is marked expired, not
+    listed; the alert email is headed "A payment needs checking"; the
+    Renter's "everything held" download no longer shows a closed payment
+    as "Failed" with our code.
+  - Reviewed as money: a separate reviewer, then every finding checked by
+    two independent checkers. No way found for a bond to be held twice or
+    lost. Seven findings (wording, logging, the Renter's download, test
+    gaps); all fixed with tests except one that is correct as it stands.
+    See the plan's "Review".
+  - Legal: docs/legal-notes.md (what the Renter is told; the Renter's
+    own copy of their records). Launch checklist: three items added for
+    slice 6 and "connect a different Stripe account".
+  - Test checklist: O-580 and O-362 updated and set back to "Not
+    tested"; O-584 to O-587 added.
+  - Noticed, not changed (not part of this work): the browser test
+    "filters by status in plain words" (renter-pages) fails when every
+    web browser test runs in one go on one machine, because by then the
+    "Renting now" list is two pages long and the Renter it looks for is
+    on page 2. It passes on GitHub, which splits the run in three. The
+    test should search for its Renter first.
 
 ## Next
 
@@ -1669,12 +1712,11 @@ generator needs Abhi's say-so.
   the regulators' websites in the cloud environment's network settings,
   or its law and Stripe facts will all read "unverified". (4) Packages B
   (ledger, invoices, bonds) and C (slice 6 plan) of the review brief are
-  not started. (5) **Waiting for Abhi's approval:** the plan for a bond
-  payment under way when Stripe is disconnected
-  (docs/plans/bond-at-stripe-disconnect.md, written 10 Dec after he said
-  "Ok" to writing it; on branch `ccr-46704b59-jjyhfo`, not yet on main).
-  Today it stays "on its way" for ever and cannot be recorded by hand.
-  One database update (0069). Nothing is built until he approves.
+  not started. (5) **Waiting for Abhi:** the fix for a bond payment under way when
+  Stripe is disconnected is built and reviewed on branch
+  `ccr-46704b59-jjyhfo` (see Done). It needs his go to merge into main,
+  which runs database update 0069 on the dev database and puts the fix on
+  the dev site. Then: try O-580, O-362 and O-584 to O-587.
 
 - Abhi's request (11 Nov, for later, needs a plan and his go): a new
   Operator's first sign-in should take them to an onboarding page where

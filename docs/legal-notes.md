@@ -1374,11 +1374,16 @@ Dec 2026); merged into main and on the dev site the same day.
   payment is closed when the account is disconnected, nothing is put on
   the bond, and the business is told to check it in Stripe and record it
   by hand if it was paid (or refund it in Stripe if the rental is over).
-  - **What the Renter is told.** Their link page says "We could not
-    confirm your bond payment of $X. Please contact [business]." It never
-    says the payment failed or that the bond is unpaid as a fact, because
-    we do not know (Australian Consumer Law: no misleading statement
-    about what is owed). Until the business checks, its books may show
+  - **What the Renter is told.** For a bank debit that was clearing,
+    their link page says "We could not confirm your bond payment of $X.
+    Please contact [business]." Where they had only opened Stripe's page
+    (we do not know they paid at all) it says "If you paid your bond of
+    $X on Stripe's page, we could not confirm it. Please contact
+    [business]." It never says the payment failed, that they paid, or
+    that the bond is unpaid as a fact, because we do not know
+    (Australian Consumer Law: no misleading statement about what is
+    owed). The business is told the same way: a page that was only open
+    is not called a payment. Until the business checks, its books may show
     bond still to pay that the Renter's bank has paid. **To do before
     launch:** the help text and Operator terms say checking these is the
     business's job, as for debits above.
@@ -1390,7 +1395,18 @@ Dec 2026); merged into main and on the dev site the same day.
     Settings, never deleted.
   - **Privacy.** No new personal information is collected or sent
     anywhere. The alert to AGS carries our own record IDs and counts
-    only; the activity log entry carries the amount and "bond" only.
+    only; the activity log entry carries the amount, what it was (bond
+    or debit) and, for a page, whether it was open or finished.
+  - **The Renter's own copy of their records (APP 12, access).** The
+    "everything held" download listed every Stripe payment as "Bond
+    payment" and showed one closed for a reason of ours as "Failed" with
+    our internal code, which read as the Renter's bank refusing it.
+    Fixed 11 Dec 2026: it says what each payment was (bond, weekly
+    debit, one-off debit) and, for a reason of ours, "Not confirmed" or
+    "Not taken" with a plain sentence. A bank's own refusal still shows
+    as "Failed" with Stripe's reason, since that is the record held.
+    Nothing was sent to any Renter in this form: no real Renter exists
+    yet.
 - **Alert emails to AGS (rule 7, APP 6 and 11).** The new alerts carry
   our own record IDs and counts only: no Renter name, no bank detail, no
   amount. They go to the AGS address already used for alerts, through
