@@ -11,9 +11,11 @@ import { failedState, savedState, type ChangeFormState } from "@fleetapp/ui/chan
 import { appDb } from "../../../lib/app-db";
 import { billingDependencies } from "../../../lib/billing/billing-dependencies";
 import {
-  issuedDocumentsText,
-  issuePendingDocumentsQuietly,
-} from "../../../lib/billing/billing-run";
+  issueAndAnswer,
+  type LedgerChangeAnswer,
+  type SavedLedgerResult,
+  type WaitingDocument,
+} from "../../../lib/billing/ledger-change-answer";
 import {
   giveChargeNotice,
   loadChargeNotices,
@@ -48,7 +50,6 @@ import {
 } from "../../../lib/money/manual-payment-input";
 import { carDamagePath, rentalPath } from "../../../lib/paths";
 import { runUserChange } from "../../../lib/run-change";
-import { balanceText } from "../../../lib/ledger/balance-text";
 import { waiveDailyRate, type DailyRateWaiverResult } from "../../../lib/ledger/daily-rate-waiver";
 import { chargeRentNow } from "../../../lib/ledger/rent-job";
 
@@ -65,23 +66,33 @@ const REFUSED_MESSAGES: Readonly<Record<Exclude<LedgerChangeResult["status"], "s
 };
 
 /**
- * The answer to a ledger change: refused with why, or saved, after issuing
- * the invoice, credit note or receipt it needs (named in the answer).
+ * After a saved ledger change: issues the invoice, credit note or receipt
+ * it needs and words the answer (naming them, or saying what is still to
+ * come).
  */
+function savedAnswer(
+  actor: IssuingActor,
+  rentalId: string,
+  result: SavedLedgerResult,
+  saved: string,
+  waiting: WaitingDocument,
+): Promise<LedgerChangeAnswer> {
+  return issueAndAnswer(billingDependencies(), actor, rentalId, result, { saved, waiting });
+}
+
+/** The answer to a ledger change: refused with why, or saved, with its documents. */
 async function answerFor(
   actor: IssuingActor,
   rentalId: string,
   result: LedgerChangeResult,
   saved: string,
+  waiting: WaitingDocument,
 ): Promise<ChangeFormState> {
   if (result.status !== "saved") {
     return failedState(REFUSED_MESSAGES[result.status]);
   }
-  const issued = await issuePendingDocumentsQuietly(billingDependencies(), actor, rentalId);
-  const documents = issuedDocumentsText(issued);
-  return savedState(
-    `${saved}${documents ? ` ${documents}` : ""} ${balanceText(result.ledger.balanceCents)}.`,
-  );
+  const answer = await savedAnswer(actor, rentalId, result, saved, waiting);
+  return savedState(answer.text, answer.isWarning);
 }
 
 /** Bound to one rental (and a damage record of a car, from its page): a one-off charge. */
@@ -117,9 +128,13 @@ export async function addChargeAction(
           ? { ...collection, isStripeReady: await isStripeReadyFor(appDb, actor.operatorId) }
           : null,
       });
-      const answer = await answerFor(actor, rentalId, result, "Charge added.");
-      if (result.status !== "saved" || answer.status !== "saved") {
-        return answer;
+      if (result.status !== "saved") {
+        return failedState(REFUSED_MESSAGES[result.status]);
+      }
+      const answer = await savedAnswer(actor, rentalId, result, "Charge added.", "invoice");
+      // With its invoice not made there is no email or debit day to report yet: the answer says so.
+      if (answer.isOwnDocumentMissing) {
+        return savedState(answer.text, answer.isWarning);
       }
       // Its invoice was issued and emailed with the rest: say whether it went, and its debit day.
       const notices = await loadChargeNotices(
@@ -129,7 +144,7 @@ export async function addChargeAction(
         user.operatorTimezone,
       );
       const notice = noticeSentence(notices.get(result.lineId), user.operatorTimezone);
-      return savedState(`${answer.message}${notice.text}`, notice.isWarning);
+      return savedState(`${answer.text}${notice.text}`, answer.isWarning || notice.isWarning);
     },
   });
 }
@@ -182,6 +197,7 @@ export async function recordPaymentAction(
         rentalId,
         await recordPayment(appDb, actor, rentalId, parsed.data),
         "Payment recorded.",
+        "receipt",
       );
     },
   });
@@ -213,6 +229,7 @@ export async function reverseLineAction(
           todayInTimeZone(new Date(), user.operatorTimezone),
         ),
         "Reversed.",
+        "paperwork",
       ),
   });
 }

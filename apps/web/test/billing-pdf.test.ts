@@ -160,6 +160,53 @@ describe("a business's invoice", () => {
   });
 });
 
+describe("an invoice for a credit that was taken back", () => {
+  it("names the credit it takes back and the credit note that was on", () => {
+    const person = billedToOf({
+      kind: "person",
+      fullName: "Sam Example",
+      tradingName: null,
+      abn: null,
+      contactName: null,
+      businessAddress: null,
+      postalAddress: null,
+    });
+    const credit = ledgerLine({
+      id: "credit-1",
+      kind: "credit",
+      amountCents: 250_00,
+      gstCents: 22_73,
+      description: "Rent for days not used, 23 to 28 Mar",
+      documentNumberText: "INV-1002",
+    });
+    const takenBack = ledgerLine({
+      id: "reversal-1",
+      kind: "reversal",
+      chargeTypeLabel: null,
+      amountCents: 250_00,
+      gstCents: 22_73,
+      description: "Credit given by mistake",
+      reversesId: credit.id,
+    });
+
+    const invoice = itemDocumentPdfInput({
+      parties: parties(person),
+      header: { title: "Tax invoice", numberText: "INV-1003", issuedOn: "2026-11-02" },
+      lines: [takenBack],
+      allLines: [credit, takenBack],
+      isTaxDocument: true,
+      isReduction: false,
+      howToPay: "",
+    });
+
+    expect(invoice.table?.rows[0]?.slice(1)).toEqual([
+      'Credit given by mistake (takes back "Rent for days not used, 23 to 28 Mar" on INV-1002)',
+      "$22.73",
+      "$250.00",
+    ]);
+  });
+});
+
 describe("a business's statement across its cars", () => {
   const lines = [
     ledgerLine({ id: "c1", documentNumberText: "INV-1067" }),

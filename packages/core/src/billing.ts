@@ -225,6 +225,29 @@ export function pendingDocuments(lines: readonly BillableLine[]): PendingDocumen
   };
 }
 
+/**
+ * Whether a line is one a document will still carry, now or once those
+ * ahead of it are issued: the same rules as `pendingDocuments`, asked of one
+ * line (a test holds the two together). A line reversed before it was on a
+ * document needs none, nor does its reversal, nor the reversal of a payment.
+ */
+export function needsDocument(lines: readonly BillableLine[], lineId: string): boolean {
+  const line = lines.find((candidate) => candidate.id === lineId);
+  const isReversed = lines.some((candidate) => candidate.reversesId === lineId);
+  if (!line || line.documentId !== null || isReversed) {
+    return false;
+  }
+  if (line.kind !== "reversal") {
+    return line.kind === "charge" || line.kind === "credit" || line.kind === "payment";
+  }
+  const reversed = lines.find((candidate) => candidate.id === line.reversesId);
+  return (
+    reversed !== undefined &&
+    reversed.documentId !== null &&
+    (reversed.kind === "charge" || reversed.kind === "credit")
+  );
+}
+
 /** Whether anything at all is waiting for a document. */
 export function hasPendingDocuments(pending: PendingDocuments): boolean {
   return (

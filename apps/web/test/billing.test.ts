@@ -225,8 +225,9 @@ describe("invoices, credit notes and receipts", () => {
     const second = await catchUpOperator(deps(WEDNESDAY_3RD), actor.operatorId, LONG_AGO);
 
     expect(failed).toBeInstanceOf(Error);
-    expect(first).toBeGreaterThan(0);
-    expect(second).toBe(0);
+    expect(first.issued).toBeGreaterThan(0);
+    expect(first.failedRentals).toBe(0);
+    expect(second).toEqual({ issued: 0, failedRentals: 0, isCutShort: false });
     const documents = await documentsOf(rentalId);
     expect(documents).toEqual([["invoice", `INV-${before}`, 350_00]]);
   });

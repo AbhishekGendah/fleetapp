@@ -154,6 +154,8 @@ export interface IssuedBilling {
   gstCents: number;
   /** For a receipt: what the Renter owes once it is counted. */
   balanceAfterCents: number;
+  /** The ledger lines it carries. */
+  lineIds: string[];
   pdf: Uint8Array;
 }
 
@@ -368,6 +370,7 @@ export async function issueNextDocument(
     return {
       billingDocumentId: saved.id,
       issuedDocumentId: issued.documentId,
+      lineIds: drafted.chosen.map((item) => item.id),
       ...drafted,
       ...saved,
       kind: planned.kind,

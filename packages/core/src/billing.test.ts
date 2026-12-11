@@ -8,6 +8,7 @@ import {
   hasPendingDocuments,
   isOneOffCharge,
   isTaxDocumentOn,
+  needsDocument,
   pendingDocuments,
   type BillableLine,
 } from "./billing";
@@ -179,5 +180,62 @@ describe("what still needs a document", () => {
       billable("undo", "reversal", { reversesId: "payment" }),
     ]);
     expect(pending.receiptLineIds).toEqual([]);
+  });
+});
+
+describe("whether one line still needs a document", () => {
+  /** Every line the planner puts on a document, issuing one after another until none is left. */
+  function everPlannedIds(start: readonly BillableLine[]): string[] {
+    let lines = [...start];
+    const planned: string[] = [];
+    for (let round = 0; round < start.length + 1; round += 1) {
+      const pending = pendingDocuments(lines);
+      const next = [
+        ...pending.invoiceLineIds,
+        ...(pending.invoiceLineIds.length === 0 ? (pending.creditNotes[0]?.lineIds ?? []) : []),
+      ];
+      const taken = next.length > 0 ? next : pending.receiptLineIds.slice(0, 1);
+      if (taken.length === 0) {
+        break;
+      }
+      planned.push(...taken);
+      lines = lines.map((line) =>
+        taken.includes(line.id) ? { ...line, documentId: `doc-${round}` } : line,
+      );
+    }
+    return planned.sort();
+  }
+
+  it("agrees with the planner, line by line, across every kind of line and reversal", () => {
+    const lines = [
+      { ...RENT, documentId: "inv-1" },
+      billable("rent-2", "charge", { periodStart: "2026-11-10" }),
+      CLEANING,
+      billable("toll", "charge"),
+      billable("undo-toll", "reversal", { reversesId: "toll" }),
+      billable("undo-rent", "reversal", { reversesId: "rent" }),
+      billable("unused", "credit", { periodStart: "2026-11-03", documentId: "cn-1" }),
+      billable("undo-unused", "reversal", { reversesId: "unused" }),
+      billable("goodwill", "credit", { periodStart: "2026-11-10" }),
+      billable("mistake", "credit", { periodStart: "2026-11-10" }),
+      billable("undo-mistake", "reversal", { reversesId: "mistake" }),
+      PAYMENT,
+      billable("bounced", "payment", { documentId: "rct-1" }),
+      billable("undo-bounced", "reversal", { reversesId: "bounced" }),
+      billable("typo", "payment"),
+      billable("undo-typo", "reversal", { reversesId: "typo" }),
+      billable("refund", "refund"),
+    ];
+
+    const needing = lines
+      .filter((line) => needsDocument(lines, line.id))
+      .map((line) => line.id)
+      .sort();
+
+    expect(needing).toEqual(everPlannedIds(lines));
+    expect(needing).toEqual(
+      ["cleaning", "goodwill", "payment", "rent-2", "undo-rent", "undo-unused"].sort(),
+    );
+    expect(needsDocument(lines, "no-such-line")).toBe(false);
   });
 });
