@@ -7,7 +7,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 ## Progress
 
 - [x] B1. The ledger is really append-only
-- [ ] B2. Who owes what (allocation)
+- [x] B2. Who owes what (allocation)
 - [ ] B3. The nightly rent run
 - [ ] B4. GST
 - [ ] B5. Invoices and documents
@@ -112,3 +112,75 @@ All of them add rows only.
   rental's balance can still move. Finding B-09 (Note).
 - Taking back a credit is offered and saved, but its paperwork then
   fails. That is the worst finding of this review: B-01.
+
+## B2. Who owes what
+
+### The rules, as built
+
+- **Balance (Owing)** = charges + refunds − payments − credits, with a
+  reversal counted as the exact opposite of its line
+  (`packages/core/src/ledger.ts:103-117`). It counts every line, whatever
+  its date.
+- **Which charge is unpaid** has two rules:
+  - *Oldest first* (`owingCharges`, `ledger.ts:246`): everything paid or
+    credited pays off the oldest charge first. Used by Overdue, the
+    Renters list, the dashboard.
+  - *Debit money pays its own charges first* (`owingChargesWith`,
+    `ledger.ts:256`): what a direct debit collected goes to the charges
+    that debit named, then oldest first. Used only by the nightly debit
+    run to decide what to debit.
+- **An invoice** shows what was charged, never what has been paid since.
+  **A receipt** shows one payment and "balance after it". **A statement**
+  shows the lines dated inside its range, with an opening and a closing
+  balance (`ledger.ts:186-206`).
+
+### A walk-through with numbers
+
+A $350.00 a week rental.
+
+| Date | Line | Amount | Balance |
+| --- | --- | --- | --- |
+| 1 Mar | Rent, week 1 | +$350.00 | $350.00 |
+| 3 Mar | Payment, bank transfer | −$350.00 | $0.00 |
+| 8 Mar | Rent, week 2 | +$350.00 | $350.00 |
+| 10 Mar | Cleaning | +$120.00 | $470.00 |
+| 12 Mar | Payment, cash | −$200.00 | $270.00 |
+
+- Owing on the rental page: **$270.00**.
+- Oldest first: week 1 paid; week 2 has $200.00 against it, so $150.00
+  owing; cleaning $120.00 owing. $150.00 + $120.00 = **$270.00**.
+- Statement 1 to 31 Mar: opening $0.00, closing **$270.00**.
+- Invoices: week 2's still says $350.00, cleaning's $120.00. Right: an
+  invoice is a fixed record of the charge.
+
+All three agree. The existing tests cover this shape
+(`packages/core/src/ledger.test.ts`, `overdue.test.ts`).
+
+### Where they can disagree
+
+1. **A hand charge dated in the future or far in the past.** The charge
+   form takes any date (`apps/web/src/lib/ledger/ledger-input.ts:20`); a
+   hand payment may not be dated in the future
+   (`money/manual-payment-input.ts:26`), so the two forms already differ.
+   A $200.00 charge added today but dated 20 Dec: Owing says $200.00 now,
+   its invoice goes out today, but a statement to today closes at $0.00.
+   Dated 1 Jan 2020 instead: it is "overdue" the moment it is saved, by
+   about six years. Finding **B-04**.
+2. **The two "which charge is unpaid" rules give different ages.** Week 1
+   ($350.00, 1 Mar) is debited and the debit fails. Week 2 ($350.00,
+   8 Mar) is debited and paid. The debit run rightly says week 1 is
+   unpaid. Overdue uses oldest first, so it says week 1 is paid and
+   week 2 is owing: same $350.00, but it counts the days late from 8 Mar,
+   not 1 Mar, so it is a week short. Nothing charges money on that age
+   today; slice 6's late fee will. Finding **B-05**.
+3. **Money on its way by direct debit is not known to Overdue at all.**
+   A week's rent that is being debited shows as overdue once the grace
+   days pass, although nothing is wrong. Finding **B-03**.
+4. **A receipt's "balance after it"** is the whole balance at the moment
+   the receipt is made, not the balance straight after that payment
+   (`billing/billing-documents.ts:311`). They differ when the receipt is
+   made later by the nightly catch-up and other lines were added in
+   between. Finding **B-10**.
+
+The bond is a separate account (B6): money held as bond is never counted
+in Owing, and a bond payment never pays a charge.
