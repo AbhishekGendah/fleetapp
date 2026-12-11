@@ -14,7 +14,7 @@ Branch: `ccr-46704b59-jjyhfo`.
 - [x] B6. Bonds
 - [x] B7. One-off charges and notices
 - [x] B8. Tenancy and records
-- [ ] B9. Findings, checkers, test gaps
+- [x] B9. Findings, checkers, test gaps
 - [ ] B10. Summary and finish
 
 If this session is cut off: start a new one with the same prompt; it
@@ -536,3 +536,471 @@ Two smaller points, both Notes (B-12):
   to carry any number below the counter, including one below the
   business's starting number. The app never does this, and the unique
   rule stops a repeat.
+
+## B9. Findings
+
+Twelve findings. Every one rated Medium or above (B-01 to B-05) was sent
+to two independent checkers. Each was told only the claim and the files,
+and asked to prove it wrong; neither saw the other's answer or my
+reasoning. A finding is Confirmed only if both failed to refute it.
+**All ten checks came back "not refuted"**, so all five are Confirmed;
+where a checker found my wording too strong, the finding below now says
+it their way. The Low ones and the Notes are my reading only, as the
+brief allows.
+
+| ID | Severity | Status | In one line |
+| --- | --- | --- | --- |
+| B-01 | High | Confirmed | A credit taken back after its credit note blocks every later invoice, credit note and receipt for that rental |
+| B-02 | High | Confirmed | The nightly paperwork stops for a whole business at the first rental that fails |
+| B-03 | Medium | Confirmed | Overdue does not know about direct debits: money on its way shows as overdue |
+| B-04 | Medium | Confirmed | A hand charge can be dated any day, past or future |
+| B-05 | Medium | Confirmed | Two rules for "which week is unpaid" give Overdue the wrong age after a failed debit |
+| B-06 | Low | My reading only | Some money updates rely on one tenancy layer, not two |
+| B-07 | Note | For slice 7 | Four things the bond needs when refunds and deductions are built |
+| B-08 | Low | My reading only | When a document cannot be made, the business is told nothing |
+| B-09 | Note | Question for Abhi | A closed rental's lines and bond entries can still be reversed |
+| B-10 | Low | My reading only | A receipt's "balance after it" is the balance when the receipt was made |
+| B-11 | Low | My reading only | Invoices and receipts can print the same number if given the same prefix |
+| B-12 | Note | My reading only | Six small things worth knowing |
+
+### B-01 · High · Confirmed
+
+**A credit taken back after its credit note blocks every later invoice,
+credit note and receipt for that rental.**
+
+**What is wrong.** The app and the database disagree about where "a
+credit taken back" belongs. The app puts it on the rental's next invoice
+(it raises what the Renter owes). The database only lets an invoice carry
+charges. So the invoice can never be saved. And because the app always
+tries a rental's invoices before its credit notes and receipts, nothing
+else is issued for that rental either, ever again.
+
+**How it happens.** Proved in a throwaway run against a real test
+database (the test file was deleted afterwards and never committed):
+
+1. A $350.00 a week rental. Three weeks charged: $1,050.00, on tax
+   invoice INV-1001.
+2. The car comes back 16 days and 30 minutes after handover. The rent run
+   adds a $250.00 credit for the five unused days; it goes on adjustment
+   note INV-1002. Balance $800.00.
+3. The Operator decides the credit was wrong and presses Reverse on it.
+   The app offers the button and saves the reversal. Balance $1,050.00.
+   The screen says it is saved, with the new balance, and names no
+   document.
+4. Behind that, issuing the paperwork failed with the database's refusal:
+   "a invoice cannot carry a reversal line". It is logged for AGS only.
+5. The Operator then adds a $120.00 cleaning charge. Saved; again no
+   invoice, and no hint why. With no invoice there is no email, so no
+   notice, so the $120.00 is never debited.
+6. That night the catch-up tries again and fails again, and the same
+   every night after.
+
+The same happens on a rental that is still out (a credit can come from a
+signed rate change or a waiver): from then on none of its weekly rent
+gets an invoice, while its rent debits carry on.
+
+**What it costs.** No money is taken wrongly. But the Renter gets no tax
+invoice for money they are asked for (and, for rent, are debited for);
+the $250.00 put back on their account, with its $22.73 of GST, is on no
+document; later one-off charges are silently never collected; and B-02
+turns one such rental into a problem for the whole business.
+
+**Evidence.**
+
+- `packages/core/src/billing.ts:132-145` and `:188-204`: a reversal of a
+  credit that is already on a document is added to the next invoice's
+  lines.
+- `packages/db/migrations/0039_billing.sql:145-151`: an invoice may carry
+  only `charge` lines; anything else is refused. No later update changes
+  this guard.
+- `apps/web/src/lib/billing/billing-documents.ts:132-143`: invoices are
+  always planned first; `:239-246` is the insert that is refused.
+- `packages/core/src/ledger.ts:209-216`: any line that is not a reversal
+  and not already reversed is offered for reversal, a credit included
+  (the button: `apps/web/src/app/rentals/[rentalId]/money-card.tsx:223`).
+- Only a credit already on a credit note does this. One reversed before
+  its credit note was made needs no document and causes no trouble.
+- `apps/web/src/lib/billing/billing-run.ts:89-100` and
+  `apps/web/src/app/rentals/[rentalId]/money-actions.ts:80-84`: the
+  failure is caught and logged; the Operator's message simply names no
+  document.
+- The only existing test of this case is of the planning function alone
+  (`packages/core/src/billing.test.ts`), which never meets the database.
+
+**Fix.** Make the two agree, in the database's favour of the app's plan:
+a new database update that lets an invoice carry a charge, or a reversal
+of a credit; and lets a credit note carry a credit, or a reversal of a
+charge (today it accepts any reversal, which is looser than it should
+be). Then check that the invoice's PDF words a taken-back credit clearly
+("Credit of 21 Mar taken back"). Any rental already stuck will issue its
+waiting documents on the next run once the update is in. Fix B-02 with
+it, so that no single rental can ever block the rest again.
+
+**Test that would catch it.** In `apps/web/test/billing.test.ts`, against
+the real test database: charge three weeks, return early, issue (credit
+note), reverse the credit, issue again: expect an invoice for $250.00
+carrying the reversal, GST $22.73; then add a one-off charge and expect
+its own invoice. And in `packages/db/test/billing.test.ts`: an invoice
+accepts a reversal of a credit and refuses a reversal of a charge.
+
+### B-02 · High · Confirmed
+
+**The nightly paperwork stops for a whole business at the first rental
+that fails.**
+
+**What is wrong.** The nightly catch-up, which issues every invoice,
+credit note and receipt still waiting, goes through a business's rentals
+one after another with nothing to catch a failure. The first rental that
+fails ends the catch-up for that business for the night. The rent run
+does this properly (one rental failing never stops the rest); the
+catch-up does not.
+
+It matters more than "catch-up" suggests: the nightly rent run only adds
+the rent lines. **Every weekly rent invoice made at night comes from this
+catch-up.**
+
+**How it happens.** A business has 30 rentals out. One of them is stuck
+(B-01, or a PDF that cannot be stored, or any fault that repeats). Each
+night the rent run adds 30 weeks' rent over the week. The catch-up lists
+the rentals with lines waiting, in whatever order the database returns
+them, and starts issuing. When it reaches the stuck rental it throws.
+The rentals after it in the list get no invoice that night. The next
+night the same rental fails again. Because the order is not fixed, which
+rentals miss out can change from night to night: it is a matter of
+chance, not the same victims every time. In my proof run a second rental
+of the same business, charged its first week, was left with no invoice.
+
+The business's rent debits are not affected (rent needs no notice), so
+Renters after the stuck one are debited each week with no invoice sent.
+
+**What softens it.** AGS is told: the run counts the business as
+failed, answers with an error and emails AGS each night
+(`jobs/due-operators.ts:80-88`, `jobs/nightly-run.ts`). The email names
+the part ("invoices and receipts") and how many businesses failed, not
+which rental, and not that other rentals were skipped. Nothing tells the
+business. A skipped rental still gets its documents if someone adds a
+charge or payment to it by hand (that issues for the one rental), and
+the notice run that follows issues for rentals with a one-off charge
+waiting for its notice; neither is a safety net for plain weekly rent. A rental whose waiting lines are older than
+60 days drops out of the catch-up's list, so a stuck *returned* rental
+stops blocking the others after 60 days; a stuck rental that is still
+out never does.
+
+**Evidence.**
+
+- `apps/web/src/lib/billing/billing-run.ts:162-172`: the loop, with no
+  try and catch per rental.
+- `billing-run.ts:111-136`: the list of rentals, with no order.
+- `apps/web/src/app/api/cron/rent/route.ts:45-55`: rent first, then the
+  catch-up; `apps/web/src/lib/ledger/rent-job.ts:262-284`: the nightly
+  rent run issues no documents itself (only the one-rental version used
+  straight after a handover or return does, `:292-307`).
+- Compare `rent-job.ts:239-252`: the rent run's own per-rental safety.
+
+**Fix.** Give the catch-up the same shape as the rent run: each rental
+in its own try, a failure logged (ids only) and counted, the rest
+carried on with, and the business reported as failed at the end so AGS
+is still told. List the rentals in a fixed order. Within one rental,
+consider letting a failed invoice not stop that rental's receipts.
+
+**Test that would catch it.** In `apps/web/test/billing.test.ts`: two
+rentals of one business with rent waiting; make the first one's issue
+fail (a storage stand-in that refuses one rental's PDF); run the
+catch-up; expect the second rental's invoice to exist and the run to
+report one failure.
+
+### B-03 · Medium · Confirmed
+
+**Overdue does not know about direct debits: money on its way shows as
+overdue.**
+
+**What is wrong.** "Overdue" is worked out from the ledger alone. A
+direct debit only reaches the ledger when the bank has paid it, days
+after it was asked for. So for those days the week's rent looks unpaid,
+and if it is still clearing once the grace days pass (2 by default) the
+rental is listed as Overdue on the dashboard and the Renter is badged
+Overdue on the Renters list and their own pages, although nothing has
+gone wrong. The other half is missing
+too: a debit that has failed does not make the rental overdue at once;
+it waits out the grace days like any other.
+
+The overdue plan said this would be added with direct debits (slice 5),
+and the slice 6 plan is written as if it was. It was not: the two
+reminders are still in the code.
+
+**How it happens.** Rent $350.00, week starting Friday 4 Dec. The line
+is dated Friday. The debit is asked for that night or the next. The bank
+pays it on Wednesday 9 Dec (how many days a bank debit takes is Stripe's
+to say; their pages were blocked from this session, so the exact number
+is **unverified**, but it is days, not hours). From Monday 7 Dec until
+the payment lands, the dashboard says "$350.00 overdue, 3 days late".
+With every Renter on direct debit, every rental does this every week.
+
+**What it costs.** Today: a dashboard that cries wolf weekly, so a real
+missed payment is lost in the noise. In slice 6: the late fee is planned
+to charge "after the grace days" using this same calculation, which
+would charge a late fee to Renters whose debit is simply on its way.
+That would be money wrongly charged, which is why this must be settled
+before slice 6 is built.
+
+**Evidence.**
+
+- `packages/core/src/overdue.ts:29-49`: the reminder ("direct debits
+  plug in here") and the calculation, which reads ledger lines only.
+- `apps/web/src/lib/dashboard/overdue-rentals.ts:40-56` (same reminder)
+  and `apps/web/src/lib/renters/renter-list-status.ts:160`: the callers,
+  with no debit filter.
+- `docs/plans/look-slice-2-overdue.md:39-42` and `:119-121`: promised
+  for slice 5. `docs/plans/phase-4-slice-6.md:50-52`: assumes it.
+- The payment line for a debit is written when Stripe reports it paid
+  (`apps/web/src/lib/debits/stripe-ledger-lines.ts`), not when it is
+  asked for.
+
+**Fix.** Build what the plan promised, before slice 6: Overdue is given,
+with the lines, what is on its way by debit for each charge and which
+debits have failed. A charge covered by a debit on its way is not
+overdue. A charge whose debit failed is overdue from that moment,
+whatever the grace days. Use the same "which charge" rule as the debit
+run (B-05). Update the slice 6 plan to say this is a first step of it,
+not something already there.
+
+**Test that would catch it.** In `packages/core/src/overdue.test.ts`: a
+charge three days old with a debit on its way for it: not overdue; the
+same charge with a failed debit, one day old: overdue. In
+`apps/web/test/overdue.test.ts`: the dashboard list leaves out a rental
+whose only owing charge has a debit on its way.
+
+### B-04 · Medium · Confirmed
+
+**A hand charge can be dated any day, past or future.**
+
+**What is wrong.** The date box on "Add a charge" accepts any real date.
+A hand payment may not be dated in the future; a charge has no limit
+either way. The date is not decoration: it decides the charge's place on
+statements, its age for Overdue, and whether it carries GST.
+
+**How it happens.**
+
+- *Future.* Today, 11 Dec, the Operator adds a $200.00 charge dated
+  20 Dec. Owing goes up by $200.00 at once and its invoice is emailed
+  today. A statement to today (the form's default) closes $200.00 lower
+  than Owing, because statements go by date; one run to 20 Dec or later
+  agrees again.
+- *A slip of the year.* The Operator types 11 Dec **2025**. Unless the
+  Renter happens to be in credit, the charge is "overdue, 365 days late"
+  the moment it is saved, at the top of the dashboard. In slice 6 it
+  would attract a late fee at once.
+- *GST.* A business registers for GST from 1 Jan. On 20 Dec it adds a
+  $110.00 charge dated 5 Jan. The line carries $10.00 GST (registered on
+  the line's date), but the document is issued on 20 Dec, so it is a
+  plain "Invoice", which shows no GST. The ledger says GST was charged;
+  the Renter's paper does not.
+
+**Evidence.**
+
+- `apps/web/src/lib/ledger/ledger-input.ts:16-21`: `effectiveOn` is "a
+  date", nothing more (`apps/web/src/lib/vehicles/amount-input.ts:9-13`).
+- `apps/web/src/lib/money/manual-payment-input.ts:26`: the payment
+  form's "not in the future" rule, for contrast.
+- `apps/web/src/lib/ledger/ledger-records.ts:193-199`: GST from the
+  typed date. `apps/web/src/lib/billing/billing-documents.ts:291`: "tax
+  invoice" from the issue day.
+- `packages/core/src/ledger.ts:186-206` (statement by date), `:115`
+  (balance ignores dates), `packages/core/src/overdue.ts:38-40` (age
+  from the date).
+- No database rule limits the date.
+
+**Fix.** Limit the date in the one schema the form and the server share:
+not after today, and not before the rental began (its booking or
+handover day). If Abhi wants charges dated ahead (question below), then
+instead keep them out of Owing and off an invoice until their day. With
+the date limited to today or earlier, also title the document by its
+lines' dates, or simply refuse a charge dated before the business's GST
+registration day once it is registered.
+
+**Test that would catch it.** In `apps/web/test/ledger.test.ts`: a
+charge dated tomorrow is refused with a message on the date box; one
+dated before the rental began is refused; one dated today is saved.
+
+### B-05 · Medium · Confirmed
+
+**Two rules for "which week is unpaid" give Overdue the wrong age after
+a failed debit.**
+
+**What is wrong.** The debit run counts a debit's money against the
+charges that debit was for. Overdue counts all money against the oldest
+charge first. After one failed week and one paid week they point at
+different weeks.
+
+**How it happens.** Week 1, $350.00, dated 1 Mar: debited, the debit
+fails. Week 2, $350.00, dated 8 Mar: debited, paid. The truth, and what
+the debit run says: week 1 is unpaid. Overdue puts week 2's $350.00
+against week 1, so it reports week 2 as the unpaid one: the right
+$350.00, but "oldest due 8 Mar", a week too young. On 10 Mar the truth
+is 9 days late; Overdue says 2 days late, which with 2 grace days is not
+overdue at all.
+
+**What it costs.** Today: a missed week can drop off the Overdue list
+for days after the next week is paid. In slice 6: a late fee "per missed
+rent week after the grace days" would be charged late, or against the
+wrong week.
+
+**Evidence.**
+
+- `packages/core/src/ledger.ts:246-248` (oldest first) and `:256-300`
+  (debit money to its own charges first).
+- `packages/core/src/overdue.ts:38`: Overdue uses oldest first; so does
+  the "oldest owing since" date on the rental's money
+  (`apps/web/src/lib/ledger/ledger-queries.ts:196`).
+- `apps/web/src/lib/debits/debit-room.ts:197-258`: the only caller that
+  passes the debit's own charges.
+- `apps/web/src/lib/debits/debit-reserve.ts:262-359`: week 2's debit asks
+  for week 2 only, never the arrears, so the example is an ordinary one.
+- `packages/core/src/ledger.test.ts:109-127` already shows the two rules
+  giving different answers; it is known in the pure logic, not carried
+  through to Overdue.
+- The rule itself was Abhi's decision on 10 Dec
+  (docs/plans/money-fixes-before-slice-6.md): debit money counts against
+  the charges the debit named, hand money against the oldest. The gap is
+  only that Overdue has not been given it.
+
+**Fix.** One rule everywhere: give Overdue (and the Renters list, and
+anything slice 6 adds) the same "debit money pays its own charges first"
+information the debit run uses, through one shared loader, so there is
+no second way to ask the question. Do it with B-03; they touch the same
+function.
+
+**Test that would catch it.** In `packages/core/src/overdue.test.ts`:
+the two-week example above; expect oldest due 1 Mar and 9 days late.
+
+### B-06 · Low · My reading only
+
+**Some money updates rely on one tenancy layer, not two.** The places
+are listed in B8: each picks a row by id alone and leans on the
+database's per-business lock. No way to cross businesses was found.
+**Fix:** add the business to each `where`; add the structural test
+suggested for A-06 (fail when a query on a money table names no
+business), so it cannot creep back. **Test:** that structural test.
+
+### B-07 · Note · For slice 7
+
+**Four things the bond needs when refunds and deductions are built.**
+Listed in B6: every new writer takes the rental lock first (the database
+guard alone does not stop two at once); add a database guard against
+hand correction of a Stripe bond entry, as the ledger has; decide
+whether a closed rental's bond can be corrected; write a deduction's two
+entries (bond and ledger) in one transaction. Added to the launch
+checklist so slice 7's plan picks them up.
+
+### B-08 · Low · My reading only
+
+**When a document cannot be made, the business is told nothing.** After
+a charge, payment or reversal the app tries to issue the paperwork and,
+if that fails, logs it and carries on
+(`apps/web/src/lib/billing/billing-run.ts:89-100`). The message on
+screen is the normal "saved" one without a document's name
+(`money-actions.ts:80-84`). For a one-off charge that means the Renter
+was not told and it will not be debited, and the Operator has no way to
+know. **Fix:** when a document was expected and none was issued, say so
+in the message ("The invoice could not be made just now; it will be
+tried again tonight") and show "No invoice yet" on the charge's row.
+**Test:** make issuing fail in `billing.test.ts`; expect the wording.
+
+### B-09 · Note · Question for Abhi
+
+**A closed rental's lines and bond entries can still be reversed.**
+Adding a charge or payment is refused on a closed rental; a reversal is
+not (`ledger/ledger-records.ts:241-248`, `bonds/bond-records.ts:168-180`).
+Nothing closes a rental yet (slice 7), so this is a decision to make
+there: either a closed rental is frozen (and a late mistake means
+reopening it, logged), or corrections stay allowed (and "closed" does
+not mean "final").
+
+### B-10 · Low · My reading only
+
+**A receipt's "balance after it" is the balance when the receipt was
+made.** `apps/web/src/lib/billing/billing-documents.ts:311` uses the
+whole ledger at that moment. Usually the receipt is made seconds after
+its payment, so it is the same thing. It differs when the receipt is
+made later (by the nightly catch-up after a failure, or a Stripe payment
+recorded late) and other lines were added in between: a $350.00 payment
+on Monday whose receipt is made Tuesday night, after Tuesday's $120.00
+cleaning charge, says "balance after this payment $120.00" where the
+balance straight after it was $0.00. **Fix:** label it "Balance on
+[date]" with the issue date, which is true whenever it is made. **Test:**
+a receipt issued after a later charge states the date with the balance.
+
+### B-11 · Low · My reading only
+
+**Invoices and receipts can print the same number if given the same
+prefix.** Each series checks its own prefix only
+(`apps/web/src/lib/billing/numbering-input.ts:19-29`). With both set to
+"A-" (or both empty), invoice A-1001 and, in time, receipt A-1001 exist.
+They are different documents with different titles, so this is
+confusing, not wrong. **Fix:** refuse a prefix the other series already
+uses. **Test:** saving the second series with the first's prefix is
+refused.
+
+### B-12 · Note · My reading only
+
+Six small things, none needing a decision:
+
+1. **One cent of GST from rounding each line.** A $100.00 week ($9.09
+   GST) with a $50.00 credit ($4.55) leaves $4.54 on the $50.00 kept,
+   where one-eleventh of $50.00 is $4.55. Worth one line to the
+   accountant.
+2. **Daylight saving and very late handovers.** In states with daylight
+   saving, a handover between midnight and 1 am has its weeks dated a
+   day earlier for half the year (B3). Amounts are unaffected.
+3. **Two functions read the server clock directly**
+   (`billing/charge-notice-run.ts:126`, `ledger/daily-rate-waiver.ts:104`)
+   where the rest is handed the time. Harder to test at midnight.
+4. **"Who made this" links carry the User's id only**, not id and
+   business (B8).
+5. **The "number must be used" guard accepts any number below the
+   counter** (B8).
+6. **The built-in charge type "Part-week rent" is never used** by the
+   rent run (B3).
+
+### Outside scope (one line each, as the brief asks)
+
+- Each failed try in B-01 stores a PDF that then belongs to no document;
+  whether file housekeeping removes it was not checked.
+- The catch-up issues a rent invoice but a failed *email* of it is never
+  retried (4 Nov, still open; listed below).
+
+### Still open from the 4 Nov review (re-checked in this area)
+
+| 4 Nov ID | What | Now |
+| --- | --- | --- |
+| A4-9 | A reversed damage charge still shows as charged on the damage record | Still open: the damage record's look-up reads charges by their damage link, and a reversal carries none |
+| A4-10, G3-4 | A rent invoice whose email failed is never emailed again | Still open (one-off invoices are retried; rent invoices are not) |
+| G3-6 | The rent run charges a suspended or archived business's rentals | Still open; a product decision (`packages/db/migrations/0038_ledger.sql:140-142`) |
+| G2-1 | A return or rate change during the rent run | Fixed: both take the rental lock |
+| G8-1 | A credit note's title and GST after the business's GST status changes | Fixed: it follows the invoice it corrects |
+| (rent) | A hand reversal of rent undone by the next run | Fixed: the period is left as changed |
+
+### Test gaps
+
+What exists is solid: 493 pure-logic tests, 83 database tests and 86 app
+tests in this area all pass, including tests with two connections at
+once for numbering and for the bond's lock order. The gaps:
+
+**The test that would have caught each Confirmed finding** is given with
+each finding above.
+
+**Money paths with no test today**
+
+| Path | Why it matters |
+| --- | --- |
+| **A credit reversed after its credit note, against the real database** | B-01. The planning function is tested alone; the database guard is tested alone; nothing runs them together |
+| **One rental failing in the nightly document catch-up** | B-02. The rent run has this test; the catch-up does not |
+| **Overdue with a debit on its way or failed** | B-03, B-05. No test mixes debits and Overdue |
+| **A charge dated in the future or before the rental** | B-04 |
+| **GST across the registration day** | Lines dated either side are tested in the pure logic; no test issues documents across the day (title against line GST) |
+| **A rate change correction's GST after the charge type's treatment changed** | Reasoned correct in B4 (follows the original); untested |
+| **Two reversals of the same line at the same moment** | The unique rule is tested with one connection; no two-connection test, though the rental lock and the unique rule both cover it |
+| **Daylight saving in the rent run** | Blocks are tested in a zone without daylight saving (Perth); nothing runs a Sydney rental across the change |
+| **A receipt made late** | B-10 |
+| **The catch-up after 60 days** | A line older than the look-back is "left to the Operator"; nothing tests that it is, or shows the Operator anything |
+| **A business suspended mid-week** | G3-6: no test either way |
