@@ -1,13 +1,7 @@
 import { debitPartOutcomes, ledgerBalanceCents, type DebitPartOutcome } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
 
-import {
-  chargeGroupsOf,
-  owingByCharge,
-  pendingCentsByCharge,
-  selectRentalDebitFacts,
-  type DebitLedgerLine,
-} from "./debit-facts";
+import { chargeRoomOf, selectRentalDebitFacts, type DebitLedgerLine } from "./debit-facts";
 import { pendingDebitCents } from "./debit-queries";
 
 /** One part a debit might take: the charge it is recorded against and what was planned for it. */
@@ -54,29 +48,24 @@ export async function debitRoomOf(
   const facts = await selectRentalDebitFacts(tx, operatorId, rentalId);
   const pendingCents = await pendingDebitCents(tx, operatorId, rentalId);
   const { lines } = facts;
-  const pendingByCharge = pendingCentsByCharge(facts.parts);
-  const owingByChargeId = new Map(owingByCharge(facts).map((line) => [line.id, line.owingCents]));
+  const roomOf = chargeRoomOf(facts);
   const owingCents = ledgerBalanceCents(lines);
-  const chargeIdsOf = chargeGroupsOf(lines);
-  const owingOn = (ledgerLineId: string): number =>
-    chargeIdsOf(ledgerLineId).reduce(
-      (total, lineId) => total + (owingByChargeId.get(lineId) ?? 0),
-      0,
-    );
   return {
     lines,
     outcomes: (parts) =>
       debitPartOutcomes({
         parts: parts.map((part) => ({
           plannedCents: part.plannedCents,
-          owingCents: owingOn(part.ledgerLineId),
-          pendingCents: pendingByCharge.get(part.ledgerLineId) ?? 0,
+          ...roomOf(part.ledgerLineId),
         })),
         owingCents,
         pendingCents,
       }),
     isOnItsWayStillOwing: (ledgerLineIds) =>
       owingCents >= pendingCents &&
-      ledgerLineIds.every((lineId) => owingOn(lineId) >= (pendingByCharge.get(lineId) ?? 0)),
+      ledgerLineIds.every((lineId) => {
+        const room = roomOf(lineId);
+        return room.owingCents >= room.pendingCents;
+      }),
   };
 }

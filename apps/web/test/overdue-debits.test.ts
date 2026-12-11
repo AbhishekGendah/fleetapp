@@ -250,6 +250,31 @@ describe("overdue with direct debits", () => {
     expect((await loadRentalLedger(web.db, actor.operatorId, rentalId)).oldestOwingOn).toBeNull();
   });
 
+  it("never counts on a booked debit for more than the debit run will take (review of the fixes)", async () => {
+    // $400.00 over four debits. The first $100.00 clears with the week's rent, $100.00 more is
+    // paid in cash, then the bank takes the first $100.00 back.
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    const lineId = await addCleaning(
+      rentalId,
+      { plan: "split", weeks: 4, isStripeReady: true },
+      400_00,
+    );
+    await notices.giveNotice(actor, lineId, today());
+    await runDebits();
+    await bankAnswers(rentalId, true);
+    await payCash(rentalId, 100_00);
+    const [intentId] = await debitIntentIds(rentalId, "succeeded");
+    await deliver(stripe.takeBackDebit(intentId!, { kind: "dispute", amountCents: 100_00 }).event);
+
+    // $300.00 is owing and three $100.00 parts are booked, but the debit run reads the cleaning
+    // as $200.00 owing and will take only two of them: the other $100.00 is late now.
+    expect((await loadRentalLedger(web.db, actor.operatorId, rentalId)).balanceCents).toBe(300_00);
+    expect(await overdueOn(rentalId, daysOn(5))).toMatchObject({
+      overdueCents: 100_00,
+      oldestDueOn: today(),
+    });
+  });
+
   it("counts a refund the business made in Stripe as owed from the day of the refund", async () => {
     const { rentalId } = await rentalWithFirstWeekPaid();
     await runDebits();
@@ -398,6 +423,16 @@ describe("overdue with direct debits", () => {
       .update(operators)
       .set({ suspendedAt: new Date() })
       .where(eq(operators.id, business.operatorId));
+    expect(await isOverdue(kept.rentalId)).toBe(true);
+
+    // Back in business, then its Stripe account is disconnected: again nothing is booked.
+    await admin.db
+      .update(operators)
+      .set({ suspendedAt: null })
+      .where(eq(operators.id, business.operatorId));
+    expect(await isOverdue(kept.rentalId)).toBe(false);
+    await setAsLeft(sql`update stripe_accounts set disconnected_at = now()
+      where operator_id = ${business.operatorId}`);
     expect(await isOverdue(kept.rentalId)).toBe(true);
   });
 

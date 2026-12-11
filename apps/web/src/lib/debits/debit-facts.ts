@@ -14,8 +14,10 @@ import { alias, type PgColumn } from "drizzle-orm/pg-core";
 /**
  * What a rental's direct debits have done to its charges, read in one place
  * (docs/plans/overdue-and-direct-debits.md): the debit run sizes its debits
- * from it and Overdue ages what is unpaid from it, so the two always agree
- * on which charge is the unpaid one.
+ * from it and Overdue ages what is unpaid from it, so the two agree on
+ * which charge is the unpaid one. The one difference is deliberate: after a
+ * lost dispute Overdue reads the disputed charge as owing again
+ * (`standingDirectedMoneyOf`), and what the run debits next is unchanged.
  */
 
 /** Which rentals to read: these, or every rental of the business. */
@@ -338,6 +340,31 @@ export function directedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
  */
 export function owingByCharge(facts: RentalDebitFacts): OwingCharge[] {
   return owingChargesWith(facts.lines, directedMoneyOf(facts));
+}
+
+/** What the debit run reads as owing on a charge (with the lines it stands for), and what is on its way for it. */
+export interface ChargeRoom {
+  owingCents: number;
+  pendingCents: number;
+}
+
+/**
+ * The debit run's reading of each charge of a rental (`owingByCharge`): a
+ * debit takes no more for a charge than is owing on it beyond what is
+ * already on its way. Overdue reads the same, so it never counts on a
+ * booked debit for more than the run will take.
+ */
+export function chargeRoomOf(facts: RentalDebitFacts): (ledgerLineId: string) => ChargeRoom {
+  const pendingByCharge = pendingCentsByCharge(facts.parts);
+  const owingByChargeId = new Map(owingByCharge(facts).map((line) => [line.id, line.owingCents]));
+  const chargeIdsOf = chargeGroupsOf(facts.lines);
+  return (ledgerLineId) => ({
+    owingCents: chargeIdsOf(ledgerLineId).reduce(
+      (total, lineId) => total + (owingByChargeId.get(lineId) ?? 0),
+      0,
+    ),
+    pendingCents: pendingByCharge.get(ledgerLineId) ?? 0,
+  });
 }
 
 /**

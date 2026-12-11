@@ -12,6 +12,7 @@ import { and, eq, inArray } from "drizzle-orm";
 
 import {
   byRental,
+  chargeRoomOf,
   failedChargeIdsOf,
   onItsWayShares,
   partsDealtWithOf,
@@ -53,15 +54,19 @@ function bookedChargesOf(
 ): BookedCharge[] {
   const dealtWith = partsDealtWithOf(facts.parts);
   const amountOf = new Map(facts.lines.map((line) => [line.id, line.amountCents]));
+  const roomOf = chargeRoomOf(facts);
   return plans.flatMap((plan) => {
     const done = dealtWith.get(plan.lineId) ?? 0;
     if (!currentNoticeOf(plan, done, today)) {
       return [];
     }
-    const cents = plannedPartsLeft(plan, amountOf.get(plan.lineId) ?? 0, done).reduce(
+    const plannedCents = plannedPartsLeft(plan, amountOf.get(plan.lineId) ?? 0, done).reduce(
       (total, part) => total + part,
       0,
     );
+    // No more than the debit run will take: it sizes each part by its own reading of the charge.
+    const { owingCents, pendingCents } = roomOf(plan.lineId);
+    const cents = Math.min(plannedCents, owingCents - pendingCents);
     return cents > 0 ? [{ rentalId, lineId: plan.lineId, plan: plan.plan, cents }] : [];
   });
 }

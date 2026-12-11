@@ -206,8 +206,9 @@ export function ledgerViewOf(lines: LedgerLineView[]): LedgerView {
  * A whole ledger with the oldest day still owing on it. Which charge is the
  * unpaid one is decided rental by rental, the way the debit run decides it
  * (money a debit collected counts against the charges that debit named:
- * docs/plans/overdue-and-direct-debits.md), so this, Overdue and the debit
- * run never disagree.
+ * docs/plans/overdue-and-direct-debits.md), so this and Overdue never
+ * disagree (a debit the bank took back in a dispute leaves its charge
+ * owing again for both: `standingDirectedMoneyOf`).
  */
 async function owingLedgerViewOf(
   tx: AnyTransaction,
