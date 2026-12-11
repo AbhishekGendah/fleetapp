@@ -1,8 +1,8 @@
 # Plan: a bond payment under way when Stripe is disconnected
 
-**Status: written 10 Dec 2026, waiting for Abhi's approval. Nothing is
-built.** It touches money and the database, so nothing is built until he
-says yes. Found in the review of part 4 of
+**Status: approved by Abhi, 11 Dec 2026 ("Yes"), including database
+update 0069. Built and reviewed 11 Dec 2026; see "As built" at the end.**
+Written 10 Dec 2026. Found in the review of part 4 of
 docs/plans/money-fixes-before-slice-6.md; the problem was there before
 those fixes.
 

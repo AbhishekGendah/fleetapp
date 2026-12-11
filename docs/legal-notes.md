@@ -1367,10 +1367,30 @@ Dec 2026); merged into main and on the dev site the same day.
   law).** The email that tells a Renter a one-off charge will be debited
   is no longer sent for an archived business, whose debits no longer go.
   Nothing can archive a business yet, so no such email was ever sent.
-- **A bond on its way when Stripe is disconnected (found in review, not
-  fixed; record keeping).** The business cannot then record that bond by
-  hand, so its books could not be made right. On the launch list for its
-  own plan; no real business exists yet.
+- **A bond on its way when Stripe is disconnected (found in review; fixed
+  11 Dec 2026, docs/plans/bond-at-stripe-disconnect.md; record keeping,
+  consumer law).** Before, the business could not record that bond by
+  hand, so its books could not be made right. Now each unfinished bond
+  payment is closed when the account is disconnected, nothing is put on
+  the bond, and the business is told to check it in Stripe and record it
+  by hand if it was paid (or refund it in Stripe if the rental is over).
+  - **What the Renter is told.** Their link page says "We could not
+    confirm your bond payment of $X. Please contact [business]." It never
+    says the payment failed or that the bond is unpaid as a fact, because
+    we do not know (Australian Consumer Law: no misleading statement
+    about what is owed). Until the business checks, its books may show
+    bond still to pay that the Renter's bank has paid. **To do before
+    launch:** the help text and Operator terms say checking these is the
+    business's job, as for debits above.
+  - **Record keeping.** A bond the business finds was paid is recorded
+    as a normal hand entry (bank transfer or cash, with Stripe's
+    reference), so a card payment reads as "bank transfer" on the bond
+    until slice 6's "record this payment" keeps the Stripe payment's own
+    method. The closed payment itself stays in the rental's list and in
+    Settings, never deleted.
+  - **Privacy.** No new personal information is collected or sent
+    anywhere. The alert to AGS carries our own record IDs and counts
+    only; the activity log entry carries the amount and "bond" only.
 - **Alert emails to AGS (rule 7, APP 6 and 11).** The new alerts carry
   our own record IDs and counts only: no Renter name, no bank detail, no
   amount. They go to the AGS address already used for alerts, through
