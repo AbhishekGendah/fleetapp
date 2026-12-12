@@ -608,12 +608,17 @@ only ticks.
 
 **Known and left, each on docs/launch-checklist.md**
 
-- **A charge dated in the future (B-04, still Abhi's to decide).** If
-  such a charge is debited and the bank takes the debit back before
-  the charge's date, cash with nothing ticked is paid, and a later
-  charge is ticked and paid in full, the debit run can read that
-  ticked charge as part owing. The total owing is right. Kept as a
-  test so a change is noticed.
+- **After a lost dispute, cash with nothing ticked can leave the debit
+  run reading a ticked, paid charge as part owing** (found in round
+  three; see below). The debit run and the business's screens count
+  that unticked cash against different lines of the same debt, as they
+  did before this build. It shows when something makes the cash land
+  differently in the two: the taken-back week is re-priced afterwards
+  (a credit and a correction), a charge is dated before another and
+  entered later, a charge is dated in the future (B-04), or the
+  taken-back debit had collected for another charge too. The total
+  owing is right; the debit run could debit the ticked charge for the
+  difference. Three cases are kept as tests so a change is noticed.
 - **A week's debit that had only part-paid the week, then taken back,
   with cash with nothing ticked paid in before the tick.** The debit
   run reads that earlier cash against the next charge where Overdue
@@ -625,8 +630,15 @@ only ticks.
 - **Money with nothing ticked still pays the oldest charge first**, as
   it does today. So if more is charged for an older rent week, that
   money can be drawn back to it from a newer line it had part-paid,
-  even one a ticked payment had finished paying. What the ticked
-  payment itself paid of the line stays.
+  even one a ticked payment had finished paying. The same happens when
+  any charge is entered later with an earlier date than that line. What
+  the ticked payment itself paid of the line stays.
+- **A tick on a line that was part-paid in the meantime pays only what
+  is left on it.** If the list showed $80 on a toll and other money
+  paid $30 of it before "Record payment" was pressed, the payment keeps
+  $50 for the toll and the rest pays the oldest charge first. Nothing
+  tells the business the figure moved (a line with nothing left is
+  refused, with a message).
 - **A rent week is debited once.** The reader relies on that: if a
   later change ever lets a second debit collect for a week whose first
   debit was taken back, the order a ticked line's leftover is passed on

@@ -177,16 +177,19 @@ business says otherwise.
   as owing, so there the cash goes to the charge first and what the
   charge cannot take goes to the line that took its debit's money back,
   for no more than that debit had collected for that charge: a ticked
-  toll takes none of what is owed for the week the same debit had paid,
-  and the debit run does not debit a charge that was ticked and paid.
+  toll takes none of what is owed for the week the same debit had paid.
   Known limits (the total owing is right in each; on
-  docs/launch-checklist.md): if a charge is dated after the day its own
-  debit was taken back (only a charge dated in the future allows that,
-  B-04) and cash with nothing ticked was paid in between, the debit run
-  can read a ticked, paid charge as part owing; and if the debit taken
-  back had only part-paid a week and cash with nothing ticked came in
-  before the tick, the debit run reads less owing on the next charge,
-  and more on the taken-back money, than the business's screens.
+  docs/launch-checklist.md): after a lost dispute, cash with nothing
+  ticked is counted against different lines by the two readings, so the
+  debit run can read a charge that was then ticked and paid in full as
+  part owing, and debit it for the difference. It shows when the
+  taken-back week is re-priced afterwards, when a charge is entered
+  later with an earlier date (or dated in the future, B-04), or when
+  the taken-back debit had collected for another charge too. And if the
+  debit taken back had only part-paid a week and cash with nothing
+  ticked came in before the tick, the debit run reads less owing on the
+  next charge, and more on the taken-back money, than the business's
+  screens.
 - The reader relies on a rent week being debited once (it is:
   `reserveWeeklyDebit`). A second debit on a week whose first was taken
   back would need the order of the rule above looked at again.
