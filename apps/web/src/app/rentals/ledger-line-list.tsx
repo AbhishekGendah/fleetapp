@@ -12,6 +12,7 @@ import { balanceAmountText, BalanceText } from "../../components/balance-amount"
 import { DetailLines } from "../../components/detail-lines";
 import { balanceText } from "../../lib/ledger/balance-text";
 import type { LedgerLineView, LedgerView, OwingLedgerView } from "../../lib/ledger/ledger-queries";
+import { paidForText } from "../../lib/ledger/paid-for";
 
 /** Lines that lower what is owed show with a minus. */
 const LOWERS_BALANCE = new Set(["payment", "credit"]);
@@ -72,6 +73,7 @@ export function LedgerLineList(props: LedgerLineListProps) {
               <span>{line.description}</span>
               {line.gstCents > 0 ? <span>Includes GST {formatCents(line.gstCents)}</span> : null}
               {line.reference ? <span>Reference {line.reference}</span> : null}
+              {line.namedLines.length > 0 ? <span>For: {paidForText(line)}</span> : null}
               {line.documentNumberText ? <span>On {line.documentNumberText}</span> : null}
               {props.noteFor?.(line) ? <span>{props.noteFor(line)}</span> : null}
             </>

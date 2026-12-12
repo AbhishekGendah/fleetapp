@@ -6,7 +6,12 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { billedToBlocks, billedToOf, type BilledTo } from "../src/lib/billing/billed-to";
-import { itemDocumentPdfInput, type BillingPdfParties } from "../src/lib/billing/billing-pdf";
+import {
+  itemDocumentPdfInput,
+  receiptPdfInput,
+  statementPdfInput,
+  type BillingPdfParties,
+} from "../src/lib/billing/billing-pdf";
 import { businessStatementPdfInput } from "../src/lib/billing/business-statement-pdf";
 import { statementCarsOf } from "../src/lib/billing/business-statements";
 import type { DocumentPdfInput } from "../src/lib/contracts/document-pdf";
@@ -62,6 +67,7 @@ function ledgerLine(changes: Partial<LedgerLineView>): LedgerLineView {
     documentId: null,
     documentNumberText: null,
     isFromStripe: false,
+    namedLines: [],
     createdAt: new Date("2026-11-02T00:00:00Z"),
     ...changes,
   };
@@ -317,5 +323,68 @@ describe("a statement's car headings (review)", () => {
       carText: "2NEW222 · Kia Cerato",
       driverNames: ["Mia Thompson"],
     });
+  });
+});
+
+/** docs/plans/hand-payment-names-its-charge.md: the Renter's papers say what a payment was for. */
+describe("a payment entered by hand that said what it was for", () => {
+  const SAM = billedToOf({
+    kind: "person",
+    fullName: "Sam Lee",
+    tradingName: null,
+    abn: null,
+    contactName: null,
+    businessAddress: null,
+    postalAddress: null,
+  });
+  const cash = ledgerLine({
+    id: "p1",
+    kind: "payment",
+    chargeTypeLabel: null,
+    amountCents: 430_00,
+    description: "Payment received",
+    effectiveOn: "2026-12-04",
+    method: "cash",
+    periodStart: null,
+    namedLines: [
+      { id: "w1", description: "Rent, 4 to 11 Dec", effectiveOn: "2026-12-04", coversPeriod: true },
+      { id: "t1", description: "Citylink toll", effectiveOn: "2026-12-02", coversPeriod: false },
+    ],
+  });
+  const PAID_FOR = "Rent, 4 to 11 Dec; Citylink toll, 2 Dec 2026";
+  const header = { title: "Receipt", numberText: "REC-1004", issuedOn: "2026-12-04" };
+  const receiptTexts = (payment: LedgerLineView): string[] =>
+    documentTexts(
+      receiptPdfInput({ parties: parties(SAM), header, payment, balanceAfterCents: 0 }).document,
+    );
+
+  it("says so on its receipt, and says nothing when it named nothing", () => {
+    expect(receiptTexts(cash)).toContain(`Payment for: ${PAID_FOR}`);
+    expect(receiptTexts({ ...cash, namedLines: [] }).join(" ")).not.toContain("Payment for");
+  });
+
+  it("says so beside the payment on a statement, for one car or a business's cars", () => {
+    const statement = statementPdfInput({
+      parties: parties(SAM),
+      header: { title: "Statement", numberText: null, issuedOn: "2026-12-08" },
+      fromDate: "2026-12-01",
+      toDate: "2026-12-08",
+      openingCents: 430_00,
+      rows: [{ line: cash, signedCents: -430_00, balanceAfterCents: 0 }],
+      closingCents: 0,
+    });
+    const acrossCars = businessStatementPdfInput({
+      parties: { business: OPERATOR, branding: { businessName: "Sam's" }, billedTo: ACME },
+      issuedOn: "2026-12-08",
+      fromDate: "2026-12-01",
+      toDate: "2026-12-08",
+      figures: businessStatementFigures([cash], "2026-12-01", "2026-12-08"),
+      cars: new Map(),
+      bonds: { heldCents: 0, rentalCount: 0 },
+      howToPay: "",
+    });
+
+    expect(statement.table?.rows[0]?.[1]).toBe(`Payment received (for ${PAID_FOR})`);
+    expect(acrossCars.tables?.[0]?.rows[0]?.[1]).toBe(`Payment received (for ${PAID_FOR})`);
   });
 });

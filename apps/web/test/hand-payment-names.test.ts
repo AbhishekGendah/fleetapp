@@ -1,0 +1,402 @@
+import { addDays, todayInTimeZone } from "@fleetapp/core";
+import { activityLog, handPaymentNamedLines, payments } from "@fleetapp/db/schema";
+import { connectAs, type TestConnection } from "@fleetapp/db/testing";
+import { withTenant } from "@fleetapp/db/tenant-context";
+import { and, eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+
+import type { ActingUser } from "../src/lib/acting-user";
+import { MOST_OF_A_KIND } from "../src/lib/dashboard/fleet-overview";
+import { loadOverdueRentals } from "../src/lib/dashboard/overdue-rentals";
+import {
+  chargeRoomOf,
+  selectDebitFacts,
+  selectRentalDebitFacts,
+} from "../src/lib/debits/debit-facts";
+import { debitsForOperator } from "../src/lib/debits/debit-run";
+import { loadRentalOwingLines } from "../src/lib/debits/debit-standing";
+import { listChargeTypes } from "../src/lib/ledger/charge-types";
+import { loadRentalLedger } from "../src/lib/ledger/ledger-queries";
+import { addCharge, recordPayment, reverseLine } from "../src/lib/ledger/ledger-records";
+import { paidForText } from "../src/lib/ledger/paid-for";
+import { handlePaymentEvent, type PaymentDependencies } from "../src/lib/payments/payment-accounts";
+import { createStandInPayments, type StandInPayments } from "../src/lib/payments/stand-in-provider";
+import { seedOperatorWithUser } from "./car-fixtures";
+import { debitTestKit, noticeTestKit, OUT_FOR_MS } from "./debit-fixtures";
+import { PAYMENTS_WEBHOOK_SECRET, paymentsTestKit } from "./payment-fixtures";
+
+/** The test booking's weekly rent (attemptTestBooking). */
+const RENT_CENTS = 350_00;
+const TOLL_CENTS = 80_00;
+const GRACE_DAYS = 2;
+const PERTH = "Australia/Perth";
+const INVOICE_ONLY = { plan: "not_debited", weeks: null, isStripeReady: true } as const;
+const SPLIT_IN_FOUR = { plan: "split", weeks: 4, isStripeReady: true } as const;
+
+/**
+ * A payment entered by hand that says what it is for
+ * (docs/plans/hand-payment-names-its-charge.md), against Stripe's stand-in:
+ * its money pays the lines it named, so the debit run takes what it was
+ * meant to and a paid invoice is not called overdue; a payment that names
+ * nothing pays the oldest charge first, as before. What is named comes
+ * from a form, so it is checked against the rental's own owing lines.
+ *
+ * A rental is out for eight and a half days with its first week paid: its
+ * second week's rent was charged a day and a half ago and not yet debited.
+ */
+describe("a hand payment that says what it is for", () => {
+  let admin: TestConnection;
+  let web: TestConnection;
+  let superuser: TestConnection;
+  let stripe: StandInPayments;
+  let actor: ActingUser;
+  const kit = paymentsTestKit(() => ({ web, stripe }));
+  const debitKit = debitTestKit(() => ({ web, superuser }));
+  const notices = noticeTestKit(() => ({ superuser }));
+
+  const today = () => todayInTimeZone(new Date(), PERTH);
+  const daysOn = (days: number) => addDays(today(), days);
+  const deps = (): PaymentDependencies => ({
+    database: web.db,
+    payments: stripe,
+    now: () => new Date(),
+  });
+  const runDebits = (owner: ActingUser = actor) => debitsForOperator(deps(), owner.operatorId);
+  const deliver = (event: { payload: string; signature: string }) =>
+    handlePaymentEvent(deps(), event.payload, event.signature);
+
+  /** The rental's debits in this state: what each asks for, and Stripe's own name for it. */
+  async function debitsOf(rentalId: string, status: "pending" | "succeeded") {
+    return withTenant(web.db, actor.operatorId, (tx) =>
+      tx
+        .select({ amountCents: payments.amountCents, intentId: payments.stripePaymentIntentId })
+        .from(payments)
+        .where(
+          and(
+            eq(payments.operatorId, actor.operatorId),
+            eq(payments.rentalId, rentalId),
+            eq(payments.status, status),
+          ),
+        ),
+    );
+  }
+
+  /** The bank pays the rental's debit still on its way, as Stripe's message brings it. */
+  async function bankPays(rentalId: string) {
+    const [debit] = await debitsOf(rentalId, "pending");
+    await deliver(stripe.settleDebit(debit!.intentId!, true));
+  }
+
+  function payCash(
+    rentalId: string,
+    amountCents: number,
+    namedLineIds: readonly string[] = [],
+    owner: ActingUser = actor,
+  ) {
+    return recordPayment(web.db, owner, rentalId, {
+      amountCents,
+      method: "cash",
+      reference: null,
+      occurredOn: today(),
+      namedLineIds,
+    });
+  }
+
+  /** A rental out with its first week paid by hand, as at handover, and its second week owing. */
+  async function rentalWithFirstWeekPaid(owner: ActingUser = actor) {
+    const rental = await debitKit.rentalOut(owner, {
+      handedOverAt: new Date(Date.now() - OUT_FOR_MS),
+    });
+    await payCash(rental.rentalId, RENT_CENTS, [], owner);
+    return rental;
+  }
+
+  /** A charge of this type, collected as chosen, dated `effectiveOn`. */
+  async function addChargeOf(
+    rentalId: string,
+    charge: {
+      type?: string;
+      amountCents: number;
+      collection?: Parameters<typeof addCharge>[3]["collection"];
+      effectiveOn?: string;
+    },
+    owner: ActingUser = actor,
+  ) {
+    const types = await listChargeTypes(web.db, owner.operatorId);
+    const label = charge.type ?? "Toll";
+    const added = await addCharge(web.db, owner, rentalId, {
+      chargeTypeId: types.find((type) => type.label === label)!.id,
+      amountCents: charge.amountCents,
+      description: `A ${label.toLowerCase()}`,
+      effectiveOn: charge.effectiveOn ?? today(),
+      collection: charge.collection ?? INVOICE_ONLY,
+    });
+    if (added.status !== "saved") {
+      throw new Error(added.status);
+    }
+    return added.lineId;
+  }
+
+  /** What the debit run reads as owing on a charge. */
+  async function runReadsOwing(rentalId: string, lineId: string) {
+    const facts = await withTenant(web.db, actor.operatorId, (tx) =>
+      selectRentalDebitFacts(tx, actor.operatorId, rentalId),
+    );
+    return chargeRoomOf(facts)(lineId).owingCents;
+  }
+
+  async function overdueOn(rentalId: string, day: string) {
+    const found = await loadOverdueRentals(web.db, actor.operatorId, {
+      today: day,
+      graceDays: GRACE_DAYS,
+      limit: MOST_OF_A_KIND,
+    });
+    return found.items.find((rental) => rental.rentalId === rentalId)?.overdue ?? null;
+  }
+
+  async function owingLines(rentalId: string, owner: ActingUser = actor) {
+    return loadRentalOwingLines(web.db, owner.operatorId, rentalId, today());
+  }
+
+  async function lineCount(rentalId: string) {
+    return (await loadRentalLedger(web.db, actor.operatorId, rentalId)).lines.length;
+  }
+
+  beforeAll(async () => {
+    admin = connectAs(inject("adminAppRoleUrl"));
+    web = connectAs(inject("webAppRoleUrl"));
+    superuser = connectAs(inject("superuserUrl"));
+    stripe = createStandInPayments(PAYMENTS_WEBHOOK_SECRET);
+    actor = await seedOperatorWithUser(admin, "Named Payments Pty Ltd");
+    await kit.connectStripe(actor);
+  });
+
+  afterAll(async () => {
+    await Promise.all([admin.close(), web.close(), superuser.close()]);
+  });
+
+  it("pays the invoice it names, so the week's debit takes the whole rent and nothing is overdue", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    const tollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    const paid = await payCash(rentalId, TOLL_CENTS, [tollId]);
+    expect(paid.status).toBe("saved");
+
+    await runDebits();
+    expect(await debitsOf(rentalId, "pending")).toMatchObject([{ amountCents: RENT_CENTS }]);
+    expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
+
+    await bankPays(rentalId);
+    expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
+    expect((await loadRentalLedger(web.db, actor.operatorId, rentalId)).balanceCents).toBe(0);
+  });
+
+  it("pays the oldest charge first when it names nothing, as before", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    await payCash(rentalId, TOLL_CENTS);
+
+    // The cash went to the week (the older charge): its debit is short by it, and the toll stays owing.
+    await runDebits();
+    expect(await debitsOf(rentalId, "pending")).toMatchObject([
+      { amountCents: RENT_CENTS - TOLL_CENTS },
+    ]);
+    await bankPays(rentalId);
+    expect(await overdueOn(rentalId, daysOn(5))).toMatchObject({ overdueCents: TOLL_CENTS });
+  });
+
+  it("leaves a split's later debits alone when it names another charge", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    const repairId = await addChargeOf(rentalId, {
+      type: "Cleaning",
+      amountCents: 400_00,
+      collection: SPLIT_IN_FOUR,
+    });
+    await notices.giveNotice(actor, repairId, today());
+    await runDebits();
+    await bankPays(rentalId);
+    const tollId = await addChargeOf(rentalId, { amountCents: 200_00 });
+    await payCash(rentalId, 200_00, [tollId]);
+
+    // $300.00 of the split is still to be debited, in three parts as booked; the toll is paid.
+    expect(await runReadsOwing(rentalId, repairId)).toBe(300_00);
+    expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
+    expect(await owingLines(rentalId)).toEqual([
+      { lineId: repairId, owingCents: 300_00, onItsWayCents: 0, bookedCents: 300_00 },
+    ]);
+  });
+
+  it("pays the oldest charge with what the named ones cannot take, and the oldest named first", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    const olderTollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    const newerTollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+
+    // $100.00 short of both tolls: the older one is paid, the newer has $60.00 of it.
+    await payCash(rentalId, 100_00, [newerTollId, olderTollId]);
+    expect(await owingLines(rentalId)).toMatchObject([
+      { owingCents: RENT_CENTS },
+      { lineId: newerTollId, owingCents: 60_00 },
+    ]);
+
+    // $100.00 for the $60.00 left: the other $40.00 pays the oldest charge, the week.
+    await payCash(rentalId, 100_00, [newerTollId]);
+    expect(await owingLines(rentalId)).toMatchObject([{ owingCents: RENT_CENTS - 40_00 }]);
+    await runDebits();
+    expect(await debitsOf(rentalId, "pending")).toMatchObject([
+      { amountCents: RENT_CENTS - 40_00 },
+    ]);
+  });
+
+  it("keeps what it named with the payment: on the ledger, in words, and in the log by ID only", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    const tollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    const paid = await payCash(rentalId, TOLL_CENTS, [tollId, tollId]);
+    if (paid.status !== "saved") {
+      throw new Error(paid.status);
+    }
+
+    const payment = paid.ledger.lines.find((line) => line.id === paid.lineId)!;
+    expect(payment.namedLines).toMatchObject([{ id: tollId, description: "A toll" }]);
+    expect(paidForText(payment)).toMatch(/^A toll, \d/);
+    const others = paid.ledger.lines.filter((line) => line.id !== paid.lineId);
+    expect(others.every((line) => line.namedLines.length === 0)).toBe(true);
+    const [logged] = await withTenant(web.db, actor.operatorId, (tx) =>
+      tx
+        .select({ valuesAfter: activityLog.valuesAfter })
+        .from(activityLog)
+        .where(eq(activityLog.entityId, paid.lineId)),
+    );
+    expect(logged!.valuesAfter).toEqual({
+      kind: "payment",
+      amountCents: TOLL_CENTS,
+      gstCents: 0,
+      namedLineIds: [tollId],
+    });
+  });
+
+  it("refuses a line that is not owing on this rental, and saves nothing", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    const elsewhere = await rentalWithFirstWeekPaid();
+    const elsewhereTollId = await addChargeOf(elsewhere.rentalId, { amountCents: TOLL_CENTS });
+    const paidTollId = await addChargeOf(rentalId, {
+      amountCents: TOLL_CENTS,
+      effectiveOn: daysOn(-5),
+    });
+    await payCash(rentalId, TOLL_CENTS, [paidTollId]);
+    const reversedTollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    await reverseLine(
+      web.db,
+      actor,
+      { rentalId, lineId: reversedTollId },
+      { note: "Added by mistake" },
+      today(),
+    );
+    const ledger = await loadRentalLedger(web.db, actor.operatorId, rentalId);
+    const aPaymentId = ledger.lines.find((line) => line.kind === "payment")!.id;
+    const owingTollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    const before = await lineCount(rentalId);
+
+    for (const lineId of [elsewhereTollId, paidTollId, reversedTollId, aPaymentId]) {
+      // Even beside a line that is owing: one wrong tick refuses the whole payment.
+      expect(await payCash(rentalId, TOLL_CENTS, [owingTollId, lineId])).toEqual({
+        status: "not_owing",
+      });
+    }
+    expect(await lineCount(rentalId)).toBe(before);
+    expect((await payCash(rentalId, TOLL_CENTS, [owingTollId])).status).toBe("saved");
+  });
+
+  it("lets its money go to the oldest charge once it, or the charge it named, is reversed", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    const tollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    const paid = await payCash(rentalId, TOLL_CENTS, [tollId]);
+    if (paid.status !== "saved") {
+      throw new Error(paid.status);
+    }
+    const reverse = (lineId: string) =>
+      reverseLine(web.db, actor, { rentalId, lineId }, { note: "A mistake" }, today());
+
+    // The toll is taken back: the $80.00 has nothing of its own to pay, so it pays the week.
+    await reverse(tollId);
+    expect(await owingLines(rentalId)).toMatchObject([{ owingCents: RENT_CENTS - TOLL_CENTS }]);
+
+    // The payment is taken back too: what it named counts for nothing now.
+    await reverse(paid.lineId);
+    expect(await owingLines(rentalId)).toMatchObject([{ owingCents: RENT_CENTS }]);
+  });
+
+  it("pays the same debt in the debit run's reading and Overdue's after the bank took a debit back", async () => {
+    // A $400.00 charge older than the week, split in four. The week and its first $100.00 are
+    // debited together and paid, then the bank takes the whole $450.00 back.
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    const repairId = await addChargeOf(rentalId, {
+      type: "Cleaning",
+      amountCents: 400_00,
+      collection: SPLIT_IN_FOUR,
+      effectiveOn: daysOn(-5),
+    });
+    await notices.giveNotice(actor, repairId, today());
+    await runDebits();
+    await bankPays(rentalId);
+    const [debit] = await debitsOf(rentalId, "succeeded");
+    await deliver(
+      stripe.takeBackDebit(debit!.intentId!, { kind: "dispute", amountCents: 450_00 }).event,
+    );
+    const weekId = (await owingLines(rentalId)).find(
+      (line) => line.owingCents === RENT_CENTS,
+    )!.lineId;
+
+    // The Renter pays the week again in cash. Sent oldest first, that cash would pay down the
+    // older split in the debit run's reading and stop its last debits.
+    await payCash(rentalId, RENT_CENTS, [weekId]);
+
+    expect(await runReadsOwing(rentalId, repairId)).toBe(300_00);
+    expect(await owingLines(rentalId)).toEqual([
+      { lineId: repairId, owingCents: 400_00, onItsWayCents: 0, bookedCents: 300_00 },
+    ]);
+    // What is late is the split's first part, whose debit the bank took back: not the week.
+    expect(await overdueOn(rentalId, today())).toMatchObject({
+      overdueCents: 100_00,
+      oldestDueOn: daysOn(-5),
+    });
+  });
+
+  it("says what is on its way for an owing line, so paying it twice is seen first", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    await runDebits();
+    const [week] = await owingLines(rentalId);
+    expect(week).toMatchObject({ owingCents: RENT_CENTS, onItsWayCents: RENT_CENTS });
+
+    // Paid by hand as well: the week is paid now, and the debit's money becomes credit.
+    await payCash(rentalId, RENT_CENTS, [week!.lineId]);
+    expect(await owingLines(rentalId)).toEqual([]);
+    await bankPays(rentalId);
+    expect((await loadRentalLedger(web.db, actor.operatorId, rentalId)).balanceCents).toBe(
+      -RENT_CENTS,
+    );
+  });
+
+  it("keeps each business's named lines to itself (tenant isolation)", async () => {
+    const other = await seedOperatorWithUser(admin, "Other Named Payments Pty Ltd");
+    await kit.connectStripe(other);
+    const ours = await rentalWithFirstWeekPaid();
+    const theirs = await rentalWithFirstWeekPaid(other);
+    const ourTollId = await addChargeOf(ours.rentalId, { amountCents: TOLL_CENTS });
+    await payCash(ours.rentalId, TOLL_CENTS, [ourTollId]);
+
+    // Another business cannot name our line, on its own rental or on ours.
+    expect(await payCash(theirs.rentalId, TOLL_CENTS, [ourTollId], other)).toEqual({
+      status: "not_owing",
+    });
+    expect(await payCash(ours.rentalId, TOLL_CENTS, [ourTollId], other)).toEqual({
+      status: "not_found",
+    });
+    // Nor read what we named: not in a list, and not when asking for our rental by name.
+    const seenByThem = await withTenant(web.db, other.operatorId, async (tx) => ({
+      rows: await tx.select().from(handPaymentNamedLines),
+      facts: await selectDebitFacts(tx, other.operatorId, [ours.rentalId]),
+    }));
+    expect(seenByThem.rows).toEqual([]);
+    expect(seenByThem.facts.size).toBe(0);
+    expect(await owingLines(ours.rentalId, other)).toEqual([]);
+  });
+});

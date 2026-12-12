@@ -11,6 +11,7 @@ import {
   billingDocumentLines,
   billingDocuments,
   chargeTypes,
+  handPaymentNamedLines,
   ledgerLines,
   paymentLedgerLines,
   possessions,
@@ -22,6 +23,15 @@ import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, asc, eq, sql, type SQL } from "drizzle-orm";
 
 import { oldestOwingOnOf, selectDebitFacts } from "../debits/debit-facts";
+
+/** A line a payment entered by hand said it was for, as it is named to the Renter. */
+export interface NamedLine {
+  id: string;
+  description: string;
+  effectiveOn: string;
+  /** Rent for a period: its description already says which days. */
+  coversPeriod: boolean;
+}
 
 export interface LedgerLineView {
   id: string;
@@ -59,6 +69,12 @@ export interface LedgerLineView {
   documentNumberText: string | null;
   /** Made by Stripe's news about a debit: changed only in Stripe, never reversed by hand (decision 8). */
   isFromStripe: boolean;
+  /**
+   * What a payment entered by hand said it was for, oldest first
+   * (docs/plans/hand-payment-names-its-charge.md); none for every other
+   * line, and for a payment that pays the oldest charge first.
+   */
+  namedLines: NamedLine[];
   createdAt: Date;
 }
 
@@ -121,6 +137,30 @@ export const DOCUMENT_OF_LINE = and(
   eq(billingDocuments.operatorId, billingDocumentLines.operatorId),
 );
 
+const NAMED_LINE_ALIAS = "named_line";
+
+/** A column of the ledger line a hand payment named, inside the sub-query that reads it. */
+function ofNamedLine(column: { name: string }): SQL {
+  return sql`${sql.identifier(NAMED_LINE_ALIAS)}.${sql.identifier(column.name)}`;
+}
+
+/** The lines a hand payment named, as JSON: oldest first, the day as the ledger keeps it. */
+const NAMED_LINES = sql<NamedLine[]>`coalesce((
+  select json_agg(json_build_object(
+      'id', ${ofNamedLine(ledgerLines.id)},
+      'description', ${ofNamedLine(ledgerLines.description)},
+      'effectiveOn', ${ofNamedLine(ledgerLines.effectiveOn)},
+      'coversPeriod', ${ofNamedLine(ledgerLines.periodStart)} is not null
+        or ${ofNamedLine(ledgerLines.periodStartsAt)} is not null)
+    order by ${ofNamedLine(ledgerLines.effectiveOn)}, ${ofNamedLine(ledgerLines.createdAt)})
+  from ${handPaymentNamedLines}
+  join ${ledgerLines} as ${sql.identifier(NAMED_LINE_ALIAS)}
+    on ${ofNamedLine(ledgerLines.id)} = ${qualified(handPaymentNamedLines.namedLineId)}
+    and ${ofNamedLine(ledgerLines.operatorId)} = ${qualified(handPaymentNamedLines.operatorId)}
+  where ${qualified(handPaymentNamedLines.paymentLineId)} = ${qualified(ledgerLines.id)}
+    and ${qualified(handPaymentNamedLines.operatorId)} = ${qualified(ledgerLines.operatorId)}
+), '[]'::json)`;
+
 async function selectLedgerLines(
   tx: AnyTransaction,
   operatorId: string,
@@ -138,6 +178,7 @@ async function selectLedgerLines(
       documentNumberText: billingDocuments.numberText,
       isFromStripe: sql<boolean>`exists (select 1 from ${paymentLedgerLines}
         where ${qualified(paymentLedgerLines.ledgerLineId)} = ${qualified(ledgerLines.id)})`,
+      namedLines: NAMED_LINES,
     })
     .from(ledgerLines)
     .innerJoin(
@@ -179,6 +220,7 @@ async function selectLedgerLines(
     documentId: billing.documentId,
     documentNumberText: billing.documentNumberText,
     isFromStripe: billing.isFromStripe,
+    namedLines: billing.namedLines,
     createdAt: line.createdAt,
   }));
 }

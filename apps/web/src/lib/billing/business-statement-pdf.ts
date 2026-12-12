@@ -10,6 +10,7 @@ import { renderDocumentPdf, type DocumentPdfInput, type PdfTable } from "../cont
 import { heading, line, paragraph } from "../handover/handover-report";
 import { balanceText } from "../ledger/balance-text";
 import type { LedgerLineView } from "../ledger/ledger-queries";
+import { describedWithPaidFor } from "../ledger/paid-for";
 import { billedToBlocks } from "./billed-to";
 import { businessBlocks, howToPayDocument, type BillingPdfParties } from "./billing-pdf";
 
@@ -50,7 +51,8 @@ function driversText(car: StatementCar | undefined): string {
 
 /** What a line is, as the statement names it: its kind and description. */
 function whatText(item: LedgerLineView): string {
-  return item.chargeTypeLabel ? `${item.chargeTypeLabel}: ${item.description}` : item.description;
+  const described = describedWithPaidFor(item.description, item);
+  return item.chargeTypeLabel ? `${item.chargeTypeLabel}: ${described}` : described;
 }
 
 const shownCents = (cents: number) => (cents === 0 ? "" : formatCents(cents));

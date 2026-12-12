@@ -12,12 +12,15 @@ import { renderDocumentPdf, type DocumentPdfInput, type PdfTable } from "../cont
 import { heading, line, paragraph } from "../handover/handover-report";
 import { balanceText } from "../ledger/balance-text";
 import type { LedgerLineView } from "../ledger/ledger-queries";
+import { describedWithPaidFor, paidForText } from "../ledger/paid-for";
 import type { BusinessDetails } from "../settings/business-details";
 import { billedToBlocks, type BilledTo } from "./billed-to";
 
 /** Column widths, as shares of the page: date, what for, GST, amount. */
 const WIDTHS = { date: 18, description: 47, gst: 18, amount: 17 } as const;
 const HOW_TO_PAY_HEADING = "How to pay";
+/** On a receipt, before what the payment was for (when the business said). */
+const PAID_FOR_LABEL = "Payment for";
 
 /** Who and what the document is about: the same on every kind. */
 export interface BillingPdfParties {
@@ -207,14 +210,18 @@ export interface ReceiptPdf {
   balanceAfterCents: number;
 }
 
-/** A payment received, as its fixed PDF: how it was paid, and the balance after it. */
-export function renderReceiptPdf(input: ReceiptPdf): Promise<Uint8Array> {
+/** What a receipt prints: how the payment was made, what it was for (when said), and the balance after it. Pure. */
+export function receiptPdfInput(input: ReceiptPdf): DocumentPdfInput {
   const { payment } = input;
   const how = payment.method ? PAYMENT_METHOD_LABELS[payment.method] : "";
-  return renderDocumentPdf({
+  const document = headerDocument(input.parties, input.header);
+  const paidFor = paidForText(payment);
+  return {
     ...input.parties.branding,
     title: `${input.header.title} ${input.header.numberText ?? ""}`.trim(),
-    document: headerDocument(input.parties, input.header),
+    document: paidFor
+      ? { ...document, content: [...document.content, line(PAID_FOR_LABEL, paidFor)] }
+      : document,
     table: {
       columns: [
         { label: "Date", widthPercent: WIDTHS.date },
@@ -233,7 +240,12 @@ export function renderReceiptPdf(input: ReceiptPdf): Promise<Uint8Array> {
         ["Received", formatCents(payment.amountCents)],
       ],
     },
-  });
+  };
+}
+
+/** A payment received, as its fixed PDF. */
+export function renderReceiptPdf(input: ReceiptPdf): Promise<Uint8Array> {
+  return renderDocumentPdf(receiptPdfInput(input));
 }
 
 export interface StatementPdf {
@@ -246,10 +258,10 @@ export interface StatementPdf {
   closingCents: number;
 }
 
-/** A statement for a range of days, as its PDF: the opening balance, each line, the closing balance. */
-export function renderStatementPdf(input: StatementPdf): Promise<Uint8Array> {
+/** What a statement for a range of days prints: the opening balance, each line, the closing balance. Pure. */
+export function statementPdfInput(input: StatementPdf): DocumentPdfInput {
   const document = headerDocument(input.parties, input.header);
-  return renderDocumentPdf({
+  return {
     ...input.parties.branding,
     title: input.header.title,
     document: {
@@ -274,7 +286,7 @@ export function renderStatementPdf(input: StatementPdf): Promise<Uint8Array> {
         formatCalendarDate(item.effectiveOn),
         [
           item.documentNumberText,
-          item.description,
+          describedWithPaidFor(item.description, item),
           input.parties.billedTo.kind === "organisation"
             ? carAndDriverText(item, input.parties.driverNames)
             : null,
@@ -286,5 +298,10 @@ export function renderStatementPdf(input: StatementPdf): Promise<Uint8Array> {
       ]),
       totals: [["Closing balance", balanceText(input.closingCents)]],
     },
-  });
+  };
+}
+
+/** A statement for a range of days, as its PDF. */
+export function renderStatementPdf(input: StatementPdf): Promise<Uint8Array> {
+  return renderDocumentPdf(statementPdfInput(input));
 }
