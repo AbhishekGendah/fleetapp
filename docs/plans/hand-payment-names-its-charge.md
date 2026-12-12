@@ -571,11 +571,58 @@ corrections, a debit the bank took back, up to three ticked payments
 paying exactly, less or more, then more money afterwards) holds the
 list's promise in the business's view and "a ticked, paid charge has
 nothing left to debit" in the debit run's. The code was broken on
-purpose 20 ways; a test failed each time. One checker ran its own
-check over about 400,000 ticked payments and found only the limit
-above. Full checks on the finished branch: 2,025 automatic tests,
+purpose 20 ways; a test failed each time. The two checkers ran their
+own checks over about 400,000 and 900,000 ticked payments; what they
+found is the limit above and the three cases below. Full checks on the finished branch: 2,025 automatic tests,
 typecheck, lint, duplicates, format, both builds, and all 255 web
 browser tests in the three groups CI runs them in.
+
+**Still open after the second round of checking (12 Dec), so the
+branch is not merged.** One of the two checkers called the fix ready;
+the other found three more small cases, each worked through and
+confirmed. In all three the total owing is right and the business's
+own screens are right or nearly so, but the debit run can count the
+money against a different charge:
+
+- **A short payment ticked for two charges, the older of which the bank
+  had taken back.** Week $350.00 debited, then taken back; toll $80.00;
+  tick both and pay $350.00. The business's view: week paid, toll
+  $80.00 owing (right). The debit run's view: toll paid, $80.00 of the
+  taken-back money owing. So the run would skip the toll's own debit.
+  This came in with the fix for point 2.
+- **A debit that collects a ticked week's later correction.** An older
+  $80.00 toll is owing; a week is paid by ticked cash; a $50.00
+  correction is added to that week and the week's debit collects it.
+  Both views then show the toll with $30.00 owing and the correction
+  with $50.00 owing, where it should be the toll with $80.00. This came
+  in with the fix for point 1.
+- **Two payments ticked for the same taken-back charge, the second for
+  more than was left on it.** What the second pays beyond the charge
+  goes to the oldest charge in the business's view but stays on the
+  taken-back money in the debit run's.
+
+It also noted that the order of two ticked payments, and which of a
+week's lines a tick stands for, are worked out from the time each line
+was entered, which is exact only to the millisecond and is the time a
+save began, not the time it finished.
+
+**What these have in common, and the choice for Abhi.** The build
+works out afresh, every time anything looks at a rental, how much of a
+ticked payment goes to each ticked line. Each fix so far has made that
+working-out cleverer, and each has left a new corner. The sounder
+design is to write down, at the moment the payment is saved (under the
+rental's lock, from the very list the business ticked), how much of it
+went to each ticked line, and from then on simply read that. What a
+payment paid then never shifts, the order of payments stops mattering,
+the first and third cases above go away, the shared sums in
+packages/core go back to exactly what is on main, and the second case
+gets a small fix of its own. It changes one thing this plan said: the
+new table would hold dollar amounts (how much of the payment went to
+each line), where the plan said "no money is stored in it". The
+business still only ticks; it never types an amount per charge (choice
+5 is unchanged for them), and the database would refuse parts that add
+up to more than the payment. Waiting for Abhi's answer before anything
+is merged.
 
 Not from this work, noted on the launch checklist: the Renters list
 browser test fails if every web browser test is run in one go (its

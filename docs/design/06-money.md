@@ -173,6 +173,11 @@ business says otherwise.
   future allows that, B-04) and cash with nothing ticked was paid in
   between, the debit run can read a ticked, paid charge as part owing.
   The total owing is right either way. On docs/launch-checklist.md.
+- Open from the review (12 Dec), not yet fixed: three rare cases where
+  the debit run counts ticked money against a different charge than the
+  business's screens do (the total is right). See "Review of the build"
+  in the plan; the fix proposed there is to record, when a payment is
+  saved, how much of it went to each ticked line.
 - A debit already on its way for a ticked line: once it clears, the
   debit's money is the money that pays that line, and the cash counts as
   paid on top, so it moves on (to the next ticked line if the cash was

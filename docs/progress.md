@@ -1720,7 +1720,15 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     packages/core (the plan had not expected one; with no ticked
     payment the sums are as before). The database got one more guard.
     One known limit is left, which needs a charge dated in the future
-    (B-04). See the plan's "Review of the build".
+    (B-04). **The second round of checking then found three more small
+    cases** (the total owing is right, but in rare cases the debit run
+    counts ticked money against a different charge than the business's
+    screens do). They share one cause, and the sounder fix is a design
+    change: record how much of a payment went to each ticked line when
+    it is saved, instead of working it out afresh each time. That means
+    the new table holds dollar amounts, which the approved plan said it
+    would not, so it **waits for Abhi's answer**. See the plan's "Review
+    of the build".
   - Checks: 2,025 automatic tests pass; typecheck, lint, duplicates,
     format, both builds; 255 web browser tests in CI's three groups.
   - Test checklist: new rows O-595 to O-602; O-278, O-327, O-335,
@@ -1853,10 +1861,13 @@ generator needs Abhi's say-so.
   O-475, O-485 and O-553. Still **for Abhi to
   decide:** whether a charge may be dated in the future (B-04;
   recommended no, and the hand-payment review gives one more reason),
-  and **whether to merge the hand-payment build into main** so it goes
-  onto the dev site (docs/plans/hand-payment-names-its-charge.md; built
-  and reviewed on the working branch 12 Dec; it runs database update
-  0071; then try O-595 to O-602 and the changed rows). The rest (B-06, B-10, B-11, what the fix left open, and the
+  and, for the hand-payment build
+  (docs/plans/hand-payment-names-its-charge.md; on the working branch,
+  **not ready to merge**): **whether the app may record how much of a
+  ticked payment went to each ticked line** (recommended; see the
+  plan's "Review of the build"). After that and a last check it can be
+  merged (it runs database update 0071), and O-595 to O-602 and the
+  changed rows can be tried. The rest (B-06, B-10, B-11, what the fix left open, and the
   slice 7 notes B-07 and B-09) is on docs/launch-checklist.md under
   "Money review B".
 
