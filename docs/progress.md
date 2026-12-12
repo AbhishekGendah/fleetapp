@@ -1662,9 +1662,8 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     updated and set back to "Not tested".
 - **Overdue that knows about direct debits (11 Dec)**
   (docs/plans/overdue-and-direct-debits.md; money review B-03 and B-05).
-  Approved by Abhi and built on the branch `ccr-46704b59-jjyhfo`;
-  **not yet merged into main** (waiting for Abhi's say-so). No database
-  update.
+  Approved by Abhi, built on the branch `ccr-46704b59-jjyhfo` and, on
+  his say-so, merged into main on 12 Dec. No database update.
   - What changed: money a direct debit is collecting, or a charge booked
     for a debit the Renter was emailed about, is no longer shown as
     Overdue; a debit that fails is Overdue the same day; after a missed
@@ -1814,11 +1813,10 @@ generator needs Abhi's say-so.
 - From money review B (11 Dec): B-01, B-02 and B-08 are fixed, merged
   into main and live on the dev site (see Done). **For Abhi:** try
   O-588, O-326, O-327 and O-328 in the test checklist. The plan for
-  Overdue (B-03, B-05) is approved and **built on the branch
-  `ccr-46704b59-jjyhfo`, waiting for Abhi's say-so to merge into main**
-  (docs/plans/overdue-and-direct-debits.md; no database update; see
-  Done). After the merge, **for Abhi:** try O-590 to O-593 and the
-  changed rows O-471, O-475, O-485 and O-553. Still **for Abhi to
+  Overdue (B-03, B-05) is built and merged into main (12 Dec;
+  docs/plans/overdue-and-direct-debits.md; no database update; see
+  Done). **For Abhi:** try O-590 to O-593 and the changed rows O-471,
+  O-475, O-485 and O-553. Still **for Abhi to
   decide:** whether a charge may be dated in the future (B-04;
   recommended no), and, before slice 6, whether a payment by hand may
   name the charge it is for (from the review of the Overdue fix). The rest (B-06, B-10, B-11, what the fix left open, and the

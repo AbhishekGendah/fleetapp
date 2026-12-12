@@ -1,8 +1,8 @@
 # Plan: Overdue that knows about direct debits
 
-**Status: approved by Abhi and built 11 Dec 2026, on the branch (not yet
-merged into main). No database update. See "As built" and "Review" at
-the end.**
+**Status: approved by Abhi, built 11 Dec 2026 and merged into main on
+12 Dec 2026. No database update. See "As built" and "Review" at the
+end.**
 Fixes findings B-03 and B-05 of
 docs/reviews/2026-12-money-review-B-ledger-invoices.md.
 
