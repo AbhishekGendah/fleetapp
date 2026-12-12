@@ -30,7 +30,7 @@ function line(
 }
 
 function facts(changes: Partial<RentalDebitFacts>): RentalDebitFacts {
-  return { lines: [], parts: [], clearedParts: [], disputes: [], ...changes };
+  return { lines: [], parts: [], clearedParts: [], disputes: [], namedByHand: [], ...changes };
 }
 
 describe("which rentals a read names", () => {

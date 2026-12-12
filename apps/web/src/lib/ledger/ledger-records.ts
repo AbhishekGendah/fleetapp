@@ -9,6 +9,7 @@ import {
   ACTIVITY_ACTIONS,
   ACTIVITY_ENTITY_TYPES,
   damageRecords,
+  handPaymentNamedLines,
   ledgerLines,
   rentals,
 } from "@fleetapp/db/schema";
@@ -17,8 +18,10 @@ import { ROW_LOCK } from "@fleetapp/db/row-lock";
 import { and, eq } from "drizzle-orm";
 
 import { recordUserChange, type ActingUser } from "../acting-user";
+import { selectRentalDebitFacts } from "../debits/debit-facts";
 import { collectionChoicesFor, recordDebitPlan } from "../debits/debit-plans";
 import type { DebitCollection } from "../debits/debit-plan-input";
+import { owingLinesOf } from "../debits/owing-lines";
 import type { ManualPaymentInput } from "../money/manual-payment-input";
 import { usableChargeType } from "./charge-types";
 import type { ChargeInput, ReversalInput } from "./ledger-input";
@@ -41,7 +44,12 @@ export type LedgerChangeResult =
   | { status: "saved"; ledger: LedgerView; lineId: string }
   | {
       status:
-        "not_found" | "not_open" | "no_charge_type" | "not_reversible" | "collection_not_offered";
+        | "not_found"
+        | "not_open"
+        | "no_charge_type"
+        | "not_reversible"
+        | "collection_not_offered"
+        | "not_owing";
     };
 
 /** An open rental under its lock, as a change to its money reads it. */
@@ -80,32 +88,54 @@ function withOpenRental(
   });
 }
 
-/** Amount and kind only: descriptions and references stay with the ledger (rule 7). */
-function logLine(
-  tx: AnyTransaction,
-  actor: ActingUser,
-  line: { id: string; kind: string; amountCents: number; gstCents: number },
-): Promise<void> {
+/** A line as the log keeps it; a payment that said what it was for lists those lines' IDs. */
+interface LoggedLine {
+  id: string;
+  kind: string;
+  amountCents: number;
+  gstCents: number;
+  namedLineIds?: readonly string[];
+}
+
+/** Amount, kind and IDs only: descriptions and references stay with the ledger (rule 7). */
+function logLine(tx: AnyTransaction, actor: ActingUser, line: LoggedLine): Promise<void> {
+  const { id, ...valuesAfter } = line;
   return recordUserChange(tx, actor, {
     entityType: ACTIVITY_ENTITY_TYPES.ledgerLine,
-    entityId: line.id,
+    entityId: id,
     action: ACTIVITY_ACTIONS.created,
-    valuesAfter: { kind: line.kind, amountCents: line.amountCents, gstCents: line.gstCents },
+    valuesAfter,
   });
 }
 
-/** Adds the line, logs it and gives back the rental's ledger after it. */
+/**
+ * Adds the line, logs it and gives back the rental's ledger after it. A
+ * payment that says what it is for (`namedLineIds`) has that kept with it
+ * in the same step: the database takes it only as the payment is entered.
+ */
 async function insertLine(
   tx: AnyTransaction,
   actor: ActingUser,
   values: typeof ledgerLines.$inferInsert,
+  namedLineIds: readonly string[] = [],
 ): Promise<LedgerChangeResult> {
   const [line] = await tx.insert(ledgerLines).values(values).returning({ id: ledgerLines.id });
+  if (namedLineIds.length > 0) {
+    await tx.insert(handPaymentNamedLines).values(
+      namedLineIds.map((namedLineId) => ({
+        operatorId: values.operatorId,
+        rentalId: values.rentalId,
+        paymentLineId: line!.id,
+        namedLineId,
+      })),
+    );
+  }
   await logLine(tx, actor, {
     id: line!.id,
     kind: values.kind,
     amountCents: values.amountCents,
     gstCents: values.gstCents,
+    ...(namedLineIds.length > 0 ? { namedLineIds } : {}),
   });
   return {
     status: "saved",
@@ -202,26 +232,63 @@ async function insertChargeLine(
   });
 }
 
-/** Records a payment received by hand (cash or bank transfer). It carries no GST of its own. */
+/** A payment received by hand on a rental, with the owing lines it is for, if it says. */
+export type RentalPayment = ManualPaymentInput & { namedLineIds?: readonly string[] };
+
+/**
+ * Whether each of these lines is owing on the rental now, read under the
+ * rental's lock. The IDs come from a form, so they count for nothing until
+ * found among this business's own lines of this rental (rule 1); one paid
+ * or reversed since the form was opened is refused, never quietly dropped.
+ */
+async function areStillOwing(
+  tx: AnyTransaction,
+  operatorId: string,
+  rentalId: string,
+  lineIds: readonly string[],
+): Promise<boolean> {
+  if (lineIds.length === 0) {
+    return true;
+  }
+  const owing = owingLinesOf(await selectRentalDebitFacts(tx, operatorId, rentalId));
+  const owingIds = new Set(owing.map((line) => line.lineId));
+  return lineIds.every((lineId) => owingIds.has(lineId));
+}
+
+/**
+ * Records a payment received by hand (cash or bank transfer). It carries no
+ * GST of its own. It may say which owing lines it is for
+ * (docs/plans/hand-payment-names-its-charge.md): its money then pays those
+ * first; otherwise, and for what they cannot take, the oldest charge first.
+ */
 export async function recordPayment(
   database: AnyDatabase,
   actor: ActingUser,
   rentalId: string,
-  input: ManualPaymentInput,
+  input: RentalPayment,
 ): Promise<LedgerChangeResult> {
+  const namedLineIds = [...new Set(input.namedLineIds ?? [])];
   return withOpenRental(database, actor.operatorId, rentalId, async (tx) => {
-    return insertLine(tx, actor, {
-      operatorId: actor.operatorId,
-      rentalId,
-      kind: "payment",
-      amountCents: input.amountCents,
-      gstCents: 0,
-      description: "Payment received",
-      effectiveOn: input.occurredOn,
-      method: input.method,
-      reference: input.reference,
-      createdByUserId: actor.userId,
-    });
+    if (!(await areStillOwing(tx, actor.operatorId, rentalId, namedLineIds))) {
+      return { status: "not_owing" };
+    }
+    return insertLine(
+      tx,
+      actor,
+      {
+        operatorId: actor.operatorId,
+        rentalId,
+        kind: "payment",
+        amountCents: input.amountCents,
+        gstCents: 0,
+        description: "Payment received",
+        effectiveOn: input.occurredOn,
+        method: input.method,
+        reference: input.reference,
+        createdByUserId: actor.userId,
+      },
+      namedLineIds,
+    );
   });
 }
 

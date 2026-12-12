@@ -23,6 +23,7 @@ import {
   type RentalScope,
 } from "./debit-facts";
 import { canBusinessDebitNow, IS_USABLE_MANDATE } from "./debit-queries";
+import { owingLinesOf, type OwingLine } from "./owing-lines";
 import { currentNoticeOf, selectPlansWithNotices, type PlanWithNotice } from "./plan-notices";
 
 /**
@@ -194,6 +195,37 @@ export async function selectRentalStandings(
         },
       },
     ]),
+  );
+}
+
+/**
+ * What is owing on one rental, line by line, with what is on its way or
+ * booked for each on `today`: the list "Record a payment" ticks from.
+ */
+export async function selectRentalOwingLines(
+  tx: AnyTransaction,
+  operatorId: string,
+  rentalId: string,
+  today: string,
+): Promise<OwingLine[]> {
+  const facts = await selectDebitFacts(tx, operatorId, [rentalId]);
+  const rentalFacts = facts.get(rentalId);
+  if (!rentalFacts) {
+    return [];
+  }
+  const booked = await selectBookedShares(tx, operatorId, [rentalId], today, facts);
+  return owingLinesOf(rentalFacts, booked.get(rentalId) ?? []);
+}
+
+/** As `selectRentalOwingLines`, for a page: in the business's own tenant context. */
+export function loadRentalOwingLines(
+  database: AnyDatabase,
+  operatorId: string,
+  rentalId: string,
+  today: string,
+): Promise<OwingLine[]> {
+  return withTenant(database, operatorId, (tx) =>
+    selectRentalOwingLines(tx, operatorId, rentalId, today),
   );
 }
 

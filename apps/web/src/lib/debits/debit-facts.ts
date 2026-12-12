@@ -7,9 +7,17 @@ import {
   type PaymentStatus,
 } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
-import { debitItems, ledgerLines, paymentLedgerLines, payments } from "@fleetapp/db/schema";
+import {
+  debitItems,
+  handPaymentNamedLines,
+  ledgerLines,
+  paymentLedgerLines,
+  payments,
+} from "@fleetapp/db/schema";
 import { and, asc, eq, gt, inArray, type SQL } from "drizzle-orm";
 import { alias, type PgColumn } from "drizzle-orm/pg-core";
+
+import { handDirectedMoneyOf, standingDisputesOf } from "./named-by-hand";
 
 /**
  * What a rental's direct debits have done to its charges, read in one place
@@ -75,16 +83,29 @@ interface Dispute {
   wonLineId: string | null;
 }
 
+/** A line a payment entered by hand said it was for. */
+interface NamedByHand {
+  paymentLineId: string;
+  namedLineId: string;
+}
+
 export interface RentalDebitFacts {
   /** The rental's lines, oldest first. */
   lines: DebitLedgerLine[];
   parts: DebitPartRow[];
   clearedParts: ClearedPart[];
   disputes: Dispute[];
+  namedByHand: NamedByHand[];
 }
 
 /** A rental nothing was ever charged on. */
-const NO_FACTS: RentalDebitFacts = { lines: [], parts: [], clearedParts: [], disputes: [] };
+const NO_FACTS: RentalDebitFacts = {
+  lines: [],
+  parts: [],
+  clearedParts: [],
+  disputes: [],
+  namedByHand: [],
+};
 
 /**
  * The lines, oldest first: by the day each counts from, then in the order
@@ -200,6 +221,23 @@ function selectDisputes(tx: AnyTransaction, operatorId: string, scope: RentalSco
     );
 }
 
+/** What the rentals' hand payments said they were for: one row per line named. */
+function selectNamedByHand(tx: AnyTransaction, operatorId: string, scope: RentalScope) {
+  return tx
+    .select({
+      rentalId: handPaymentNamedLines.rentalId,
+      paymentLineId: handPaymentNamedLines.paymentLineId,
+      namedLineId: handPaymentNamedLines.namedLineId,
+    })
+    .from(handPaymentNamedLines)
+    .where(
+      and(
+        eq(handPaymentNamedLines.operatorId, operatorId),
+        inRentalScope(handPaymentNamedLines.rentalId, scope),
+      ),
+    );
+}
+
 /** Rows that each name their rental, as one list per rental (in the rows' own order). */
 export function byRental<Row extends { rentalId: string }>(
   rows: readonly Row[],
@@ -218,7 +256,7 @@ export function byRental<Row extends { rentalId: string }>(
 }
 
 /**
- * What the debits of each rental in scope have done, in four reads however
+ * What the debits of each rental in scope have done, in five reads however
  * many rentals there are, inside the caller's tenant context (rules 1 and
  * 2). A rental with no lines at all is left out.
  */
@@ -232,11 +270,13 @@ export async function selectDebitFacts(
   }
   // These reads are separate statements, so a debit can settle between two of them. The lines
   // are read first on purpose: money that came in after them is then still "on its way" for
-  // this one answer (`onItsWayShares`), never both paid and on its way, or neither.
+  // this one answer (`onItsWayShares`), never both paid and on its way, or neither. A hand
+  // payment entered after them brings no money yet, so what it named directs nothing.
   const lines = byRental(await selectLines(tx, operatorId, scope));
   const parts = byRental(await selectDebitParts(tx, operatorId, scope));
   const clearedParts = byRental(await selectClearedParts(tx, operatorId, scope));
   const disputes = byRental(await selectDisputes(tx, operatorId, scope));
+  const namedByHand = byRental(await selectNamedByHand(tx, operatorId, scope));
   return new Map(
     [...lines].map(([rentalId, rentalLines]): [string, RentalDebitFacts] => [
       rentalId,
@@ -245,6 +285,7 @@ export async function selectDebitFacts(
         parts: parts.get(rentalId) ?? [],
         clearedParts: clearedParts.get(rentalId) ?? [],
         disputes: disputes.get(rentalId) ?? [],
+        namedByHand: namedByHand.get(rentalId) ?? [],
       },
     ]),
   );
@@ -306,8 +347,9 @@ function sharesByPaymentLine(
  * cleared debit collected (for the charges it named, oldest first), a rent
  * week's own corrections downward (for that week), and what a won dispute
  * gave back (for the line that had taken it away, so it never reads as
- * paying off an older charge). Everything else, money paid by hand and
- * other credits, pays the oldest charges first.
+ * paying off an older charge), and a payment entered by hand that said
+ * what it was for (for the lines it named). Everything else, hand money
+ * that named nothing and other credits, pays the oldest charges first.
  */
 export function directedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
   const chargeIdsOf = chargeGroupsOf(facts.lines);
@@ -328,15 +370,20 @@ export function directedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
       lineId: line.id,
       shares: [{ chargeIds: chargeIdsOf(line.id), amountCents: line.amountCents }],
     }));
-  return [...weekCredits, ...sharesByPaymentLine(facts, chargeIdsOf), ...givenBack];
+  return [
+    ...weekCredits,
+    ...sharesByPaymentLine(facts, chargeIdsOf),
+    ...givenBack,
+    ...handDirectedMoneyOf(facts, chargeIdsOf),
+  ];
 }
 
 /**
  * What is owing on each charge, oldest first: money a debit collected
  * counts against the charges that debit named (so the rest of a split, or a
  * charge waiting for its debit, is never read as paid by another debit's
- * money); money paid by hand and other credits pay the oldest charges
- * first, as on a statement.
+ * money); hand money pays the lines it named; hand money that named
+ * nothing and other credits pay the oldest charges first, as on a statement.
  */
 export function owingByCharge(facts: RentalDebitFacts): OwingCharge[] {
   return owingChargesWith(facts.lines, directedMoneyOf(facts));
@@ -378,15 +425,11 @@ export function chargeRoomOf(facts: RentalDebitFacts): (ledgerLineId: string) =>
 export function standingDirectedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
   const amountOf = new Map(facts.lines.map((line) => [line.id, line.amountCents]));
   const takenBackFrom = new Map<string, ChargeShare[]>();
-  for (const { paymentLineId, lostLineId, wonLineId } of facts.disputes) {
-    // Won only once the line that gave the money back is among the lines held.
-    const isWon = wonLineId !== null && amountOf.has(wonLineId);
-    if (paymentLineId !== null && !isWon) {
-      takenBackFrom.set(paymentLineId, [
-        ...(takenBackFrom.get(paymentLineId) ?? []),
-        { chargeIds: [lostLineId], amountCents: amountOf.get(lostLineId) ?? 0 },
-      ]);
-    }
+  for (const { paymentLineId, lostLineId } of standingDisputesOf(facts)) {
+    takenBackFrom.set(paymentLineId, [
+      ...(takenBackFrom.get(paymentLineId) ?? []),
+      { chargeIds: [lostLineId], amountCents: amountOf.get(lostLineId) ?? 0 },
+    ]);
   }
   return directedMoneyOf(facts).map((money) => ({
     lineId: money.lineId,

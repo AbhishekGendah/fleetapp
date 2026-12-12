@@ -45,9 +45,9 @@ import {
   type LedgerChangeResult,
 } from "../../../lib/ledger/ledger-records";
 import {
-  MANUAL_PAYMENT_FIELDS,
-  manualPaymentInputSchema,
-} from "../../../lib/money/manual-payment-input";
+  RENTAL_PAYMENT_FIELDS,
+  rentalPaymentInputSchema,
+} from "../../../lib/money/rental-payment-input";
 import { carDamagePath, rentalPath } from "../../../lib/paths";
 import { runUserChange } from "../../../lib/run-change";
 import { waiveDailyRate, type DailyRateWaiverResult } from "../../../lib/ledger/daily-rate-waiver";
@@ -63,6 +63,7 @@ const REFUSED_MESSAGES: Readonly<Record<Exclude<LedgerChangeResult["status"], "s
     "That line can't be reversed: it was reversed already, is a reversal, or came from Stripe (change it in Stripe).",
   collection_not_offered:
     "That way of collecting it isn't available for this rental now. Choose another, then try again.",
+  not_owing: "One of the charges you ticked is no longer owing. Check the list and try again.",
 };
 
 /**
@@ -172,7 +173,7 @@ function noticeSentence(
   };
 }
 
-/** Bound to one rental: a payment received by bank transfer or cash. */
+/** Bound to one rental: a payment received by bank transfer or cash, and what it is for if ticked. */
 export async function recordPaymentAction(
   rentalId: string,
   _previous: ChangeFormState,
@@ -186,8 +187,8 @@ export async function recordPaymentAction(
     pagesToRefresh: [rentalPath(rentalId)],
     change: async (actor, user) => {
       const today = todayInTimeZone(new Date(), user.operatorTimezone);
-      const parsed = manualPaymentInputSchema(today).safeParse(
-        formTextValues(formData, MANUAL_PAYMENT_FIELDS),
+      const parsed = rentalPaymentInputSchema(today).safeParse(
+        formTextValues(formData, RENTAL_PAYMENT_FIELDS),
       );
       if (!parsed.success) {
         return failedState(CHECK_MESSAGE);
