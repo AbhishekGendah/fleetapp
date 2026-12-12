@@ -82,8 +82,14 @@ interface NamedPayment {
   namedLineIds: string[];
 }
 
-/** The payments that named lines, in the order they were entered. One entered after the lines were read brings no money yet, so is left out. */
+/**
+ * The payments that named lines, in the order they were entered (two
+ * entered in the same instant: in the ledger's order, so the answer never
+ * depends on the order the rows were read in). One entered after the lines
+ * were read brings no money yet, so is left out.
+ */
 function namedPaymentsOf(facts: RentalDebitFacts): NamedPayment[] {
+  const position = new Map(facts.lines.map((line, index) => [line.id, index]));
   const lineOf = new Map(facts.lines.map((line) => [line.id, line]));
   const namedByPayment = new Map<string, string[]>();
   for (const { paymentLineId, namedLineId } of facts.namedByHand) {
@@ -95,7 +101,9 @@ function namedPaymentsOf(facts: RentalDebitFacts): NamedPayment[] {
       return payment ? [{ payment, namedLineIds }] : [];
     })
     .sort(
-      (first, second) => first.payment.createdAt.getTime() - second.payment.createdAt.getTime(),
+      (first, second) =>
+        first.payment.createdAt.getTime() - second.payment.createdAt.getTime() ||
+        (position.get(first.payment.id) ?? 0) - (position.get(second.payment.id) ?? 0),
     );
 }
 
@@ -121,8 +129,11 @@ export function handDirectedMoneyOf(
   const debits = disputedDebitsOf(facts);
   return namedPaymentsOf(facts).map(({ payment, namedLineIds }) => {
     const paidAt = payment.createdAt.getTime();
+    // The line itself always counts, whatever the clocks say: it was there to be ticked.
     const stoodFor = (chargeId: string): string[] =>
-      chargeIdsOf(chargeId).filter((lineId) => (enteredAt.get(lineId) ?? Infinity) <= paidAt);
+      chargeIdsOf(chargeId).filter(
+        (lineId) => lineId === chargeId || (enteredAt.get(lineId) ?? Infinity) <= paidAt,
+      );
     const oldestFirst = [...new Set(namedLineIds)].sort(
       (first, second) => (position.get(first) ?? 0) - (position.get(second) ?? 0),
     );

@@ -305,6 +305,38 @@ describe("several named payments", () => {
   });
 });
 
+describe("when the clocks do not say which came first", () => {
+  const first = line("first", "charge", 100_00, "2026-12-01");
+  const between = line("between", "charge", 60_00, "2026-12-02");
+  const last = line("last", "charge", TOLL, "2026-12-03");
+
+  it("counts two payments entered in the same instant in the ledger's order, however they were read", () => {
+    const lines = [
+      first,
+      between,
+      last,
+      line("gone", "charge", 40_00, "2026-12-03"),
+      line("undo", "reversal", 40_00, "2026-12-03", { reversesId: "gone" }),
+      line("cash-1", "payment", 40_00, "2026-12-04"),
+      line("cash-2", "payment", 140_00, "2026-12-04"),
+    ];
+    const rows = [named("cash-1", "gone"), named("cash-2", "first"), named("cash-2", "last")];
+
+    sameInBoth(facts({ lines, namedByHand: rows }), { between: 60_00 });
+    sameInBoth(facts({ lines, namedByHand: [...rows].reverse() }), { between: 60_00 });
+  });
+
+  it("still pays the ticked line when its own entry time reads later than the payment's", () => {
+    const lines = [
+      first,
+      { ...last, createdAt: new Date("2026-12-09T00:00:00Z") },
+      line("cash", "payment", TOLL, "2026-12-04"),
+    ];
+
+    sameInBoth(facts({ lines, namedByHand: [named("cash", "last")] }), { first: 100_00 });
+  });
+});
+
 describe("a correction added to a week after it was paid by name", () => {
   it("is owing by itself: the payment keeps what it had paid of an older charge", () => {
     const lines = [
@@ -528,6 +560,40 @@ describe("a named payment after the bank took back a debit for two charges", () 
     ).toEqual({
       run: { repair: 300_00, "taken-back": 100_00 },
       standing: { repair: 400_00 },
+    });
+  });
+});
+
+/**
+ * A known limit, kept here so a change to it is noticed
+ * (docs/launch-checklist.md, with B-04): the two readings count money that
+ * named nothing against different lines after a lost dispute. When a charge
+ * is dated after the day its own debit was taken back, which only a charge
+ * dated in the future allows, the debit run can read a ticked, paid charge
+ * as part owing. The total is right in both.
+ */
+describe("a charge dated after the day its own debit was taken back", () => {
+  it("leaves the run reading short on a ticked week the list showed as paid", () => {
+    const lines = [
+      line("paid", "payment", 300_00, "2026-12-02"),
+      line("taken-back", "refund", 300_00, "2026-12-05"),
+      line("week", "charge", RENT, "2026-12-08", { periodStartsAt: new Date("2026-12-08") }),
+      line("early-cash", "payment", 100_00, "2026-12-08"),
+      line("cash", "payment", 250_00, "2026-12-09"),
+      line("repair", "charge", 300_00, "2026-12-20", { createdAt: new Date("2026-12-01") }),
+    ];
+    const read = facts({
+      lines,
+      clearedParts: [
+        { paymentId: "debit", paymentLineId: "paid", chargeId: "repair", amountCents: 300_00 },
+      ],
+      disputes: [{ lostLineId: "taken-back", paymentLineId: "paid", wonLineId: null }],
+      namedByHand: [named("cash", "week")],
+    });
+
+    expect(bothReadings(read)).toEqual({
+      run: { "taken-back": 200_00, week: 100_00 },
+      standing: { repair: 300_00 },
     });
   });
 });

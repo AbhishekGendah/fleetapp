@@ -227,9 +227,30 @@ function withPayment(
   };
 }
 
+/** Once more money that names nothing comes in, a line ticked and paid in full is still paid, in both readings. */
+function checkStillPaid(facts: RentalDebitFacts, paidInFullIds: ReadonlySet<string>): void {
+  const enteredAt = facts.lines.length + MOST_LINES;
+  const later = {
+    ...facts,
+    lines: [
+      ...facts.lines,
+      ledgerLine("later-cash", "payment", 3 * TEN_DOLLARS, "2026-12-30", enteredAt),
+    ],
+  };
+  const standing = centsById(standingOf(later));
+  const run = centsById(owingByCharge(later));
+
+  expect(totalOf(owingByCharge(later))).toBe(totalOf(standingOf(later)));
+  for (const lineId of paidInFullIds) {
+    expect(standing[lineId] ?? 0).toBe(0);
+    expect(run[lineId] ?? 0).toBe(0);
+  }
+}
+
 /** Enters the payments one after another, checking the promise after each. */
 function checkPayments(start: RentalDebitFacts, payments: readonly MadeUpPayment[]): void {
   let facts = start;
+  const paidInFullIds = new Set<string>();
   payments.forEach((made, round) => {
     const payment = paymentFor(facts, made);
     if (!payment) {
@@ -261,9 +282,11 @@ function checkPayments(start: RentalDebitFacts, payments: readonly MadeUpPayment
       const runAfter = centsById(after.run);
       for (const lineId of tickedMemberIds.filter((id) => id !== "taken-back")) {
         expect(runAfter[lineId] ?? 0).toBe(0);
+        paidInFullIds.add(lineId);
       }
     }
   });
+  checkStillPaid(facts, paidInFullIds);
 }
 
 describe("what the tick list promises, over many made-up ledgers", () => {

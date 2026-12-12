@@ -167,8 +167,12 @@ business says otherwise.
   charge's own lines first, and only then to the line that took money
   back, and to that line for no more than the debit had collected for
   the ticked charge: a ticked toll takes none of what is owed for the
-  week the same debit had paid, and the debit run never debits a charge
-  that was ticked and paid.
+  week the same debit had paid, and the debit run does not debit a
+  charge that was ticked and paid. One known limit: if a charge is dated
+  after the day its own debit was taken back (only a charge dated in the
+  future allows that, B-04) and cash with nothing ticked was paid in
+  between, the debit run can read a ticked, paid charge as part owing.
+  The total owing is right either way. On docs/launch-checklist.md.
 - A debit already on its way for a ticked line: once it clears, the
   debit's money is the money that pays that line, and the cash counts as
   paid on top, so it moves on (to the next ticked line if the cash was
