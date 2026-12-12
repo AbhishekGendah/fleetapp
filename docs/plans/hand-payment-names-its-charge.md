@@ -504,10 +504,13 @@ paid, reversed, a payment line); reversing the payment or the ticked
 charge; later changes that must not move what a payment paid (more
 cash, a correction to the paid week, a debit that collects that
 correction); a debit the bank took back, lost and won, for one charge,
-for two charges at once, and two debits for one charge; a debit on its
+for two charges at once, and two debits for one charge (read the same
+whatever order the database returns their rows in); the known limits,
+pinned so a change is noticed; a debit on its
 way; the receipt and both statements' wording; tenant isolation through
 the app and against the database; the table being add-only, amounts
-above nothing, parts never more than the payment; and the form in a
+above nothing, parts never more than the payment, and parts accepted
+only from the transaction that wrote the payment; and the form in a
 browser at phone width and by keyboard, with the accessibility check
 and the download budget (unchanged at 400 KB).
 
@@ -525,9 +528,10 @@ no money named nothing, a later debit lowers only its own charge and a
 new charge is owing in full (so ticked money never ends up on another
 charge).
 
-Each test was seen to fail with its line of code broken on purpose (16
-ways for the rebuild; one break changed nothing, which showed a line
-that was not needed, and it was removed). Not covered: the PDF file's
+Each test was seen to fail with its line of code broken on purpose (17
+ways as it stands after round three, all caught; an earlier break
+changed nothing, which showed a line that was not needed, and it was
+removed). Not covered: the PDF file's
 own text is not read back (no test in the app reads PDF text); the
 wording is tested on what is handed to the PDF maker. "Three parts go
 ahead" in example 2 is tested as "$300.00 is still there for the debit
