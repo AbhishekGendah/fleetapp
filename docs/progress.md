@@ -1736,7 +1736,8 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     run's reading could depend on the order the database returned rows
     in, when two debits for one charge were both taken back; and a
     database rule compared clock times where it now checks which
-    transaction wrote the payment). One thing is not fixed and is **for
+    transaction wrote the payment), and a further independent checker
+    then found both fixes sound. One thing is not fixed and is **for
     Abhi to decide** (see Open items): after a debit is taken back by
     the bank, the nightly debit run can still debit a charge for more
     than the list shows owing on it, even one ticked and paid. This is

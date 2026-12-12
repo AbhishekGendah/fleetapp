@@ -528,7 +528,7 @@ no money named nothing, a later debit lowers only its own charge and a
 new charge is owing in full (so ticked money never ends up on another
 charge).
 
-Each test was seen to fail with its line of code broken on purpose (17
+Each test was seen to fail with its line of code broken on purpose (18
 ways as it stands after round three, all caught; an earlier break
 changed nothing, which showed a line that was not needed, and it was
 removed). Not covered: the PDF file's
@@ -692,10 +692,12 @@ What they found, and what was done:
   taken back by the bank (a split whose instalments were both disputed
   and lost), which taken-back line a ticked payment's leftover reached
   followed row order, which the database does not promise. The reader
-  now uses a fixed order: the later debit first, which leaves the
-  earlier taken-back line to money that named nothing (it pays the
-  oldest first), so between them they cover the charge as Overdue reads
-  it. Kept as a test; the checker's own ledgers no longer find it.
+  now uses a fixed order: the debit taken back last comes first. That
+  is a tie-break, not a promise: it leaves the line that took the money
+  back earlier to money that named nothing (which pays the oldest
+  first), which agrees with Overdue in the plain case and no less often
+  than the other way round in the rest. Kept as tests; the checker's
+  own ledgers no longer find it.
 - **Fixed: a database rule read the clock.** "A payment says what it is
   for only as it is entered" compared times, and two transactions can
   begin in the same microsecond, so a second one could have added parts
@@ -705,8 +707,10 @@ What they found, and what was done:
   lost dispute, the debit run can still debit a charge the business
   ticked and paid in full from its list.** The first "Known and left"
   point above, which the documents had described wrongly (they said it
-  needed a charge dated in the future; it does not). In no ledger tried did a tick open a gap between the two readings
-  that was not already there; it is the difference between the two
+  needed a charge dated in the future; it does not). In no ledger tried did the ticked
+  part of a payment open a gap between the two readings that was not
+  already there (money paid over and above the ticked lines named
+  nothing, and behaves as unticked cash does); it is the difference between the two
   readings for cash with nothing ticked, there since the Overdue fix. In ledgers with no ticked payment at all
   the debit run took more for a charge than the list showed about once
   in 25,000. Seen end to end against a real database: a $50 debit for
@@ -725,6 +729,21 @@ What they found, and what was done:
   the repo's own many-ledgers test still makes no reversals, refunds,
   won disputes or back-dated lines (the checkers' did; on the launch
   checklist).
+
+**The two fixes checked.** A further independent checker went over
+both fixes with ledgers of its own (about 1.7 million states with
+ticked money): the readings no longer change with row order for
+anything the app can produce; turning two running totals into plain
+loops changed no result; the database rule is correct and no path in
+the app is refused by it. It suggested ordering by when each debit was
+taken back rather than when it was made (done, above). Two things it
+noted and that are left: the business's own reading would follow row
+order if a rent week were ever debited twice and a dispute took back
+only part of a debit (neither can happen today; on the launch
+checklist); and the database rule compares a 32-bit transaction
+number, which could in theory repeat after about 4.3 billion
+transactions (it would need someone writing to the database directly,
+stays within one business and is still capped by the payment's amount).
 
 **Proposed after round three (not built; needs Abhi's okay because it
 changes the debit run): the debit run takes no more for a charge than
