@@ -193,11 +193,16 @@ export function ledgerLineLink(
 
 /**
  * What a payment entered by hand was for
- * (docs/plans/hand-payment-names-its-charge.md): one row per line the
- * business ticked. That payment's money pays those lines first; a payment
- * with no rows pays the oldest charge first. No amounts are kept here: the
- * ledger stays the only record of money (rule 11). Added to, never changed,
- * so the receipt that says what a payment was for stays true (rule 12).
+ * (docs/plans/hand-payment-names-its-charge.md): one row per line it paid
+ * of those the business ticked on "Record a payment", with how much of the
+ * payment was counted against that line when it was saved. That much of the
+ * payment's money pays that line; the rest, and a payment with no rows,
+ * pays the oldest charge first. The amount is worked out once, under the
+ * rental's lock, from the list the business ticked, so what a payment paid
+ * never shifts afterwards (Abhi, 12 Dec 2026). The ledger stays the record
+ * of the money itself (rule 11); a payment's parts never add up to more
+ * than it. Added to, never changed, so the receipt that says what a
+ * payment was for stays true (rule 12).
  */
 export const handPaymentNamedLines = pgTable(
   "hand_payment_named_lines",
@@ -209,6 +214,8 @@ export const handPaymentNamedLines = pgTable(
     paymentLineId: uuid("payment_line_id").notNull(),
     /** A line it was for: a charge, or money handed back that is owed again. */
     namedLineId: uuid("named_line_id").notNull(),
+    /** How much of the payment was counted against that line, in cents (rule 9). */
+    amountCents: integer("amount_cents").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .default(sql`now()`),
@@ -218,6 +225,7 @@ export const handPaymentNamedLines = pgTable(
     ledgerLineLink("hand_payment_named_lines_payment_line_fk", table.paymentLineId, table),
     ledgerLineLink("hand_payment_named_lines_named_line_fk", table.namedLineId, table),
     unique("hand_payment_named_lines_once").on(table.paymentLineId, table.namedLineId),
+    check("hand_payment_named_lines_amount", sql`${table.amountCents} > 0`),
     index("hand_payment_named_lines_rental_idx").on(table.operatorId, table.rentalId),
   ],
 );

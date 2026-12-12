@@ -10614,6 +10614,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "amount_cents": {
+          "name": "amount_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -10721,7 +10727,12 @@
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "hand_payment_named_lines_amount": {
+          "name": "hand_payment_named_lines_amount",
+          "value": "\"hand_payment_named_lines\".\"amount_cents\" > 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.ledger_lines": {

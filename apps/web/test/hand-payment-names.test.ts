@@ -2,7 +2,7 @@ import { addDays, todayInTimeZone } from "@fleetapp/core";
 import { activityLog, handPaymentNamedLines, payments } from "@fleetapp/db/schema";
 import { connectAs, type TestConnection } from "@fleetapp/db/testing";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import type { ActingUser } from "../src/lib/acting-user";
@@ -158,6 +158,20 @@ describe("a hand payment that says what it is for", () => {
     return loadRentalOwingLines(web.db, owner.operatorId, rentalId, today());
   }
 
+  /** What the rental's payments kept of the lines they named: how much for each, oldest payment first. */
+  async function keptWithPayments(rentalId: string) {
+    return withTenant(web.db, actor.operatorId, (tx) =>
+      tx
+        .select({
+          namedLineId: handPaymentNamedLines.namedLineId,
+          amountCents: handPaymentNamedLines.amountCents,
+        })
+        .from(handPaymentNamedLines)
+        .where(eq(handPaymentNamedLines.rentalId, rentalId))
+        .orderBy(asc(handPaymentNamedLines.createdAt), asc(handPaymentNamedLines.amountCents)),
+    );
+  }
+
   async function lineCount(rentalId: string) {
     return (await loadRentalLedger(web.db, actor.operatorId, rentalId)).lines.length;
   }
@@ -240,6 +254,12 @@ describe("a hand payment that says what it is for", () => {
     // $100.00 for the $60.00 left: the other $40.00 pays the oldest charge, the week.
     await payCash(rentalId, 100_00, [newerTollId]);
     expect(await owingLines(rentalId)).toMatchObject([{ owingCents: RENT_CENTS - 40_00 }]);
+    // Kept with each payment: what it paid of each line, and nothing for the $40.00 that named none.
+    expect(await keptWithPayments(rentalId)).toEqual([
+      { namedLineId: newerTollId, amountCents: 20_00 },
+      { namedLineId: olderTollId, amountCents: TOLL_CENTS },
+      { namedLineId: newerTollId, amountCents: 60_00 },
+    ]);
     await runDebits();
     expect(await debitsOf(rentalId, "pending")).toMatchObject([
       { amountCents: RENT_CENTS - 40_00 },
@@ -278,6 +298,9 @@ describe("a hand payment that says what it is for", () => {
 
     const payment = paid.ledger.lines.find((line) => line.id === paid.lineId)!;
     expect(payment.namedLines).toMatchObject([{ id: tollId, description: "A toll" }]);
+    expect(await keptWithPayments(rentalId)).toEqual([
+      { namedLineId: tollId, amountCents: TOLL_CENTS },
+    ]);
     expect(paidForText(payment)).toMatch(/^A toll, \d/);
     const others = paid.ledger.lines.filter((line) => line.id !== paid.lineId);
     expect(others.every((line) => line.namedLines.length === 0)).toBe(true);
@@ -293,6 +316,27 @@ describe("a hand payment that says what it is for", () => {
       gstCents: 0,
       namedLineIds: [tollId],
     });
+  });
+
+  it("keeps nothing for a ticked line its money did not reach, and says only what it paid", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    const olderTollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    const newerTollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    const paid = await payCash(rentalId, 50_00, [olderTollId, newerTollId]);
+    if (paid.status !== "saved") {
+      throw new Error(paid.status);
+    }
+
+    expect(await keptWithPayments(rentalId)).toEqual([
+      { namedLineId: olderTollId, amountCents: 50_00 },
+    ]);
+    const payment = paid.ledger.lines.find((line) => line.id === paid.lineId)!;
+    expect(payment.namedLines.map((line) => line.id)).toEqual([olderTollId]);
+    expect(await owingLines(rentalId)).toMatchObject([
+      { owingCents: RENT_CENTS },
+      { lineId: olderTollId, owingCents: TOLL_CENTS - 50_00 },
+      { lineId: newerTollId, owingCents: TOLL_CENTS },
+    ]);
   });
 
   it("refuses a line that is not owing on this rental, and saves nothing", async () => {

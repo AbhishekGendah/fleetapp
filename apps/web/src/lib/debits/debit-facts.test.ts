@@ -26,8 +26,6 @@ function line(
     reversesId: null,
     periodStartsAt: null,
     isCorrection: false,
-    // Entered on the day it counts from, unless a test says otherwise.
-    createdAt: new Date(`${effectiveOn}T00:00:00Z`),
   };
 }
 

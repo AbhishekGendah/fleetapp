@@ -53,8 +53,6 @@ export function inRentalScope(rentalId: PgColumn, scope: RentalScope): SQL | und
 export interface DebitLedgerLine extends DatedLedgerLine {
   periodStartsAt: Date | null;
   isCorrection: boolean;
-  /** When the line was entered, which can be after the day it counts from. */
-  createdAt: Date;
 }
 
 /** One part of a debit: the charge it is recorded against, what was asked for it, and what came of the debit. */
@@ -86,10 +84,11 @@ interface Dispute {
   wonLineId: string | null;
 }
 
-/** A line a payment entered by hand said it was for. */
+/** A line a payment entered by hand said it was for, and how much of the payment was counted against it when it was saved. */
 interface NamedByHand {
   paymentLineId: string;
   namedLineId: string;
+  amountCents: number;
 }
 
 export interface RentalDebitFacts {
@@ -126,7 +125,6 @@ function selectLines(tx: AnyTransaction, operatorId: string, scope: RentalScope)
       effectiveOn: ledgerLines.effectiveOn,
       periodStartsAt: ledgerLines.periodStartsAt,
       isCorrection: ledgerLines.isCorrection,
-      createdAt: ledgerLines.createdAt,
     })
     .from(ledgerLines)
     .where(and(eq(ledgerLines.operatorId, operatorId), inRentalScope(ledgerLines.rentalId, scope)))
@@ -225,13 +223,14 @@ function selectDisputes(tx: AnyTransaction, operatorId: string, scope: RentalSco
     );
 }
 
-/** What the rentals' hand payments said they were for: one row per line named. */
+/** What the rentals' hand payments said they were for: one row per line paid, with how much. */
 function selectNamedByHand(tx: AnyTransaction, operatorId: string, scope: RentalScope) {
   return tx
     .select({
       rentalId: handPaymentNamedLines.rentalId,
       paymentLineId: handPaymentNamedLines.paymentLineId,
       namedLineId: handPaymentNamedLines.namedLineId,
+      amountCents: handPaymentNamedLines.amountCents,
     })
     .from(handPaymentNamedLines)
     .where(
@@ -352,9 +351,9 @@ function sharesByPaymentLine(
  * week's own corrections downward (for that week), and what a won dispute
  * gave back (for the line that had taken it away, so it never reads as
  * paying off an older charge), and a payment entered by hand that said
- * what it was for (for the lines it named, counted after everything else:
- * `handDirectedMoneyOf`). Everything else, hand money that named nothing
- * and other credits, pays the oldest charges first.
+ * what it was for (for each line it named, the amount kept with it when it
+ * was saved: `handDirectedMoneyOf`). Everything else, hand money that
+ * named nothing and other credits, pays the oldest charges first.
  */
 export function directedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
   const chargeIdsOf = chargeGroupsOf(facts.lines);

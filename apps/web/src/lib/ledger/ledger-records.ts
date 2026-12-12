@@ -21,7 +21,7 @@ import { recordUserChange, type ActingUser } from "../acting-user";
 import { selectRentalDebitFacts } from "../debits/debit-facts";
 import { collectionChoicesFor, recordDebitPlan } from "../debits/debit-plans";
 import type { DebitCollection } from "../debits/debit-plan-input";
-import { canAllBeNamed } from "../debits/owing-lines";
+import { paidPartsOf, type PaidPart } from "../debits/owing-lines";
 import type { ManualPaymentInput } from "../money/manual-payment-input";
 import { usableChargeType } from "./charge-types";
 import type { ChargeInput, ReversalInput } from "./ledger-input";
@@ -88,7 +88,7 @@ function withOpenRental(
   });
 }
 
-/** A line as the log keeps it; a payment that said what it was for lists those lines' IDs. */
+/** A line as the log keeps it; a payment that said what it was for lists the IDs of the lines it paid. */
 interface LoggedLine {
   id: string;
   kind: string;
@@ -110,23 +110,26 @@ function logLine(tx: AnyTransaction, actor: ActingUser, line: LoggedLine): Promi
 
 /**
  * Adds the line, logs it and gives back the rental's ledger after it. A
- * payment that says what it is for (`namedLineIds`) has that kept with it
- * in the same step: the database takes it only as the payment is entered.
+ * payment that says what it is for (`paidParts`: each line it pays, and how
+ * much) has that kept with it in the same step: the database takes it only
+ * as the payment is entered.
  */
 async function insertLine(
   tx: AnyTransaction,
   actor: ActingUser,
   values: typeof ledgerLines.$inferInsert,
-  namedLineIds: readonly string[] = [],
+  paidParts: readonly PaidPart[] = [],
 ): Promise<LedgerChangeResult> {
   const [line] = await tx.insert(ledgerLines).values(values).returning({ id: ledgerLines.id });
-  if (namedLineIds.length > 0) {
+  const namedLineIds = paidParts.map((part) => part.lineId);
+  if (paidParts.length > 0) {
     await tx.insert(handPaymentNamedLines).values(
-      namedLineIds.map((namedLineId) => ({
+      paidParts.map((part) => ({
         operatorId: values.operatorId,
         rentalId: values.rentalId,
         paymentLineId: line!.id,
-        namedLineId,
+        namedLineId: part.lineId,
+        amountCents: part.amountCents,
       })),
     );
   }
@@ -236,29 +239,33 @@ async function insertChargeLine(
 export type RentalPayment = ManualPaymentInput & { namedLineIds?: readonly string[] };
 
 /**
- * Whether each of these lines is owing on the rental now, read under the
- * rental's lock. The IDs come from a form, so they count for nothing until
- * found among this business's own lines of this rental (rule 1); one with
- * nothing left owing since the form was opened (paid, or reversed) is
- * refused, never quietly dropped.
+ * How the payment's money is counted against the lines it says it is for,
+ * read under the rental's lock; null when one of them is not owing. The
+ * IDs come from a form, so they count for nothing until found among this
+ * business's own lines of this rental (rule 1); one with nothing left owing
+ * since the form was opened (paid, or reversed) is refused, never quietly
+ * dropped.
  */
-async function areStillOwing(
+async function paidPartsFor(
   tx: AnyTransaction,
   operatorId: string,
   rentalId: string,
-  lineIds: readonly string[],
-): Promise<boolean> {
-  if (lineIds.length === 0) {
-    return true;
+  input: RentalPayment,
+): Promise<PaidPart[] | null> {
+  const namedLineIds = [...new Set(input.namedLineIds ?? [])];
+  if (namedLineIds.length === 0) {
+    return [];
   }
-  return canAllBeNamed(await selectRentalDebitFacts(tx, operatorId, rentalId), lineIds);
+  const facts = await selectRentalDebitFacts(tx, operatorId, rentalId);
+  return paidPartsOf(facts, namedLineIds, input.amountCents);
 }
 
 /**
  * Records a payment received by hand (cash or bank transfer). It carries no
  * GST of its own. It may say which owing lines it is for
- * (docs/plans/hand-payment-names-its-charge.md): its money then pays those
- * first; otherwise, and for what they cannot take, the oldest charge first.
+ * (docs/plans/hand-payment-names-its-charge.md): how much of it pays each
+ * is worked out here, once, and kept with it; otherwise, and for what is
+ * left after them, its money pays the oldest charge first.
  */
 export async function recordPayment(
   database: AnyDatabase,
@@ -266,9 +273,9 @@ export async function recordPayment(
   rentalId: string,
   input: RentalPayment,
 ): Promise<LedgerChangeResult> {
-  const namedLineIds = [...new Set(input.namedLineIds ?? [])];
   return withOpenRental(database, actor.operatorId, rentalId, async (tx) => {
-    if (!(await areStillOwing(tx, actor.operatorId, rentalId, namedLineIds))) {
+    const paidParts = await paidPartsFor(tx, actor.operatorId, rentalId, input);
+    if (paidParts === null) {
       return { status: "not_owing" };
     }
     return insertLine(
@@ -286,7 +293,7 @@ export async function recordPayment(
         reference: input.reference,
         createdByUserId: actor.userId,
       },
-      namedLineIds,
+      paidParts,
     );
   });
 }

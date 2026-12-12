@@ -21,6 +21,8 @@ const CHECK_VIOLATION = "23514";
 const UNIQUE_VIOLATION = "23505";
 const FOREIGN_KEY_VIOLATION = "23503";
 const TOLL_CENTS = 80_00;
+/** What a payment says went to each line it names, unless a test says otherwise. */
+const PART_CENTS = 20_00;
 
 type LineValues = Partial<typeof schema.ledgerLines.$inferInsert>;
 
@@ -75,18 +77,27 @@ describe("what a hand payment was for", () => {
     };
   }
 
-  function nameLine(tx: AnyTransaction, paymentLineId: string, namedLineId: string) {
+  function nameLine(
+    tx: AnyTransaction,
+    paymentLineId: string,
+    namedLineId: string,
+    amountCents = PART_CENTS,
+  ) {
     return tx
       .insert(schema.handPaymentNamedLines)
-      .values({ operatorId: operatorAId, rentalId, paymentLineId, namedLineId });
+      .values({ operatorId: operatorAId, rentalId, paymentLineId, namedLineId, amountCents });
   }
 
   /** A payment entered now that says it is for these lines, as the app does it: all at once. */
-  function payFor(namedLineIds: readonly string[], values: LineValues = {}): Promise<string> {
+  function payFor(
+    namedLineIds: readonly string[],
+    values: LineValues = {},
+    partCents = PART_CENTS,
+  ): Promise<string> {
     return asA(async (tx) => {
       const paymentLineId = await insertLine(tx, handPaymentValues(values));
       for (const namedLineId of namedLineIds) {
-        await nameLine(tx, paymentLineId, namedLineId);
+        await nameLine(tx, paymentLineId, namedLineId, partCents);
       }
       return paymentLineId;
     });
@@ -139,12 +150,34 @@ describe("what a hand payment was for", () => {
     const paymentLineId = await payFor([tollId, handedBackId]);
     const rows = await asA((tx) =>
       tx
-        .select({ namedLineId: schema.handPaymentNamedLines.namedLineId })
+        .select({
+          namedLineId: schema.handPaymentNamedLines.namedLineId,
+          amountCents: schema.handPaymentNamedLines.amountCents,
+        })
         .from(schema.handPaymentNamedLines)
         .where(eq(schema.handPaymentNamedLines.paymentLineId, paymentLineId)),
     );
     expect(rows.map((row) => row.namedLineId).sort()).toEqual([tollId, handedBackId].sort());
+    expect(rows.map((row) => row.amountCents)).toEqual([PART_CENTS, PART_CENTS]);
     expect(await postgresErrorCodeOf(payFor([tollId, tollId]))).toBe(UNIQUE_VIOLATION);
+  });
+
+  it("keeps how much went to each line: more than nothing, and never more in all than the payment", async () => {
+    const tollId = await addLine();
+    const otherTollId = await addLine();
+    const half = TOLL_CENTS / 2;
+
+    // The whole payment, split between two lines, is allowed; a cent more is not.
+    await payFor([tollId, otherTollId], {}, half);
+    expect(await postgresErrorCodeOf(payFor([tollId], {}, TOLL_CENTS + 1))).toBe(CHECK_VIOLATION);
+    const tooMuchBetweenThem = asA(async (tx) => {
+      const paymentLineId = await insertLine(tx, handPaymentValues());
+      await nameLine(tx, paymentLineId, tollId, half);
+      await nameLine(tx, paymentLineId, otherTollId, half + 1);
+    });
+    expect(await postgresErrorCodeOf(tooMuchBetweenThem)).toBe(CHECK_VIOLATION);
+    expect(await postgresErrorCodeOf(payFor([tollId], {}, 0))).toBe(CHECK_VIOLATION);
+    expect(await postgresErrorCodeOf(payFor([tollId], {}, -PART_CENTS))).toBe(CHECK_VIOLATION);
   });
 
   it("refuses to say it afterwards: what a payment was for is fixed when it is entered", async () => {
@@ -283,9 +316,13 @@ describe("what a hand payment was for", () => {
     const otherTollId = await addLine();
     const addedByB = (operatorId: string) =>
       withTenant(web.db, operatorBId, (tx) =>
-        tx
-          .insert(schema.handPaymentNamedLines)
-          .values({ operatorId, rentalId, paymentLineId, namedLineId: otherTollId }),
+        tx.insert(schema.handPaymentNamedLines).values({
+          operatorId,
+          rentalId,
+          paymentLineId,
+          namedLineId: otherTollId,
+          amountCents: PART_CENTS,
+        }),
       );
     expect(await postgresErrorCodeOf(addedByB(operatorAId))).toBe(
       POSTGRES_ERROR_CODES.insufficientPrivilege,

@@ -1,8 +1,10 @@
 -- What a payment entered by hand was for
--- (docs/plans/hand-payment-names-its-charge.md): one row per line the
--- business ticked on "Record a payment". That payment's money pays those
--- lines first; a payment with no rows pays the oldest charge first, as
--- before. No amounts: the ledger stays the only record of money.
+-- (docs/plans/hand-payment-names-its-charge.md): one row per line it paid
+-- of those the business ticked on "Record a payment", with how much of the
+-- payment was counted against that line when it was saved. That much pays
+-- that line; the rest, and a payment with no rows, pays the oldest charge
+-- first, as before. The ledger stays the record of the money itself: a
+-- payment's parts never add up to more than it.
 
 CREATE TABLE "hand_payment_named_lines" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
@@ -10,8 +12,10 @@ CREATE TABLE "hand_payment_named_lines" (
 	"rental_id" uuid NOT NULL,
 	"payment_line_id" uuid NOT NULL,
 	"named_line_id" uuid NOT NULL,
+	"amount_cents" integer NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "hand_payment_named_lines_once" UNIQUE("payment_line_id","named_line_id")
+	CONSTRAINT "hand_payment_named_lines_once" UNIQUE("payment_line_id","named_line_id"),
+	CONSTRAINT "hand_payment_named_lines_amount" CHECK ("hand_payment_named_lines"."amount_cents" > 0)
 );
 --> statement-breakpoint
 ALTER TABLE "hand_payment_named_lines" ADD CONSTRAINT "hand_payment_named_lines_operator_id_operators_id_fk" FOREIGN KEY ("operator_id") REFERENCES "public"."operators"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -23,7 +27,8 @@ CREATE INDEX "hand_payment_named_lines_rental_idx" ON "hand_payment_named_lines"
 -- Only a payment a person entered can say what it was for (money from
 -- Stripe is already tied to its debit's charges), only when it is entered
 -- (the receipt says what it was for, and stays true), and only for a line
--- that can be owing: a charge, or money handed back.
+-- that can be owing: a charge, or money handed back. Its parts never add
+-- up to more than the payment itself.
 CREATE FUNCTION "app"."check_hand_payment_named_line"() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, public, pg_temp
@@ -38,6 +43,15 @@ BEGIN
     SELECT 1 FROM "ledger_lines" WHERE "id" = NEW.named_line_id AND "kind" IN ('charge', 'refund')
   ) THEN
     RAISE EXCEPTION 'a hand payment names what it is for as it is entered'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF (
+    SELECT sum("amount_cents") FROM "hand_payment_named_lines"
+      WHERE "payment_line_id" = NEW.payment_line_id
+  ) > (
+    SELECT "amount_cents" FROM "ledger_lines" WHERE "id" = NEW.payment_line_id
+  ) THEN
+    RAISE EXCEPTION 'what a hand payment is for adds up to more than the payment'
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NULL;

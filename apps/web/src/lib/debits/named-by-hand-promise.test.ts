@@ -4,27 +4,34 @@ import { describe, expect, it } from "vitest";
 
 import {
   chargeGroupsOf,
+  chargeRoomOf,
   owingByCharge,
   standingDirectedMoneyOf,
   type DebitLedgerLine,
   type RentalDebitFacts,
 } from "./debit-facts";
-import { owingLinesOf } from "./owing-lines";
+import { owingLinesOf, paidPartsOf } from "./owing-lines";
 
 /**
  * What "Record a payment" promises (docs/plans/hand-payment-names-its-charge.md),
  * checked over many made-up ledgers: the money pays the lines the business
  * ticked, as the list showed them, the oldest ticked line first; what they
- * cannot take pays the oldest charge; every other line is left as it was.
- * The ledgers have earlier money that part-paid a ticked line, weeks with
- * corrections, a debit the bank took back, and several named payments.
+ * cannot take pays the oldest charge; every other line is left as it was;
+ * and what it paid stays paid whatever is entered afterwards. The ledgers
+ * have earlier money that part-paid a ticked line, weeks with corrections,
+ * debits the bank took back, several named payments, and between them more
+ * cash, new charges, corrections, debits and lost disputes.
  */
 
 const DAYS = ["2026-11-20", "2026-11-24", "2026-11-27", "2026-12-01", "2026-12-04"] as const;
 const WEEKS = [new Date("2026-11-20T00:00:00Z"), new Date("2026-11-27T00:00:00Z")] as const;
 const TEN_DOLLARS = 10_00;
 const MOST_LINES = 7;
-const MOST_PAYMENTS = 3;
+const MOST_STEPS = 6;
+/** Steps are dated one a day from here, after every line the ledger starts with. */
+const FIRST_STEP_DAY = 11;
+const LOST_LINE_PREFIX = "taken-back";
+
 /** One made-up line: what it is, the day it counts from, and its size in tens of dollars. */
 type LineKind = "one_off" | "week" | "week_more" | "week_less" | "cash" | "credit";
 
@@ -42,15 +49,33 @@ interface MadeUpDispute {
   isInFull: boolean;
 }
 
-/** One payment by hand: which listed lines are ticked (by their place), and how much it pays against what the list showed. */
-interface MadeUpPayment {
+/**
+ * One thing entered after the ledger's first lines. `ticked`: a payment by
+ * hand for the listed lines ticked (by their place), paying what the list
+ * showed, less or more. `cash`: a payment that ticks nothing. `charge` and
+ * `correction`: a new one-off charge, or more charged for a week. `debit`:
+ * a debit clears for one owing charge, sized as the debit run sizes it.
+ * `lost`: the bank takes the latest such debit back.
+ */
+interface MadeUpStep {
+  what: "ticked" | "cash" | "charge" | "correction" | "debit" | "lost";
   ticks: boolean[];
   pays: "exactly" | "less" | "more";
+  pick: number;
   tens: number;
 }
 
-const madeUpLine: fc.Arbitrary<MadeUpLine> = fc.record({
-  what: fc.constantFrom<LineKind>(
+const kindsOf = <Kind extends string>(...kinds: Kind[]): fc.Arbitrary<Kind> =>
+  fc.constantFrom(...kinds);
+const madeUpLineOf = (what: fc.Arbitrary<LineKind>): fc.Arbitrary<MadeUpLine> =>
+  fc.record({
+    what,
+    day: fc.nat(DAYS.length - 1),
+    week: fc.nat(WEEKS.length - 1),
+    tens: fc.integer({ min: 1, max: 8 }),
+  });
+const anyLine = madeUpLineOf(
+  kindsOf<LineKind>(
     "one_off",
     "one_off",
     "one_off",
@@ -62,28 +87,30 @@ const madeUpLine: fc.Arbitrary<MadeUpLine> = fc.record({
     "cash",
     "credit",
   ),
-  day: fc.nat(DAYS.length - 1),
-  week: fc.nat(WEEKS.length - 1),
-  tens: fc.integer({ min: 1, max: 8 }),
-});
+);
+const chargeLine = madeUpLineOf(kindsOf<LineKind>("one_off", "week", "week", "week_more"));
 const madeUpDispute: fc.Arbitrary<MadeUpDispute> = fc.record({
   first: fc.nat(MOST_LINES),
   second: fc.nat(MOST_LINES),
   isInFull: fc.boolean(),
 });
-const madeUpPayment: fc.Arbitrary<MadeUpPayment> = fc.record({
-  ticks: fc.array(fc.boolean(), { minLength: MOST_LINES, maxLength: MOST_LINES }),
-  pays: fc.constantFrom<MadeUpPayment["pays"]>("exactly", "exactly", "less", "more"),
-  tens: fc.integer({ min: 1, max: 3 }),
-});
+const madeUpStepOf = (what: fc.Arbitrary<MadeUpStep["what"]>): fc.Arbitrary<MadeUpStep> =>
+  fc.record({
+    what,
+    ticks: fc.array(fc.boolean(), { minLength: MOST_LINES, maxLength: MOST_LINES }),
+    pays: kindsOf<MadeUpStep["pays"]>("exactly", "exactly", "less", "more"),
+    pick: fc.nat(MOST_LINES),
+    tens: fc.integer({ min: 1, max: 3 }),
+  });
+const stepsOf = (...kinds: MadeUpStep["what"][]): fc.Arbitrary<MadeUpStep[]> =>
+  fc.array(madeUpStepOf(kindsOf(...kinds)), { minLength: 1, maxLength: MOST_STEPS });
 
 function ledgerLine(
   id: string,
   kind: DebitLedgerLine["kind"],
   amountCents: number,
   effectiveOn: string,
-  enteredAt: number,
-  week: Date | null = null,
+  changes: Partial<DebitLedgerLine> = {},
 ): DebitLedgerLine {
   return {
     id,
@@ -91,47 +118,70 @@ function ledgerLine(
     amountCents,
     effectiveOn,
     reversesId: null,
-    periodStartsAt: week,
+    periodStartsAt: null,
     isCorrection: false,
-    createdAt: new Date(enteredAt),
+    ...changes,
   };
 }
 
 function lineOf(made: MadeUpLine, index: number): DebitLedgerLine {
   const cents = made.tens * TEN_DOLLARS;
   const day = DAYS[made.day] ?? DAYS[0];
-  const week = WEEKS[made.week] ?? WEEKS[0];
+  const periodStartsAt = WEEKS[made.week] ?? WEEKS[0];
   const id = `line-${index}`;
   switch (made.what) {
     case "one_off":
-      return ledgerLine(id, "charge", cents, day, index);
+      return ledgerLine(id, "charge", cents, day);
     case "week":
-      return ledgerLine(id, "charge", cents, day, index, week);
+      return ledgerLine(id, "charge", cents, day, { periodStartsAt });
     case "week_more":
-      return { ...ledgerLine(id, "charge", cents, day, index, week), isCorrection: true };
+      return ledgerLine(id, "charge", cents, day, { periodStartsAt, isCorrection: true });
     case "week_less":
-      return { ...ledgerLine(id, "credit", TEN_DOLLARS, day, index, week), isCorrection: true };
+      return ledgerLine(id, "credit", TEN_DOLLARS, day, { periodStartsAt, isCorrection: true });
     case "cash":
-      return ledgerLine(id, "payment", cents, day, index);
+      return ledgerLine(id, "payment", cents, day);
     case "credit":
-      return ledgerLine(id, "credit", cents, day, index);
+      return ledgerLine(id, "credit", cents, day);
   }
 }
 
-/** The lines as the database gives them: by the day each counts from, then in the order entered. */
-function inLedgerOrder(lines: readonly DebitLedgerLine[]): DebitLedgerLine[] {
-  return [...lines].sort(
-    (first, second) =>
-      first.effectiveOn.localeCompare(second.effectiveOn) ||
-      first.createdAt.getTime() - second.createdAt.getTime(),
-  );
+/** The rental once these lines are entered too, as the database gives them: by the day each counts from, then as entered. */
+function entered(facts: RentalDebitFacts, ...lines: DebitLedgerLine[]): RentalDebitFacts {
+  return {
+    ...facts,
+    lines: [...facts.lines, ...lines].sort((first, second) =>
+      first.effectiveOn.localeCompare(second.effectiveOn),
+    ),
+  };
 }
 
-const NO_DEBITS = { parts: [], clearedParts: [], disputes: [], namedByHand: [] };
+const NO_FACTS: RentalDebitFacts = {
+  lines: [],
+  parts: [],
+  clearedParts: [],
+  disputes: [],
+  namedByHand: [],
+};
+const isMainCharge = (line: DebitLedgerLine): boolean =>
+  line.kind === "charge" && !line.isCorrection;
+
+/** The rental once the bank has taken this debit back. */
+function withDebitLost(
+  facts: RentalDebitFacts,
+  paymentLineId: string,
+  day: string,
+): RentalDebitFacts {
+  const debitCents = facts.lines.find((line) => line.id === paymentLineId)?.amountCents ?? 0;
+  const lostLineId = `${LOST_LINE_PREFIX}-${paymentLineId}`;
+  return {
+    ...entered(facts, ledgerLine(lostLineId, "refund", debitCents, day)),
+    disputes: [...facts.disputes, { lostLineId, paymentLineId, wonLineId: null }],
+  };
+}
 
 /** The ledger with a debit that had collected for one or two of its charges, taken back by the bank. */
-function withDisputedDebit(lines: DebitLedgerLine[], made: MadeUpDispute): RentalDebitFacts {
-  const charges = lines.filter((line) => line.kind === "charge" && !line.isCorrection);
+function withDisputedDebit(facts: RentalDebitFacts, made: MadeUpDispute): RentalDebitFacts {
+  const charges = facts.lines.filter(isMainCharge);
   const picked = [
     ...new Set([charges[made.first % charges.length], charges[made.second % charges.length]]),
   ].flatMap((charge) => (charge ? [charge] : []));
@@ -142,22 +192,16 @@ function withDisputedDebit(lines: DebitLedgerLine[], made: MadeUpDispute): Renta
     amountCents: made.isInFull ? charge.amountCents : charge.amountCents / 2,
   }));
   const debitCents = clearedParts.reduce((total, part) => total + part.amountCents, 0);
-  return {
-    ...NO_DEBITS,
-    lines: [
-      ...lines,
-      ledgerLine("paid", "payment", debitCents, "2026-12-09", MOST_LINES + 1),
-      ledgerLine("taken-back", "refund", debitCents, "2026-12-10", MOST_LINES + 2),
-    ],
+  const debited = {
+    ...entered(facts, ledgerLine("paid", "payment", debitCents, "2026-12-09")),
     clearedParts,
-    disputes: [{ lostLineId: "taken-back", paymentLineId: "paid", wonLineId: null }],
   };
+  return withDebitLost(debited, "paid", "2026-12-10");
 }
 
 function ledgerOf(made: readonly MadeUpLine[], dispute: MadeUpDispute | null): RentalDebitFacts {
-  const lines = inLedgerOrder(made.map(lineOf));
-  const hasCharge = lines.some((line) => line.kind === "charge" && !line.isCorrection);
-  return dispute && hasCharge ? withDisputedDebit(lines, dispute) : { ...NO_DEBITS, lines };
+  const facts = entered(NO_FACTS, ...made.map(lineOf));
+  return dispute && facts.lines.some(isMainCharge) ? withDisputedDebit(facts, dispute) : facts;
 }
 
 const standingOf = (facts: RentalDebitFacts): OwingCharge[] =>
@@ -166,12 +210,43 @@ const centsById = (owing: readonly OwingCharge[]): Record<string, number> =>
   Object.fromEntries(owing.map((charge) => [charge.id, charge.owingCents]));
 const totalOf = (owing: readonly OwingCharge[]): number =>
   owing.reduce((total, charge) => total + charge.owingCents, 0);
+const isLostLine = (lineId: string): boolean => lineId.startsWith(LOST_LINE_PREFIX);
+
+/** Both readings of a rental: the business's standing (the list, Overdue), and the debit run's. */
+interface Readings {
+  standing: Record<string, number>;
+  run: Record<string, number>;
+}
+
+function readingsOf(facts: RentalDebitFacts): Readings {
+  const standing = standingOf(facts);
+  const run = owingByCharge(facts);
+
+  // Whatever is counted against whatever, the same money is owing in all.
+  expect(totalOf(run)).toBe(totalOf(standing));
+  return { standing: centsById(standing), run: centsById(run) };
+}
+
+/**
+ * What is known while the steps are entered: the rental, and the lines a
+ * ticked payment paid in full. Where the ledger has money that named
+ * nothing, that money pays the oldest charge first, so more charged for a
+ * rent week can draw it back from a line it had part-paid: then only what
+ * the ticked payment itself paid of a line is sure to stay.
+ */
+interface Entered {
+  facts: RentalDebitFacts;
+  hasOldestFirstMoney: boolean;
+  paidInStanding: Set<string>;
+  paidInRun: Set<string>;
+  latestDebitLineId: string | null;
+}
 
 /** The payment as the form would send it: the ticked lines of the list, and what it pays. */
-function paymentFor(
+function tickedPaymentOf(
   facts: RentalDebitFacts,
-  made: MadeUpPayment,
-): { tickedIds: string[]; cents: number; listedCents: number } | null {
+  made: MadeUpStep,
+): { tickedIds: string[]; memberIds: string[]; cents: number; listedCents: number } | null {
   const list = owingLinesOf(facts);
   const first = list[0];
   if (!first) {
@@ -181,17 +256,21 @@ function paymentFor(
   const ticked = picked.length > 0 ? picked : [first];
   const listedCents = ticked.reduce((total, owing) => total + owing.owingCents, 0);
   const change = { exactly: 0, less: -made.tens, more: made.tens }[made.pays] * TEN_DOLLARS;
+  // Paying less than nothing is not a payment: then it pays what the list showed.
+  const cents = listedCents + change > 0 ? listedCents + change : listedCents;
   return {
-    tickedIds: ticked.map((owing) => owing.lineId),
-    cents: Math.max(TEN_DOLLARS, listedCents + change),
+    // Sent in the opposite order to the list: the order of the ticks must not matter.
+    tickedIds: ticked.map((owing) => owing.lineId).reverse(),
+    memberIds: ticked.flatMap((owing) => chargeGroupsOf(facts.lines)(owing.lineId)),
+    cents,
     listedCents,
   };
 }
 
 /**
  * The promise, worked out the plain way from what was owing before: the
- * money goes down the ticked lines (each with the lines it stands for) in
- * the ledger's order, then down every line still owing, oldest first.
+ * money goes down the ticked lines as the list showed them (each with the
+ * lines it stands for), then down every line still owing, oldest first.
  */
 function promisedOwing(
   before: readonly OwingCharge[],
@@ -208,106 +287,250 @@ function promisedOwing(
   return Object.fromEntries([...left].filter(([, owing]) => owing > 0));
 }
 
-/** The facts once the payment is entered, after everything else, naming what was ticked. */
-function withPayment(
-  facts: RentalDebitFacts,
-  round: number,
-  tickedIds: readonly string[],
-  cents: number,
-): RentalDebitFacts {
-  const id = `ticked-cash-${round}`;
-  const enteredAt = facts.lines.length + MOST_LINES;
-  return {
-    ...facts,
-    lines: [...facts.lines, ledgerLine(id, "payment", cents, `2026-12-2${round}`, enteredAt)],
+/** Saves a payment for the ticked lines as saving does, and checks the promise. */
+function enterTicked(state: Entered, made: MadeUpStep, day: string): Entered {
+  const payment = tickedPaymentOf(state.facts, made);
+  const parts = payment && paidPartsOf(state.facts, payment.tickedIds, payment.cents);
+  if (!payment || !parts) {
+    expect(payment).toBeNull();
+    return state;
+  }
+  const before = { standing: standingOf(state.facts), run: centsById(owingByCharge(state.facts)) };
+  const id = `ticked-cash-${day}`;
+  const facts = {
+    ...entered(state.facts, ledgerLine(id, "payment", payment.cents, day)),
     namedByHand: [
-      ...facts.namedByHand,
-      ...tickedIds.map((namedLineId) => ({ paymentLineId: id, namedLineId })),
+      ...state.facts.namedByHand,
+      ...parts.map((part) => ({ paymentLineId: id, namedLineId: part.lineId, ...part })),
     ],
+  };
+  const after = readingsOf(facts);
+
+  // As the business sees it (the list, Overdue): exactly the promise.
+  expect(after.standing).toEqual(promisedOwing(before.standing, payment.memberIds, payment.cents));
+  // As the debit run reads it: no line owing more than before.
+  for (const [lineId, owingCents] of Object.entries(after.run)) {
+    expect(owingCents).toBeLessThanOrEqual(before.run[lineId] ?? 0);
+  }
+  if (payment.cents < payment.listedCents) {
+    return { ...state, facts };
+  }
+  return {
+    ...state,
+    facts,
+    paidInStanding: new Set([...state.paidInStanding, ...payment.memberIds]),
+    paidInRun: new Set([...state.paidInRun, ...payment.memberIds]),
   };
 }
 
-/** Once more money that names nothing comes in, a line ticked and paid in full is still paid, in both readings. */
-function checkStillPaid(facts: RentalDebitFacts, paidInFullIds: ReadonlySet<string>): void {
-  const enteredAt = facts.lines.length + MOST_LINES;
-  const later = {
-    ...facts,
-    lines: [
-      ...facts.lines,
-      ledgerLine("later-cash", "payment", 3 * TEN_DOLLARS, "2026-12-30", enteredAt),
-    ],
+/**
+ * A debit clears for one charge the run reads as owing, for no more than
+ * the run would take. A rent week is debited once, as the debit run does
+ * it (`reserveWeeklyDebit`); a one-off charge can be debited in parts.
+ */
+function enterDebit(state: Entered, made: MadeUpStep, day: string): Entered {
+  const { facts } = state;
+  const owing = owingByCharge(facts).filter((charge) => !isLostLine(charge.id));
+  const picked = owing[made.pick % Math.max(owing.length, 1)];
+  const memberIds = picked ? chargeGroupsOf(facts.lines)(picked.id) : [];
+  const charge = facts.lines.find((line) => memberIds.includes(line.id) && isMainCharge(line));
+  const isWeekDebited =
+    charge?.periodStartsAt != null &&
+    facts.clearedParts.some((part) => memberIds.includes(part.chargeId));
+  if (!charge || isWeekDebited) {
+    return state;
+  }
+  const roomCents = chargeRoomOf(facts)(charge.id).owingCents;
+  const amountCents = made.pays === "less" ? roomCents / 2 : roomCents;
+  const paymentLineId = `debit-line-${day}`;
+  const part = { paymentId: `debit-${day}`, paymentLineId, chargeId: charge.id, amountCents };
+  return {
+    ...state,
+    facts: {
+      ...entered(facts, ledgerLine(paymentLineId, "payment", amountCents, day)),
+      clearedParts: [...facts.clearedParts, part],
+    },
+    latestDebitLineId: paymentLineId,
   };
-  const standing = centsById(standingOf(later));
-  const run = centsById(owingByCharge(later));
+}
 
-  expect(totalOf(owingByCharge(later))).toBe(totalOf(standingOf(later)));
-  for (const lineId of paidInFullIds) {
-    expect(standing[lineId] ?? 0).toBe(0);
-    expect(run[lineId] ?? 0).toBe(0);
+/** The bank takes the latest debit back. What Overdue showed as paid may be owing again; the run's reading of a charge is not changed by a dispute. */
+function enterLost(state: Entered, day: string): Entered {
+  if (state.latestDebitLineId === null) {
+    return state;
+  }
+  return {
+    ...state,
+    facts: withDebitLost(state.facts, state.latestDebitLineId, day),
+    paidInStanding: new Set(),
+    latestDebitLineId: null,
+  };
+}
+
+function enterStep(state: Entered, made: MadeUpStep, day: string): Entered {
+  const cents = made.tens * TEN_DOLLARS;
+  const weeks = state.facts.lines.filter((line) => isMainCharge(line) && line.periodStartsAt);
+  const week = weeks[made.pick % Math.max(weeks.length, 1)];
+  switch (made.what) {
+    case "ticked":
+      return enterTicked(state, made, day);
+    case "cash":
+      return {
+        ...state,
+        facts: entered(state.facts, ledgerLine(`cash-${day}`, "payment", cents, day)),
+      };
+    case "charge":
+      return {
+        ...state,
+        facts: entered(state.facts, ledgerLine(`charge-${day}`, "charge", cents, day)),
+      };
+    case "correction": {
+      const more = { periodStartsAt: week?.periodStartsAt ?? null, isCorrection: true };
+      const line = ledgerLine(`more-${day}`, "charge", cents, day, more);
+      const isStillPaid = !state.hasOldestFirstMoney;
+      return {
+        ...state,
+        facts: week ? entered(state.facts, line) : state.facts,
+        paidInStanding: isStillPaid ? state.paidInStanding : new Set(),
+        paidInRun: isStillPaid ? state.paidInRun : new Set(),
+      };
+    }
+    case "debit":
+      return enterDebit(state, made, day);
+    case "lost":
+      return enterLost(state, day);
   }
 }
 
-/** Enters the payments one after another, checking the promise after each. */
-function checkPayments(start: RentalDebitFacts, payments: readonly MadeUpPayment[]): void {
-  let facts = start;
-  const paidInFullIds = new Set<string>();
-  payments.forEach((made, round) => {
-    const payment = paymentFor(facts, made);
-    if (!payment) {
-      return;
-    }
-    const before = { standing: standingOf(facts), run: owingByCharge(facts) };
-    const position = new Map(facts.lines.map((line, index) => [line.id, index]));
-    const tickedMemberIds = [...payment.tickedIds]
-      .sort((first, second) => (position.get(first) ?? 0) - (position.get(second) ?? 0))
-      .flatMap(chargeGroupsOf(facts.lines));
-    facts = withPayment(facts, round, payment.tickedIds, payment.cents);
-    const after = { standing: standingOf(facts), run: owingByCharge(facts) };
+/** What a step other than a ticked payment changed: the lines of the charge it touched, by how much it should change what is owing on them, and whether it was a debit taken back. */
+interface StepChange {
+  memberIds: string[];
+  owingChangeCents: number;
+  isLost: boolean;
+}
 
-    // As the business sees it (the list, Overdue): exactly the promise.
-    expect(centsById(after.standing)).toEqual(
-      promisedOwing(before.standing, tickedMemberIds, payment.cents),
-    );
-    // As the debit run reads it: the same total, and no line owing more than before.
-    expect(totalOf(after.run)).toBe(totalOf(after.standing));
-    const runBefore = centsById(before.run);
-    for (const charge of after.run) {
-      expect(charge.owingCents).toBeLessThanOrEqual(runBefore[charge.id] ?? 0);
-    }
-    if (start.disputes.length === 0) {
-      expect(centsById(after.run)).toEqual(centsById(after.standing));
-    }
-    // Paid what the list showed, the run has nothing left to debit for a ticked line.
-    if (payment.cents >= payment.listedCents) {
-      const runAfter = centsById(after.run);
-      for (const lineId of tickedMemberIds.filter((id) => id !== "taken-back")) {
-        expect(runAfter[lineId] ?? 0).toBe(0);
-        paidInFullIds.add(lineId);
-      }
+/** What entering a step changed, read from the rental before and after it. */
+function stepChangeOf(before: RentalDebitFacts, after: RentalDebitFacts): StepChange {
+  const heldBefore = new Set(before.lines.map((line) => line.id));
+  const added = after.lines.filter((line) => !heldBefore.has(line.id));
+  const debit = after.clearedParts[before.clearedParts.length];
+  const charge = added.find((line) => line.kind === "charge");
+  const membersOf = chargeGroupsOf(after.lines);
+  return {
+    memberIds: membersOf(debit?.chargeId ?? charge?.id ?? ""),
+    owingChangeCents: debit ? -debit.amountCents : (charge?.amountCents ?? 0),
+    isLost: after.disputes.length > before.disputes.length,
+  };
+}
+
+/**
+ * What a ticked payment paid stays paid, in each reading: a line it paid in
+ * full is still paid, and no line owes more than its amount less what the
+ * payments that named it kept for it.
+ */
+function checkStillPaid(state: Entered, readings: Readings): void {
+  for (const lineId of state.paidInStanding) {
+    expect(readings.standing[lineId] ?? 0).toBe(0);
+  }
+  for (const lineId of state.paidInRun) {
+    expect(readings.run[lineId] ?? 0).toBe(0);
+  }
+  const amountOf = new Map(state.facts.lines.map((line) => [line.id, line.amountCents]));
+  const keptFor = new Map<string, number>();
+  for (const part of state.facts.namedByHand) {
+    keptFor.set(part.namedLineId, (keptFor.get(part.namedLineId) ?? 0) + part.amountCents);
+  }
+  for (const [lineId, keptCents] of keptFor) {
+    const mostOwingCents = (amountOf.get(lineId) ?? 0) - keptCents;
+    expect(mostOwingCents).toBeGreaterThanOrEqual(0);
+    expect(readings.standing[lineId] ?? 0).toBeLessThanOrEqual(mostOwingCents);
+    expect(readings.run[lineId] ?? 0).toBeLessThanOrEqual(mostOwingCents);
+  }
+}
+
+/** Enters the steps one after another, a day apart, checking after each. */
+function checkSteps(
+  start: RentalDebitFacts,
+  steps: readonly MadeUpStep[],
+  checkStep: ((before: Readings, after: Readings, change: StepChange) => void) | null = null,
+): void {
+  let state: Entered = {
+    facts: start,
+    hasOldestFirstMoney: checkStep === null,
+    paidInStanding: new Set(),
+    paidInRun: new Set(),
+    latestDebitLineId: null,
+  };
+  steps.forEach((made, index) => {
+    const factsBefore = state.facts;
+    const before = readingsOf(factsBefore);
+    state = enterStep(state, made, `2026-12-${FIRST_STEP_DAY + index}`);
+    const after = readingsOf(state.facts);
+    checkStillPaid(state, after);
+    if (made.what !== "ticked") {
+      checkStep?.(before, after, stepChangeOf(factsBefore, state.facts));
     }
   });
-  checkStillPaid(facts, paidInFullIds);
+}
+
+/**
+ * With no money but ticked payments and debits, nothing moves ticked money
+ * onto another charge: a debit lowers what is owing on its own charge by
+ * what it took, a new charge or correction is owing in full, and every
+ * other line is left as the debit run read it.
+ */
+function checkOnlyItsOwnCharge(before: Readings, after: Readings, change: StepChange): void {
+  const { memberIds } = change;
+  const ofCharge = (owing: Record<string, number>): number =>
+    memberIds.reduce((total, lineId) => total + (owing[lineId] ?? 0), 0);
+
+  expect(ofCharge(after.run)).toBe(ofCharge(before.run) + change.owingChangeCents);
+  for (const lineId of Object.keys({ ...before.run, ...after.run })) {
+    if (!memberIds.includes(lineId) && !change.isLost) {
+      expect(after.run[lineId] ?? 0).toBe(before.run[lineId] ?? 0);
+    }
+  }
 }
 
 describe("what the tick list promises, over many made-up ledgers", () => {
-  const lines = fc.array(madeUpLine, { minLength: 2, maxLength: MOST_LINES });
-  const payments = fc.array(madeUpPayment, { minLength: 1, maxLength: MOST_PAYMENTS });
+  const lines = fc.array(anyLine, { minLength: 2, maxLength: MOST_LINES });
+  const RUNS = { numRuns: 2000 };
 
-  it("holds with nothing but charges, corrections and earlier money", () => {
+  it("holds with charges, corrections and earlier money, whatever is entered afterwards", () => {
+    const steps = stepsOf("ticked", "ticked", "cash", "charge", "correction", "debit");
+
     fc.assert(
-      fc.property(lines, payments, (made, madePayments) => {
-        checkPayments(ledgerOf(made, null), madePayments);
+      fc.property(lines, steps, (made, madeSteps) => {
+        checkSteps(ledgerOf(made, null), madeSteps);
       }),
-      { numRuns: 2000 },
+      RUNS,
     );
   });
 
-  it("holds after the bank took a debit back", () => {
+  it("holds after the bank took a debit back, before or after the payment", () => {
+    const steps = stepsOf("ticked", "ticked", "cash", "charge", "correction", "debit", "lost");
+
     fc.assert(
-      fc.property(lines, madeUpDispute, payments, (made, dispute, madePayments) => {
-        checkPayments(ledgerOf(made, dispute), madePayments);
+      fc.property(lines, fc.option(madeUpDispute), steps, (made, dispute, madeSteps) => {
+        checkSteps(ledgerOf(made, dispute), madeSteps);
       }),
-      { numRuns: 2000 },
+      RUNS,
+    );
+  });
+
+  it("never moves ticked money onto another charge, whatever is debited, charged or taken back afterwards", () => {
+    const charges = fc.array(chargeLine, { minLength: 2, maxLength: MOST_LINES });
+    const steps = stepsOf("ticked", "ticked", "charge", "correction", "debit", "lost");
+
+    fc.assert(
+      fc.property(charges, fc.option(madeUpDispute), steps, (made, dispute, madeSteps) => {
+        const exactOrLess = madeSteps.map((step) => ({
+          ...step,
+          pays: step.pays === "more" ? ("exactly" as const) : step.pays,
+        }));
+        checkSteps(ledgerOf(made, dispute), exactOrLess, checkOnlyItsOwnCharge);
+      }),
+      RUNS,
     );
   });
 });

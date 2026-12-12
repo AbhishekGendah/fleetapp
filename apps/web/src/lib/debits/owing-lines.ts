@@ -1,4 +1,4 @@
-import { owingChargesWith, type ChargeShare } from "@fleetapp/core";
+import { owingChargesWith, type ChargeShare, type OwingCharge } from "@fleetapp/core";
 
 import {
   chargeGroupsOf,
@@ -61,22 +61,71 @@ export function owingLinesOf(
 /** The kinds of line that can be owing: the only kinds a payment can name (the database refuses any other). */
 const KINDS_THAT_CAN_OWE: readonly string[] = ["charge", "refund"];
 
+/** How much of a payment is counted against one line. */
+export interface PaidPart {
+  lineId: string;
+  amountCents: number;
+}
+
 /**
- * Whether a payment can still name every one of these lines: each a charge
- * of this rental, or money handed back, with something still owing among
- * the lines it stands for. So a tick on a rent week still holds while only
- * its correction is unpaid, and a line paid in full or reversed since the
- * list was shown does not.
+ * The owing lines the ticks stand for, in the order the business was shown
+ * them: each ticked line of the list in turn, the oldest first, with the
+ * lines it stands for in the order they were entered.
  */
-export function canAllBeNamed(facts: RentalDebitFacts, lineIds: readonly string[]): boolean {
+function tickedOwingOf(
+  owing: readonly OwingCharge[],
+  tickedLineIds: readonly string[],
+  chargeIdsOf: (chargeId: string) => string[],
+): OwingCharge[] {
+  const tickedIds = new Set(tickedLineIds.flatMap(chargeIdsOf));
+  const listPlace = new Map<string, number>();
+  owing.forEach((charge, place) => {
+    for (const memberId of chargeIdsOf(charge.id)) {
+      listPlace.set(memberId, listPlace.get(memberId) ?? place);
+    }
+  });
+  return owing
+    .map((charge, place) => ({ charge, place, listPlace: listPlace.get(charge.id) ?? place }))
+    .filter(({ charge }) => tickedIds.has(charge.id))
+    .sort((first, second) => first.listPlace - second.listPlace || first.place - second.place)
+    .map(({ charge }) => charge);
+}
+
+/**
+ * How a payment's money is counted against the lines the business ticked,
+ * worked out once, as the payment is saved, from the same reading the
+ * business ticked from (`owingLinesOf`): down the ticked lines, for no more
+ * than is owing on each, until the money runs out. Kept with the payment
+ * from then on, so what it paid never shifts with what happens later. A
+ * ticked line the money did not reach gets no part; what is left of the
+ * payment after the ticked lines named nothing and pays the oldest charge
+ * first.
+ *
+ * Null when a tick cannot be named: each must be a charge of this rental,
+ * or money handed back, with something still owing among the lines it
+ * stands for. So a tick on a rent week holds while only its correction is
+ * unpaid, and a line with nothing left owing since the list was shown (paid
+ * in full, or reversed) is refused rather than quietly dropped.
+ */
+export function paidPartsOf(
+  facts: RentalDebitFacts,
+  tickedLineIds: readonly string[],
+  amountCents: number,
+): PaidPart[] | null {
   const chargeIdsOf = chargeGroupsOf(facts.lines);
   const kindOf = new Map(facts.lines.map((line) => [line.id, line.kind]));
-  const owingIds = new Set(
-    owingChargesWith(facts.lines, standingDirectedMoneyOf(facts)).map((charge) => charge.id),
-  );
-  return lineIds.every(
-    (lineId) =>
-      KINDS_THAT_CAN_OWE.includes(kindOf.get(lineId) ?? "") &&
-      chargeIdsOf(lineId).some((memberId) => owingIds.has(memberId)),
-  );
+  const owing = owingChargesWith(facts.lines, standingDirectedMoneyOf(facts));
+  const owingIds = new Set(owing.map((charge) => charge.id));
+  const canBeNamed = (lineId: string): boolean =>
+    KINDS_THAT_CAN_OWE.includes(kindOf.get(lineId) ?? "") &&
+    chargeIdsOf(lineId).some((memberId) => owingIds.has(memberId));
+  if (!tickedLineIds.every(canBeNamed)) {
+    return null;
+  }
+  let moneyLeft = amountCents;
+  return tickedOwingOf(owing, tickedLineIds, chargeIdsOf).flatMap((charge) => {
+    const part = Math.min(charge.owingCents, moneyLeft);
+    moneyLeft -= part;
+    return part > 0 ? [{ lineId: charge.id, amountCents: part }] : [];
+  });
 }

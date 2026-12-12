@@ -8,7 +8,7 @@ import {
 } from "./debit-facts";
 import { handDirectedMoneyOf } from "./named-by-hand";
 import { standingDisputesOf } from "./standing-disputes";
-import { canAllBeNamed, owingLinesOf } from "./owing-lines";
+import { owingLinesOf, paidPartsOf } from "./owing-lines";
 
 const RENT = 350_00;
 const TOLL = 80_00;
@@ -29,14 +29,49 @@ function line(
     reversesId: null,
     periodStartsAt: null,
     isCorrection: false,
-    // Entered on the day it counts from, unless a test says otherwise.
-    createdAt: new Date(`${effectiveOn}T00:00:00Z`),
     ...changes,
   };
 }
 
 function facts(changes: Partial<RentalDebitFacts>): RentalDebitFacts {
   return { lines: [], parts: [], clearedParts: [], disputes: [], namedByHand: [], ...changes };
+}
+
+/** The rental once these lines are entered too, in the order the database gives them: by the day each counts from, then as entered. */
+function entered(read: RentalDebitFacts, ...lines: DebitLedgerLine[]): RentalDebitFacts {
+  return {
+    ...read,
+    lines: [...read.lines, ...lines].sort((first, second) =>
+      first.effectiveOn.localeCompare(second.effectiveOn),
+    ),
+  };
+}
+
+/**
+ * The rental once a payment for these ticks is saved, as saving does it:
+ * what it pays of each ticked line is worked out from the rental as it
+ * stood, and kept with it.
+ */
+function paid(
+  read: RentalDebitFacts,
+  payment: DebitLedgerLine,
+  tickedLineIds: readonly string[],
+): RentalDebitFacts {
+  const parts = paidPartsOf(read, tickedLineIds, payment.amountCents);
+  if (parts === null) {
+    throw new Error("a ticked line is not owing");
+  }
+  return {
+    ...entered(read, payment),
+    namedByHand: [
+      ...read.namedByHand,
+      ...parts.map((part) => ({
+        paymentLineId: payment.id,
+        namedLineId: part.lineId,
+        amountCents: part.amountCents,
+      })),
+    ],
+  };
 }
 
 /** What each reading says is owing, line by line: the debit run's, and the business's standing (Overdue). */
@@ -53,306 +88,309 @@ function sameInBoth(read: RentalDebitFacts, owing: object): void {
   expect(bothReadings(read)).toEqual({ run: owing, standing: owing });
 }
 
-const named = (paymentLineId: string, namedLineId: string) => ({ paymentLineId, namedLineId });
+const cash = (id: string, amountCents: number, effectiveOn: string): DebitLedgerLine =>
+  line(id, "payment", amountCents, effectiveOn);
 
 /** The three examples of docs/plans/hand-payment-names-its-charge.md, each in both readings. */
 describe("the plan's examples", () => {
   it("1: cash for a toll pays the toll, not the week charged before it", () => {
-    const lines = [
-      line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT }),
-      line("toll", "charge", TOLL, "2026-12-04"),
-      line("cash", "payment", TOLL, "2026-12-04"),
-    ];
+    const owed = facts({
+      lines: [
+        line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT }),
+        line("toll", "charge", TOLL, "2026-12-04"),
+      ],
+    });
+    const payment = cash("cash", TOLL, "2026-12-04");
 
-    sameInBoth(facts({ lines }), { week: RENT - TOLL, toll: TOLL });
-    sameInBoth(facts({ lines, namedByHand: [named("cash", "toll")] }), { week: RENT });
+    sameInBoth(entered(owed, payment), { week: RENT - TOLL, toll: TOLL });
+    sameInBoth(paid(owed, payment, ["toll"]), { week: RENT });
   });
 
   it("2: cash for a new invoice leaves a split's later debits as booked", () => {
-    const lines = [
-      line("repair", "charge", 400_00, "2026-11-20"),
-      line("first-part", "payment", 100_00, "2026-11-27"),
-      line("toll", "charge", 200_00, "2026-12-02"),
-      line("cash", "payment", 200_00, "2026-12-02"),
-    ];
-    const clearedParts = [
-      { paymentId: "debit", paymentLineId: "first-part", chargeId: "repair", amountCents: 100_00 },
-    ];
-
-    sameInBoth(facts({ lines, clearedParts }), { repair: 100_00, toll: 200_00 });
-    sameInBoth(facts({ lines, clearedParts, namedByHand: [named("cash", "toll")] }), {
-      repair: 300_00,
+    const owed = facts({
+      lines: [
+        line("repair", "charge", 400_00, "2026-11-20"),
+        cash("first-part", 100_00, "2026-11-27"),
+        line("toll", "charge", 200_00, "2026-12-02"),
+      ],
+      clearedParts: [
+        {
+          paymentId: "debit",
+          paymentLineId: "first-part",
+          chargeId: "repair",
+          amountCents: 100_00,
+        },
+      ],
     });
+    const payment = cash("cash", 200_00, "2026-12-02");
+
+    sameInBoth(entered(owed, payment), { repair: 100_00, toll: 200_00 });
+    sameInBoth(paid(owed, payment, ["toll"]), { repair: 300_00 });
   });
 
   it("3: a week's debit recorded but not yet sent still has its week to take", () => {
-    const lines = [
-      line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT }),
-      line("toll", "charge", TOLL, "2026-12-04"),
-      line("cash", "payment", TOLL, "2026-12-04"),
-    ];
-    const parts = [
-      { paymentId: "debit", ledgerLineId: "week", amountCents: RENT, status: "pending" as const },
-    ];
-    const unticked = chargeRoomOf(facts({ lines, parts }))("week");
-    const ticked = chargeRoomOf(facts({ lines, parts, namedByHand: [named("cash", "toll")] }))(
-      "week",
-    );
+    const owed = facts({
+      lines: [
+        line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT }),
+        line("toll", "charge", TOLL, "2026-12-04"),
+      ],
+      parts: [
+        { paymentId: "debit", ledgerLineId: "week", amountCents: RENT, status: "pending" as const },
+      ],
+    });
+    const payment = cash("cash", TOLL, "2026-12-04");
 
     // Oldest first, the week reads as part paid, so its debit is dropped before it is sent.
-    expect(unticked).toEqual({ owingCents: RENT - TOLL, pendingCents: RENT });
-    expect(ticked).toEqual({ owingCents: RENT, pendingCents: RENT });
+    expect(chargeRoomOf(entered(owed, payment))("week")).toEqual({
+      owingCents: RENT - TOLL,
+      pendingCents: RENT,
+    });
+    expect(chargeRoomOf(paid(owed, payment, ["toll"]))("week")).toEqual({
+      owingCents: RENT,
+      pendingCents: RENT,
+    });
   });
 });
 
-describe("what a named payment's money does", () => {
+describe("what a payment pays of the lines ticked, worked out as it is saved", () => {
   const week = line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT });
+  const more = line("more", "charge", 50_00, "2026-12-06", {
+    periodStartsAt: WEEK_STARTS_AT,
+    isCorrection: true,
+  });
   const older = line("older", "charge", 100_00, "2026-11-20");
+  const toll = line("toll", "charge", TOLL, "2026-12-01");
+  const fine = line("fine", "charge", 200_00, "2026-12-02");
 
-  it("pays a week with its corrections as one thing, whichever of them was named", () => {
-    const lines = [
-      older,
-      week,
-      line("more", "charge", 50_00, "2026-12-06", {
-        periodStartsAt: WEEK_STARTS_AT,
-        isCorrection: true,
-      }),
-      line("cash", "payment", RENT + 50_00, "2026-12-07"),
-    ];
+  it("a week with its corrections as one thing, whichever of them was ticked", () => {
+    const owed = facts({ lines: [older, week, more] });
+    const read = paid(owed, cash("cash", RENT + 50_00, "2026-12-07"), ["more"]);
 
-    sameInBoth(facts({ lines, namedByHand: [named("cash", "more")] }), { older: 100_00 });
-    expect(
-      handDirectedMoneyOf(facts({ lines, namedByHand: [named("cash", "more")] }), () => [
-        "week",
-        "more",
-      ]),
-    ).toEqual([
-      {
-        lineId: "cash",
-        isCountedLast: true,
-        shares: [{ chargeIds: ["week", "more"], amountCents: 400_00 }],
-      },
+    expect(paidPartsOf(owed, ["more"], RENT + 50_00)).toEqual([
+      { lineId: "week", amountCents: RENT },
+      { lineId: "more", amountCents: 50_00 },
     ]);
+    sameInBoth(read, { older: 100_00 });
   });
 
-  it("pays the oldest named line first, in the ledger's order whatever order they were ticked in", () => {
-    const lines = [
-      older,
-      line("toll", "charge", TOLL, "2026-12-01"),
-      line("fine", "charge", 200_00, "2026-12-02"),
-      line("cash", "payment", 100_00, "2026-12-03"),
-    ];
+  it("the oldest ticked line first, whatever order they were ticked in", () => {
+    const owed = facts({ lines: [older, toll, fine] });
 
-    sameInBoth(facts({ lines, namedByHand: [named("cash", "fine"), named("cash", "toll")] }), {
+    expect(paidPartsOf(owed, ["fine", "toll"], 100_00)).toEqual([
+      { lineId: "toll", amountCents: TOLL },
+      { lineId: "fine", amountCents: 20_00 },
+    ]);
+    sameInBoth(paid(owed, cash("cash", 100_00, "2026-12-03"), ["fine", "toll"]), {
       older: 100_00,
       fine: 180_00,
     });
   });
 
-  it("sends what the named lines cannot take to the oldest charge", () => {
-    const lines = [
-      older,
-      line("toll", "charge", TOLL, "2026-12-01"),
-      line("cash", "payment", 100_00, "2026-12-03"),
-    ];
+  it("a ticked week with its correction before a ticked toll dated between them, as the list shows them", () => {
+    const between = line("between", "charge", TOLL, "2026-12-05");
+    const owed = facts({ lines: [week, between, more] });
 
-    sameInBoth(facts({ lines, namedByHand: [named("cash", "toll")] }), { older: 80_00 });
+    expect(paidPartsOf(owed, ["between", "week"], 420_00)).toEqual([
+      { lineId: "week", amountCents: RENT },
+      { lineId: "more", amountCents: 50_00 },
+      { lineId: "between", amountCents: 20_00 },
+    ]);
   });
 
-  it("is plain oldest-first money once it was reversed, or its named line was", () => {
-    const toll = line("toll", "charge", TOLL, "2026-12-01");
-    const cash = line("cash", "payment", TOLL, "2026-12-03");
-    const cashReversed = [
-      older,
-      toll,
-      cash,
-      line("undo", "reversal", TOLL, "2026-12-04", { reversesId: "cash" }),
-    ];
-    const tollReversed = [
-      older,
-      toll,
-      cash,
-      line("undo", "reversal", TOLL, "2026-12-04", { reversesId: "toll" }),
-    ];
-    const namedByHand = [named("cash", "toll")];
+  it("no part for a ticked line the money did not reach", () => {
+    const owed = facts({ lines: [toll, fine] });
 
-    sameInBoth(facts({ lines: cashReversed, namedByHand }), { older: 100_00, toll: TOLL });
-    sameInBoth(facts({ lines: tollReversed, namedByHand }), { older: 20_00 });
+    expect(paidPartsOf(owed, ["toll", "fine"], 50_00)).toEqual([
+      { lineId: "toll", amountCents: 50_00 },
+    ]);
+    sameInBoth(paid(owed, cash("cash", 50_00, "2026-12-03"), ["toll", "fine"]), {
+      toll: 30_00,
+      fine: 200_00,
+    });
+  });
+
+  it("no more than is owing on the ticked lines: the rest pays the oldest charge", () => {
+    const owed = facts({ lines: [older, toll] });
+
+    expect(paidPartsOf(owed, ["toll"], 100_00)).toEqual([{ lineId: "toll", amountCents: TOLL }]);
+    sameInBoth(paid(owed, cash("cash", 100_00, "2026-12-03"), ["toll"]), { older: 80_00 });
+  });
+
+  it("only what earlier money had left owing on a line", () => {
+    const owed = facts({ lines: [older, fine, cash("early-cash", 250_00, "2026-12-02")] });
+
+    // $250.00 paid the older charge and $150.00 of the fine: $50.00 of it is left to tick.
+    expect(paidPartsOf(owed, ["fine"], 200_00)).toEqual([{ lineId: "fine", amountCents: 50_00 }]);
+  });
+
+  it("nothing kept for a payment that ticked nothing", () => {
+    expect(paidPartsOf(facts({ lines: [older, toll] }), [], 100_00)).toEqual([]);
+  });
+});
+
+describe("what a named payment's money does afterwards", () => {
+  const older = line("older", "charge", 100_00, "2026-11-20");
+  const toll = line("toll", "charge", TOLL, "2026-12-01");
+  const owed = facts({ lines: [older, toll] });
+
+  it("is plain oldest-first money once it was reversed, or its named line was", () => {
+    const read = paid(owed, cash("cash", TOLL, "2026-12-03"), ["toll"]);
+    const undo = (reversesId: string): DebitLedgerLine =>
+      line("undo", "reversal", TOLL, "2026-12-04", { reversesId });
+
+    sameInBoth(entered(read, undo("cash")), { older: 100_00, toll: TOLL });
+    sameInBoth(entered(read, undo("toll")), { older: 20_00 });
   });
 
   it("directs nothing for a payment recorded after the lines were read", () => {
     // The named rows are read last, so they can name a payment line not held: it brings no money.
-    const lines = [older, line("toll", "charge", TOLL, "2026-12-01")];
+    const namedByHand = [{ paymentLineId: "cash-since", namedLineId: "toll", amountCents: TOLL }];
 
-    sameInBoth(facts({ lines, namedByHand: [named("cash-since", "toll")] }), {
-      older: 100_00,
-      toll: TOLL,
-    });
+    sameInBoth(facts({ lines: [older, toll], namedByHand }), { older: 100_00, toll: TOLL });
   });
 
-  it("is the same money whether one payment or two named the line", () => {
-    const lines = [
-      older,
-      line("fine", "charge", 200_00, "2026-12-02"),
-      line("cash-1", "payment", 150_00, "2026-12-03"),
-      line("cash-2", "payment", 150_00, "2026-12-04"),
-    ];
+  it("is the same money whether one payment or two paid the line", () => {
+    const fine = line("fine", "charge", 200_00, "2026-12-02");
+    const first = paid(facts({ lines: [older, fine] }), cash("cash-1", 150_00, "2026-12-03"), [
+      "fine",
+    ]);
+    const second = paid(first, cash("cash-2", 150_00, "2026-12-04"), ["fine"]);
 
-    // $300.00 for a $200.00 fine: the other $100.00 pays the older charge.
-    sameInBoth(
-      facts({ lines, namedByHand: [named("cash-1", "fine"), named("cash-2", "fine")] }),
-      {},
-    );
+    // $300.00 for a $200.00 fine: the second payment's other $100.00 pays the older charge.
+    expect(second.namedByHand.map((part) => part.amountCents)).toEqual([150_00, 50_00]);
+    sameInBoth(second, {});
+  });
+
+  it("reads each payment as one share for each line it paid, the line itself first", () => {
+    const read = paid(owed, cash("cash", 150_00, "2026-12-03"), ["toll", "older"]);
+
+    expect(handDirectedMoneyOf(read, (chargeId) => [chargeId])).toEqual([
+      {
+        lineId: "cash",
+        shares: [
+          { chargeIds: ["older"], amountCents: 100_00 },
+          { chargeIds: ["toll"], amountCents: 50_00 },
+        ],
+      },
+    ]);
   });
 });
 
 /**
  * The business ticks what the list shows as owing, which is what is left
- * once everything paid in before has been counted. So the ticked money
- * takes its place after that money: counted first, it would take the room
- * earlier money had filled, and push that money onto a charge nobody ticked.
+ * once everything paid in before has been counted. What is kept for a
+ * ticked line is never more than that, so the money paid in before stays
+ * where it was: it is not pushed onto a charge nobody ticked.
  */
 describe("a named payment after other money had part-paid what it names", () => {
   const week = line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT });
-  const earlyCash = line("early-cash", "payment", 100_00, "2026-12-05");
+  const earlyCash = cash("early-cash", 100_00, "2026-12-05");
   const tollX = line("toll-x", "charge", 60_00, "2026-12-08");
 
   it("pays every ticked line in full when it pays exactly what the list showed", () => {
-    const before = [week, earlyCash, tollX, line("toll-b", "charge", TOLL, "2026-12-10")];
-    const lines = [...before, line("cash", "payment", 330_00, "2026-12-11")];
+    const before = facts({
+      lines: [week, earlyCash, tollX, line("toll-b", "charge", TOLL, "2026-12-10")],
+    });
 
-    sameInBoth(facts({ lines: before }), { week: 250_00, "toll-x": 60_00, "toll-b": TOLL });
-    sameInBoth(facts({ lines, namedByHand: [named("cash", "week"), named("cash", "toll-b")] }), {
+    sameInBoth(before, { week: 250_00, "toll-x": 60_00, "toll-b": TOLL });
+    sameInBoth(paid(before, cash("cash", 330_00, "2026-12-11"), ["week", "toll-b"]), {
       "toll-x": 60_00,
     });
   });
 
   it("pays a part-paid week and its correction, leaving the toll between them alone", () => {
-    const lines = [
-      week,
-      earlyCash,
-      tollX,
-      line("more", "charge", 50_00, "2026-12-15", {
-        periodStartsAt: WEEK_STARTS_AT,
-        isCorrection: true,
-      }),
-      line("cash", "payment", 300_00, "2026-12-16"),
-    ];
+    const before = facts({
+      lines: [
+        week,
+        earlyCash,
+        tollX,
+        line("more", "charge", 50_00, "2026-12-15", {
+          periodStartsAt: WEEK_STARTS_AT,
+          isCorrection: true,
+        }),
+      ],
+    });
 
-    sameInBoth(facts({ lines, namedByHand: [named("cash", "week")] }), { "toll-x": 60_00 });
+    sameInBoth(paid(before, cash("cash", 300_00, "2026-12-16"), ["week"]), { "toll-x": 60_00 });
   });
 
-  it("counts unticked money entered afterwards before it too, so nothing changes hands", () => {
-    const lines = [
-      week,
-      tollX,
-      line("cash", "payment", 60_00, "2026-12-09"),
-      line("later-cash", "payment", 100_00, "2026-12-12"),
-    ];
+  it("leaves unticked money entered afterwards to pay the oldest charge", () => {
+    const read = paid(facts({ lines: [week, tollX] }), cash("cash", 60_00, "2026-12-09"), [
+      "toll-x",
+    ]);
 
-    sameInBoth(facts({ lines, namedByHand: [named("cash", "toll-x")] }), { week: 250_00 });
+    sameInBoth(entered(read, cash("later-cash", 100_00, "2026-12-12")), { week: 250_00 });
   });
 });
 
-describe("several named payments", () => {
+/** What a payment paid was settled as it was saved: nothing entered afterwards moves it. */
+describe("what a named payment paid, after later changes", () => {
   const first = line("first", "charge", 100_00, "2026-12-01");
   const between = line("between", "charge", 60_00, "2026-12-02");
   const last = line("last", "charge", TOLL, "2026-12-03");
   const gone = line("gone", "charge", 40_00, "2026-12-03");
   const goneUndone = line("undo", "reversal", 40_00, "2026-12-06", { reversesId: "gone" });
+  const owed = facts({ lines: [first, between, last, gone] });
 
-  it("counts each in the order entered, what one could not place before the next", () => {
+  it("stays with a later named payment's lines when an earlier one's line is reversed", () => {
     // The first payment's line was reversed, so its $40.00 pays the oldest charge: the list
     // then showed $60.00 on `first`, and the second payment paid exactly that and `last`.
-    const lines = [
-      first,
-      between,
-      last,
-      gone,
-      line("cash-1", "payment", 40_00, "2026-12-04"),
+    const afterFirst = entered(
+      paid(owed, cash("cash-1", 40_00, "2026-12-04"), ["gone"]),
       goneUndone,
-      line("cash-2", "payment", 140_00, "2026-12-07"),
-    ];
-    const namedByHand = [
-      named("cash-2", "first"),
-      named("cash-2", "last"),
-      named("cash-1", "gone"),
-    ];
+    );
+    const afterSecond = paid(afterFirst, cash("cash-2", 140_00, "2026-12-07"), ["first", "last"]);
 
-    sameInBoth(facts({ lines, namedByHand }), { between: 60_00 });
+    sameInBoth(afterFirst, { first: 60_00, between: 60_00, last: TOLL });
+    sameInBoth(afterSecond, { between: 60_00 });
   });
 
-  it("goes by when a payment was entered, not the day it was dated", () => {
-    // As above, but the second payment is dated back to before the first.
-    const lines = [
-      first,
-      between,
-      last,
-      gone,
-      line("cash-2", "payment", 140_00, "2026-12-03", {
-        createdAt: new Date("2026-12-07T00:00:00Z"),
-      }),
-      line("cash-1", "payment", 40_00, "2026-12-04"),
+  it("is the same whatever day the payment is dated: a payment dated back pays what was ticked", () => {
+    const afterFirst = entered(
+      paid(owed, cash("cash-1", 40_00, "2026-12-04"), ["gone"]),
       goneUndone,
-    ];
-    const namedByHand = [
-      named("cash-2", "first"),
-      named("cash-2", "last"),
-      named("cash-1", "gone"),
-    ];
+    );
+    const afterSecond = paid(afterFirst, cash("cash-2", 140_00, "2026-11-30"), ["first", "last"]);
 
-    sameInBoth(facts({ lines, namedByHand }), { between: 60_00 });
-  });
-});
-
-describe("when the clocks do not say which came first", () => {
-  const first = line("first", "charge", 100_00, "2026-12-01");
-  const between = line("between", "charge", 60_00, "2026-12-02");
-  const last = line("last", "charge", TOLL, "2026-12-03");
-
-  it("counts two payments entered in the same instant in the ledger's order, however they were read", () => {
-    const lines = [
-      first,
-      between,
-      last,
-      line("gone", "charge", 40_00, "2026-12-03"),
-      line("undo", "reversal", 40_00, "2026-12-03", { reversesId: "gone" }),
-      line("cash-1", "payment", 40_00, "2026-12-04"),
-      line("cash-2", "payment", 140_00, "2026-12-04"),
-    ];
-    const rows = [named("cash-1", "gone"), named("cash-2", "first"), named("cash-2", "last")];
-
-    sameInBoth(facts({ lines, namedByHand: rows }), { between: 60_00 });
-    sameInBoth(facts({ lines, namedByHand: [...rows].reverse() }), { between: 60_00 });
+    expect(afterSecond.lines[0]?.id).toBe("cash-2");
+    sameInBoth(afterSecond, { between: 60_00 });
   });
 
-  it("still pays the ticked line when its own entry time reads later than the payment's", () => {
-    const lines = [
-      first,
-      { ...last, createdAt: new Date("2026-12-09T00:00:00Z") },
-      line("cash", "payment", TOLL, "2026-12-04"),
-    ];
-
-    sameInBoth(facts({ lines, namedByHand: [named("cash", "last")] }), { first: 100_00 });
-  });
-});
-
-describe("a correction added to a week after it was paid by name", () => {
-  it("is owing by itself: the payment keeps what it had paid of an older charge", () => {
-    const lines = [
-      line("older", "charge", 100_00, "2026-11-20"),
-      line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT }),
-      line("cash", "payment", 400_00, "2026-12-07"),
-    ];
-    const more = line("more", "charge", 50_00, "2026-12-04", {
+  it("leaves a correction added to a paid week owing by itself", () => {
+    const week = line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT });
+    const older = line("older", "charge", 100_00, "2026-11-20");
+    const read = paid(facts({ lines: [older, week] }), cash("cash", 400_00, "2026-12-07"), [
+      "week",
+    ]);
+    const more = line("more", "charge", 50_00, "2026-12-15", {
       periodStartsAt: WEEK_STARTS_AT,
       isCorrection: true,
-      createdAt: new Date("2026-12-15T00:00:00Z"),
     });
-    const namedByHand = [named("cash", "week")];
 
-    sameInBoth(facts({ lines, namedByHand }), { older: 50_00 });
-    sameInBoth(facts({ lines: [...lines, more], namedByHand }), { older: 50_00, more: 50_00 });
+    // The payment keeps what it had paid of the older charge.
+    sameInBoth(read, { older: 50_00 });
+    sameInBoth(entered(read, more), { older: 50_00, more: 50_00 });
+  });
+
+  it("leaves a debit that collects that correction paying the correction, not an older charge", () => {
+    // The debit names the week, and the week is paid: without care its $50.00 would take the
+    // week's room, and push $50.00 of the ticked cash onto the older toll nobody ticked.
+    const week = line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT });
+    const toll = line("toll", "charge", TOLL, "2026-11-20");
+    const read = paid(facts({ lines: [toll, week] }), cash("cash", RENT, "2026-12-07"), ["week"]);
+    const more = line("more", "charge", 50_00, "2026-12-15", {
+      periodStartsAt: WEEK_STARTS_AT,
+      isCorrection: true,
+    });
+    const debited = {
+      ...entered(read, more, cash("debit-line", 50_00, "2026-12-18")),
+      clearedParts: [
+        { paymentId: "debit", paymentLineId: "debit-line", chargeId: "week", amountCents: 50_00 },
+      ],
+    };
+
+    expect(chargeRoomOf(entered(read, more))("week").owingCents).toBe(50_00);
+    sameInBoth(debited, { toll: TOLL });
   });
 });
 
@@ -370,30 +408,31 @@ describe("which lines a payment can still name", () => {
       toll,
       line("undone", "charge", 30_00, "2026-12-08"),
       line("undo", "reversal", 30_00, "2026-12-09", { reversesId: "undone" }),
-      line("cash", "payment", RENT, "2026-12-09"),
+      cash("cash", RENT, "2026-12-09"),
     ],
   });
+  const canBeNamed = (from: RentalDebitFacts, lineIds: string[]): boolean =>
+    paidPartsOf(from, lineIds, 10_00) !== null;
 
   it("a line with something still owing, alone or with others", () => {
-    expect(canAllBeNamed(read, ["toll"])).toBe(true);
-    expect(canAllBeNamed(read, ["more", "toll"])).toBe(true);
-    expect(canAllBeNamed(read, [])).toBe(true);
+    expect(canBeNamed(read, ["toll"])).toBe(true);
+    expect(canBeNamed(read, ["more", "toll"])).toBe(true);
   });
 
   it("a paid week while its correction is still owing: the tick stands for the whole week", () => {
     expect(owingLinesOf(read).map((owing) => owing.lineId)).toEqual(["more", "toll"]);
-    expect(canAllBeNamed(read, ["week"])).toBe(true);
+    expect(paidPartsOf(read, ["week"], RENT)).toEqual([{ lineId: "more", amountCents: 50_00 }]);
   });
 
   it("never a line with nothing left owing, a line that is not a charge, or one not held", () => {
-    const paid = facts({ lines: [...read.lines, line("cash-2", "payment", 130_00, "2026-12-10")] });
+    const allPaid = entered(read, cash("cash-2", 130_00, "2026-12-10"));
 
-    expect(canAllBeNamed(paid, ["week"])).toBe(false);
-    expect(canAllBeNamed(paid, ["toll"])).toBe(false);
-    expect(canAllBeNamed(read, ["undone"])).toBe(false);
-    expect(canAllBeNamed(read, ["undo"])).toBe(false);
-    expect(canAllBeNamed(read, ["cash"])).toBe(false);
-    expect(canAllBeNamed(read, ["toll", "another-rental's-line"])).toBe(false);
+    expect(canBeNamed(allPaid, ["week"])).toBe(false);
+    expect(canBeNamed(allPaid, ["toll"])).toBe(false);
+    expect(canBeNamed(read, ["undone"])).toBe(false);
+    expect(canBeNamed(read, ["undo"])).toBe(false);
+    expect(canBeNamed(read, ["cash"])).toBe(false);
+    expect(canBeNamed(read, ["toll", "another-rental's-line"])).toBe(false);
   });
 
   it("never a week's own credit or reversal, though the week is still owing", () => {
@@ -405,8 +444,10 @@ describe("which lines a payment can still name", () => {
       }),
     ];
 
-    expect(canAllBeNamed(facts({ lines }), ["week"])).toBe(true);
-    expect(canAllBeNamed(facts({ lines }), ["less"])).toBe(false);
+    expect(paidPartsOf(facts({ lines }), ["week"], RENT)).toEqual([
+      { lineId: "week", amountCents: RENT - 20_00 },
+    ]);
+    expect(canBeNamed(facts({ lines }), ["less"])).toBe(false);
   });
 });
 
@@ -419,52 +460,66 @@ describe("which lines a payment can still name", () => {
 describe("a named payment after the bank took a debit back", () => {
   const older = line("older", "charge", 400_00, "2026-11-20");
   const week = line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT });
-  const lines = [
-    older,
-    week,
-    line("paid", "payment", RENT, "2026-12-09"),
-    line("taken-back", "refund", RENT, "2026-12-20"),
-    line("cash", "payment", RENT, "2026-12-21"),
-  ];
-  const clearedParts = [
-    { paymentId: "debit", paymentLineId: "paid", chargeId: "week", amountCents: RENT },
-  ];
   const lost = { lostLineId: "taken-back", paymentLineId: "paid", wonLineId: null };
-  const namedByHand = [named("cash", "week")];
+  const takenBack = facts({
+    lines: [
+      older,
+      week,
+      cash("paid", RENT, "2026-12-09"),
+      line("taken-back", "refund", RENT, "2026-12-20"),
+    ],
+    clearedParts: [
+      { paymentId: "debit", paymentLineId: "paid", chargeId: "week", amountCents: RENT },
+    ],
+    disputes: [lost],
+  });
+  const payment = cash("cash", RENT, "2026-12-21");
 
   it("pays the week's debt in both readings while the dispute stands", () => {
-    const read = facts({ lines, clearedParts, disputes: [lost], namedByHand });
-
-    expect(standingDisputesOf(read)).toEqual([{ paymentLineId: "paid", lostLineId: "taken-back" }]);
-    sameInBoth(read, { older: 400_00 });
+    expect(standingDisputesOf(takenBack)).toEqual([
+      { paymentLineId: "paid", lostLineId: "taken-back" },
+    ]);
+    sameInBoth(paid(takenBack, payment, ["week"]), { older: 400_00 });
     // Unnamed, the same cash pays the older charge down in both, and the week's debt stays.
-    expect(bothReadings(facts({ lines, clearedParts, disputes: [lost] }))).toEqual({
+    expect(bothReadings(entered(takenBack, payment))).toEqual({
       run: { older: 50_00, "taken-back": RENT },
       standing: { older: 50_00, week: RENT },
     });
   });
 
-  it("pays the line that took the money back when that is what was named", () => {
-    const read = facts({
-      lines,
-      clearedParts,
-      disputes: [lost],
-      namedByHand: [named("cash", "taken-back")],
-    });
-
-    sameInBoth(read, { older: 400_00 });
+  it("cannot name the line that took the money back: the week is what the list shows as owing", () => {
+    expect(owingLinesOf(takenBack).map((owing) => owing.lineId)).toEqual(["older", "week"]);
+    expect(paidPartsOf(takenBack, ["taken-back"], RENT)).toBeNull();
   });
 
   it("goes to the oldest charge once the dispute is won, the week being paid twice over", () => {
-    const won = facts({
-      lines: [...lines, line("given-back", "payment", RENT, "2026-12-28")],
-      clearedParts,
+    const won = {
+      ...entered(paid(takenBack, payment, ["week"]), cash("given-back", RENT, "2026-12-28")),
       disputes: [{ ...lost, wonLineId: "given-back" }],
-      namedByHand,
-    });
+    };
 
     expect(standingDisputesOf(won)).toEqual([]);
     sameInBoth(won, { older: 50_00 });
+  });
+
+  it("leaves a toll ticked with the week owing in both when the money only covers the week", () => {
+    // The week is the older of the two ticked, so all $350.00 is kept for it; none for the toll.
+    const withToll = entered(takenBack, line("toll", "charge", TOLL, "2026-12-10"));
+    const read = paid(withToll, payment, ["week", "toll"]);
+
+    expect(read.namedByHand).toEqual([
+      { paymentLineId: "cash", namedLineId: "week", amountCents: RENT },
+    ]);
+    sameInBoth(read, { older: 400_00, toll: TOLL });
+  });
+
+  it("leaves a correction added to the week afterwards owing by itself in both", () => {
+    const more = line("more", "charge", 50_00, "2026-12-22", {
+      periodStartsAt: WEEK_STARTS_AT,
+      isCorrection: true,
+    });
+
+    sameInBoth(entered(paid(takenBack, payment, ["week"]), more), { older: 400_00, more: 50_00 });
   });
 });
 
@@ -476,90 +531,166 @@ describe("a named payment after the bank took a debit back", () => {
 describe("a named payment after the bank took back a debit for two charges", () => {
   const week = line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT });
   const toll = line("toll", "charge", TOLL, "2026-12-04");
-  const paid = line("paid", "payment", RENT + TOLL, "2026-12-09");
-  const takenBack = line("taken-back", "refund", RENT + TOLL, "2026-12-20");
-  const clearedParts = [
-    { paymentId: "debit", paymentLineId: "paid", chargeId: "week", amountCents: RENT },
-    { paymentId: "debit", paymentLineId: "paid", chargeId: "toll", amountCents: TOLL },
-  ];
   const disputes = [{ lostLineId: "taken-back", paymentLineId: "paid", wonLineId: null }];
-
-  it("pays the toll's part and the other ticked charge, leaving the week's part", () => {
-    const lines = [
+  const takenBack = facts({
+    lines: [
       week,
       toll,
-      paid,
-      takenBack,
-      line("new", "charge", 200_00, "2026-12-22"),
-      line("cash", "payment", 280_00, "2026-12-22"),
-    ];
-    const namedByHand = [named("cash", "toll"), named("cash", "new")];
+      cash("paid", RENT + TOLL, "2026-12-09"),
+      line("taken-back", "refund", RENT + TOLL, "2026-12-20"),
+    ],
+    clearedParts: [
+      { paymentId: "debit", paymentLineId: "paid", chargeId: "week", amountCents: RENT },
+      { paymentId: "debit", paymentLineId: "paid", chargeId: "toll", amountCents: TOLL },
+    ],
+    disputes,
+  });
 
-    expect(bothReadings(facts({ lines, clearedParts, disputes, namedByHand }))).toEqual({
+  it("pays the toll's part and the other ticked charge, leaving the week's part", () => {
+    const withNew = entered(takenBack, line("new", "charge", 200_00, "2026-12-22"));
+
+    expect(
+      bothReadings(paid(withNew, cash("cash", 280_00, "2026-12-22"), ["toll", "new"])),
+    ).toEqual({
       run: { "taken-back": RENT },
       standing: { week: RENT },
     });
   });
 
   it("sends no more than the toll's part to the line that took the money back", () => {
-    const lines = [
-      line("older", "charge", 400_00, "2026-11-20"),
-      week,
-      toll,
-      paid,
-      takenBack,
-      line("cash", "payment", 130_00, "2026-12-22"),
-    ];
+    const withOlder = entered(takenBack, line("older", "charge", 400_00, "2026-11-20"));
 
     // $130.00 for an $80.00 toll: the other $50.00 pays the oldest charge in each reading.
-    expect(
-      bothReadings(facts({ lines, clearedParts, disputes, namedByHand: [named("cash", "toll")] })),
-    ).toEqual({
+    expect(bothReadings(paid(withOlder, cash("cash", 130_00, "2026-12-22"), ["toll"]))).toEqual({
       run: { older: 350_00, "taken-back": RENT },
       standing: { older: 350_00, week: RENT },
     });
   });
 
-  it("pays a ticked charge before the taken-back line, so the debit run never debits it", () => {
-    // Cash paid in before went to the week in one reading and the taken-back line in the other.
-    const lines = [
-      week,
-      toll,
-      paid,
-      takenBack,
-      line("early-cash", "payment", 100_00, "2026-12-21"),
-      line("new", "charge", 200_00, "2026-12-22"),
-      line("cash", "payment", 450_00, "2026-12-22"),
-    ];
-    const namedByHand = [named("cash", "week"), named("cash", "new")];
+  it("counts two payments for the toll once each: the second's spare money pays the oldest charge", () => {
+    const withOlder = entered(takenBack, line("older", "charge", TOLL, "2026-11-20"));
+    const first = paid(withOlder, cash("cash-1", 50_00, "2026-12-21"), ["toll"]);
+    const second = paid(first, cash("cash-2", TOLL, "2026-12-22"), ["toll"]);
 
-    expect(bothReadings(facts({ lines, clearedParts, disputes, namedByHand }))).toEqual({
-      run: { "taken-back": TOLL },
-      standing: { toll: TOLL },
+    // The list showed $30.00 left on the toll, so $50.00 of the second payment named nothing.
+    expect(second.namedByHand.map((part) => part.amountCents)).toEqual([50_00, 30_00]);
+    expect(bothReadings(second)).toEqual({
+      run: { older: 30_00, "taken-back": RENT },
+      standing: { older: 30_00, week: RENT },
     });
   });
 
-  it("pays a week the debit had only part-paid: its own lines, then its part taken back", () => {
-    const lines = [
-      week,
-      line("early-cash", "payment", 100_00, "2026-12-04"),
-      line("repair", "charge", 400_00, "2026-12-05"),
-      line("paid", "payment", RENT, "2026-12-09"),
-      line("taken-back", "refund", RENT, "2026-12-20"),
-      line("cash", "payment", 250_00, "2026-12-21"),
-    ];
-    const parts = [
-      { paymentId: "debit", paymentLineId: "paid", chargeId: "week", amountCents: 250_00 },
-      { paymentId: "debit", paymentLineId: "paid", chargeId: "repair", amountCents: 100_00 },
-    ];
+  it("pays a ticked charge before the taken-back line, so the debit run never debits it", () => {
+    // Cash paid in before went to the week in one reading and the taken-back line in the other.
+    const before = entered(
+      takenBack,
+      cash("early-cash", 100_00, "2026-12-21"),
+      line("new", "charge", 200_00, "2026-12-22"),
+    );
 
-    expect(
-      bothReadings(
-        facts({ lines, clearedParts: parts, disputes, namedByHand: [named("cash", "week")] }),
-      ),
-    ).toEqual({
-      run: { repair: 300_00, "taken-back": 100_00 },
+    expect(bothReadings(paid(before, cash("cash", 450_00, "2026-12-22"), ["week", "new"]))).toEqual(
+      {
+        run: { "taken-back": TOLL },
+        standing: { toll: TOLL },
+      },
+    );
+  });
+
+  it("pays a week the debit had only part-paid in both readings, and never reads more owing on another charge than the business is shown", () => {
+    const before = facts({
+      lines: [
+        week,
+        cash("early-cash", 100_00, "2026-12-04"),
+        line("repair", "charge", 400_00, "2026-12-05"),
+        cash("paid", RENT, "2026-12-09"),
+        line("taken-back", "refund", RENT, "2026-12-20"),
+      ],
+      clearedParts: [
+        { paymentId: "debit", paymentLineId: "paid", chargeId: "week", amountCents: 250_00 },
+        { paymentId: "debit", paymentLineId: "paid", chargeId: "repair", amountCents: 100_00 },
+      ],
+      disputes,
+    });
+
+    // The run reads the earlier cash as paying the repair, where Overdue reads it as paying the
+    // week: the totals agree, and the run takes no more for the repair than is shown as owing.
+    expect(bothReadings(paid(before, cash("cash", 250_00, "2026-12-21"), ["week"]))).toEqual({
+      run: { repair: 200_00, "taken-back": 200_00 },
       standing: { repair: 400_00 },
+    });
+  });
+});
+
+/**
+ * A repair was debited in two parts, by two debits, and the bank took both
+ * back. The first debit had collected for a toll as well, so the line that
+ * took it back stands for more than the repair: money ticked for the repair
+ * goes to each taken-back line only for what that debit had collected for
+ * the repair, or the toll's money would have nowhere to go but a charge
+ * nobody ticked.
+ */
+describe("a named payment after the bank took back two debits for one charge", () => {
+  const takenBack = facts({
+    lines: [
+      line("repair", "charge", 100_00, "2026-12-01"),
+      line("toll", "charge", TOLL, "2026-12-02"),
+      line("late", "charge", 60_00, "2026-12-03"),
+      cash("paid-1", 50_00 + TOLL, "2026-12-05"),
+      cash("paid-2", 50_00, "2026-12-12"),
+      line("taken-back-1", "refund", 50_00 + TOLL, "2026-12-15"),
+      line("taken-back-2", "refund", 50_00, "2026-12-16"),
+    ],
+    clearedParts: [
+      { paymentId: "debit-1", paymentLineId: "paid-1", chargeId: "repair", amountCents: 50_00 },
+      { paymentId: "debit-1", paymentLineId: "paid-1", chargeId: "toll", amountCents: TOLL },
+      { paymentId: "debit-2", paymentLineId: "paid-2", chargeId: "repair", amountCents: 50_00 },
+    ],
+    disputes: [
+      { lostLineId: "taken-back-1", paymentLineId: "paid-1", wonLineId: null },
+      { lostLineId: "taken-back-2", paymentLineId: "paid-2", wonLineId: null },
+    ],
+  });
+
+  it("pays both ticked charges in both readings, leaving the unticked one as it was", () => {
+    const read = paid(takenBack, cash("cash", 100_00 + TOLL, "2026-12-20"), ["repair", "toll"]);
+
+    sameInBoth(read, { late: 60_00 });
+  });
+
+  it("reads the repair's money as for each taken-back line up to that debit's part of the repair", () => {
+    const read = paid(takenBack, cash("cash", 100_00, "2026-12-20"), ["repair"]);
+
+    expect(handDirectedMoneyOf(read, (chargeId) => [chargeId])).toEqual([
+      {
+        lineId: "cash",
+        shares: [
+          { chargeIds: ["repair", "taken-back-1"], amountCents: 50_00 },
+          { chargeIds: ["repair", "taken-back-2"], amountCents: 50_00 },
+        ],
+      },
+    ]);
+    expect(bothReadings(read)).toEqual({
+      run: { late: 60_00, "taken-back-1": TOLL },
+      standing: { toll: TOLL, late: 60_00 },
+    });
+  });
+
+  it("keeps to the line itself first for what no debit had collected of it", () => {
+    const partDebited = {
+      ...takenBack,
+      clearedParts: takenBack.clearedParts.slice(0, 2),
+      disputes: takenBack.disputes.slice(0, 1),
+      lines: takenBack.lines.filter((held) => !held.id.endsWith("-2")),
+    };
+    const read = paid(partDebited, cash("cash", 100_00, "2026-12-20"), ["repair"]);
+
+    expect(handDirectedMoneyOf(read, (chargeId) => [chargeId])[0]?.shares).toEqual([
+      { chargeIds: ["repair"], amountCents: 50_00 },
+      { chargeIds: ["repair", "taken-back-1"], amountCents: 50_00 },
+    ]);
+    expect(bothReadings(read)).toEqual({
+      run: { late: 60_00, "taken-back-1": TOLL },
+      standing: { toll: TOLL, late: 60_00 },
     });
   });
 });
@@ -574,24 +705,21 @@ describe("a named payment after the bank took back a debit for two charges", () 
  */
 describe("a charge dated after the day its own debit was taken back", () => {
   it("leaves the run reading short on a ticked week the list showed as paid", () => {
-    const lines = [
-      line("paid", "payment", 300_00, "2026-12-02"),
-      line("taken-back", "refund", 300_00, "2026-12-05"),
-      line("week", "charge", RENT, "2026-12-08", { periodStartsAt: new Date("2026-12-08") }),
-      line("early-cash", "payment", 100_00, "2026-12-08"),
-      line("cash", "payment", 250_00, "2026-12-09"),
-      line("repair", "charge", 300_00, "2026-12-20", { createdAt: new Date("2026-12-01") }),
-    ];
-    const read = facts({
-      lines,
+    const before = facts({
+      lines: [
+        cash("paid", 300_00, "2026-12-02"),
+        line("taken-back", "refund", 300_00, "2026-12-05"),
+        line("week", "charge", RENT, "2026-12-08", { periodStartsAt: new Date("2026-12-08") }),
+        cash("early-cash", 100_00, "2026-12-08"),
+        line("repair", "charge", 300_00, "2026-12-20"),
+      ],
       clearedParts: [
         { paymentId: "debit", paymentLineId: "paid", chargeId: "repair", amountCents: 300_00 },
       ],
       disputes: [{ lostLineId: "taken-back", paymentLineId: "paid", wonLineId: null }],
-      namedByHand: [named("cash", "week")],
     });
 
-    expect(bothReadings(read)).toEqual({
+    expect(bothReadings(paid(before, cash("cash", 250_00, "2026-12-09"), ["week"]))).toEqual({
       run: { "taken-back": 200_00, week: 100_00 },
       standing: { repair: 300_00 },
     });
