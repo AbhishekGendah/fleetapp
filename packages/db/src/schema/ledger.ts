@@ -6,10 +6,12 @@ import {
 } from "@fleetapp/core";
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   check,
   date,
   foreignKey,
+  type ForeignKeyBuilder,
   index,
   integer,
   pgEnum,
@@ -173,5 +175,49 @@ export const ledgerLines = pgTable(
         and (${table.periodStart} is null or (${table.kind} in ('charge', 'credit')
           and ${table.periodEnd} > ${table.periodStart}))`,
     ),
+  ],
+);
+
+/** A link from one of a row's columns to a ledger line of the same rental (and business). */
+export function ledgerLineLink(
+  constraintName: string,
+  lineId: AnyPgColumn,
+  table: { operatorId: AnyPgColumn; rentalId: AnyPgColumn },
+): ForeignKeyBuilder {
+  return foreignKey({
+    name: constraintName,
+    columns: [lineId, table.operatorId, table.rentalId],
+    foreignColumns: [ledgerLines.id, ledgerLines.operatorId, ledgerLines.rentalId],
+  });
+}
+
+/**
+ * What a payment entered by hand was for
+ * (docs/plans/hand-payment-names-its-charge.md): one row per line the
+ * business ticked. That payment's money pays those lines first; a payment
+ * with no rows pays the oldest charge first. No amounts are kept here: the
+ * ledger stays the only record of money (rule 11). Added to, never changed,
+ * so the receipt that says what a payment was for stays true (rule 12).
+ */
+export const handPaymentNamedLines = pgTable(
+  "hand_payment_named_lines",
+  {
+    ...primaryKeyColumn,
+    ...operatorIdColumn,
+    rentalId: uuid("rental_id").notNull(),
+    /** The payment a person entered. */
+    paymentLineId: uuid("payment_line_id").notNull(),
+    /** A line it was for: a charge, or money handed back that is owed again. */
+    namedLineId: uuid("named_line_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .default(sql`now()`),
+  },
+  (table) => [
+    rentalLink("hand_payment_named_lines", table),
+    ledgerLineLink("hand_payment_named_lines_payment_line_fk", table.paymentLineId, table),
+    ledgerLineLink("hand_payment_named_lines_named_line_fk", table.namedLineId, table),
+    unique("hand_payment_named_lines_once").on(table.paymentLineId, table.namedLineId),
+    index("hand_payment_named_lines_rental_idx").on(table.operatorId, table.rentalId),
   ],
 );

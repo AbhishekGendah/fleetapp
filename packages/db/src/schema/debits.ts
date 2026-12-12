@@ -11,6 +11,7 @@ import {
   check,
   date,
   foreignKey,
+  type ForeignKeyBuilder,
   index,
   integer,
   pgEnum,
@@ -25,7 +26,7 @@ import {
 
 import { primaryKeyColumn, timestampColumns } from "./columns";
 import { issuedDocuments } from "./contracts";
-import { ledgerLines } from "./ledger";
+import { ledgerLineLink } from "./ledger";
 import { operatorIdColumn } from "./operators";
 import { payments } from "./payments";
 import { rentalLink } from "./rentals";
@@ -35,16 +36,12 @@ export const debitCollectionPlanEnum = pgEnum("debit_collection_plan", DEBIT_COL
 export const paymentLineReasonEnum = pgEnum("payment_line_reason", PAYMENT_LINE_REASONS);
 export const debitLeftOutReasonEnum = pgEnum("debit_left_out_reason", DEBIT_LEFT_OUT_REASONS);
 
-/** A link from a row to a ledger line of the same rental (and business). */
-function ledgerLineLink(
+/** A link from a row to its ledger line, of the same rental (and business). */
+function ownLedgerLineLink(
   name: string,
   table: { ledgerLineId: AnyPgColumn; operatorId: AnyPgColumn; rentalId: AnyPgColumn },
-) {
-  return foreignKey({
-    name: `${name}_ledger_line_fk`,
-    columns: [table.ledgerLineId, table.operatorId, table.rentalId],
-    foreignColumns: [ledgerLines.id, ledgerLines.operatorId, ledgerLines.rentalId],
-  });
+): ForeignKeyBuilder {
+  return ledgerLineLink(`${name}_ledger_line_fk`, table.ledgerLineId, table);
 }
 
 /** A link from a row to a payment of the same rental (and business). */
@@ -101,7 +98,7 @@ export const debitPlans = pgTable(
       foreignColumns: [debitNotices.id, debitNotices.operatorId, debitNotices.debitPlanId],
     }),
     rentalLink("debit_plans", table),
-    ledgerLineLink("debit_plans", table),
+    ownLedgerLineLink("debit_plans", table),
     index("debit_plans_rental_idx").on(table.operatorId, table.rentalId),
     check("debit_plans_automatic_notices", sql`${table.automaticNoticeCount} >= 0`),
     check(
@@ -193,7 +190,7 @@ export const debitItems = pgTable(
   (table) => [
     rentalLink("debit_items", table),
     paymentLink("debit_items", table),
-    ledgerLineLink("debit_items", table),
+    ownLedgerLineLink("debit_items", table),
     unique("debit_items_one_per_part").on(table.ledgerLineId, table.instalment),
     index("debit_items_payment_idx").on(table.operatorId, table.paymentId),
     check("debit_items_instalment", sql`${table.instalment} >= 1`),
@@ -228,7 +225,7 @@ export const paymentLedgerLines = pgTable(
   (table) => [
     rentalLink("payment_ledger_lines", table),
     paymentLink("payment_ledger_lines", table),
-    ledgerLineLink("payment_ledger_lines", table),
+    ownLedgerLineLink("payment_ledger_lines", table),
     uniqueIndex("payment_ledger_lines_one_settled")
       .on(table.paymentId)
       .where(sql`${table.reason} = 'settled'`),

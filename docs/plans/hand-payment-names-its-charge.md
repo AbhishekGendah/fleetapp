@@ -1,8 +1,9 @@
 # Plan: a payment entered by hand can say which charge it is for
 
-**Status: written 12 Dec 2026, waiting for Abhi's approval. Nothing is
-built. It needs one database update (a new table) and it changes what the
-debit run takes in some cases, so it is a money change: deep review.**
+**Status: approved by Abhi 12 Dec 2026. Being built on the working
+branch. It needs one database update (a new table, 0071) and it changes
+what the debit run takes in some cases, so it is a money change: deep
+review.**
 
 **This revisits a decision.** On 10 Dec 2026 Abhi answered "oldest charge
 first" to Question 1 of docs/plans/money-fixes-before-slice-6.md. This

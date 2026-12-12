@@ -1,0 +1,65 @@
+-- What a payment entered by hand was for
+-- (docs/plans/hand-payment-names-its-charge.md): one row per line the
+-- business ticked on "Record a payment". That payment's money pays those
+-- lines first; a payment with no rows pays the oldest charge first, as
+-- before. No amounts: the ledger stays the only record of money.
+
+CREATE TABLE "hand_payment_named_lines" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"operator_id" uuid NOT NULL,
+	"rental_id" uuid NOT NULL,
+	"payment_line_id" uuid NOT NULL,
+	"named_line_id" uuid NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "hand_payment_named_lines_once" UNIQUE("payment_line_id","named_line_id")
+);
+--> statement-breakpoint
+ALTER TABLE "hand_payment_named_lines" ADD CONSTRAINT "hand_payment_named_lines_operator_id_operators_id_fk" FOREIGN KEY ("operator_id") REFERENCES "public"."operators"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "hand_payment_named_lines" ADD CONSTRAINT "hand_payment_named_lines_rental_fk" FOREIGN KEY ("rental_id","operator_id") REFERENCES "public"."rentals"("id","operator_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "hand_payment_named_lines" ADD CONSTRAINT "hand_payment_named_lines_payment_line_fk" FOREIGN KEY ("payment_line_id","operator_id","rental_id") REFERENCES "public"."ledger_lines"("id","operator_id","rental_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "hand_payment_named_lines" ADD CONSTRAINT "hand_payment_named_lines_named_line_fk" FOREIGN KEY ("named_line_id","operator_id","rental_id") REFERENCES "public"."ledger_lines"("id","operator_id","rental_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "hand_payment_named_lines_rental_idx" ON "hand_payment_named_lines" USING btree ("operator_id","rental_id");--> statement-breakpoint
+
+-- Only a payment a person entered can say what it was for (money from
+-- Stripe is already tied to its debit's charges), only when it is entered
+-- (the receipt says what it was for, and stays true), and only for a line
+-- that can be owing: a charge, or money handed back.
+CREATE FUNCTION "app"."check_hand_payment_named_line"() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM "ledger_lines" WHERE "id" = NEW.payment_line_id AND "kind" = 'payment'
+      AND "created_by_user_id" IS NOT NULL AND "created_at" = now()
+  ) OR EXISTS (
+    SELECT 1 FROM "payment_ledger_lines" WHERE "ledger_line_id" = NEW.payment_line_id
+  ) OR NOT EXISTS (
+    SELECT 1 FROM "ledger_lines" WHERE "id" = NEW.named_line_id AND "kind" IN ('charge', 'refund')
+  ) THEN
+    RAISE EXCEPTION 'a hand payment names what it is for as it is entered'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END
+$$;--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER "hand_payment_named_lines_checked"
+  AFTER INSERT ON "hand_payment_named_lines"
+  FOR EACH ROW EXECUTE FUNCTION "app"."check_hand_payment_named_line"();--> statement-breakpoint
+
+-- A record, not a draft (rule 11): added to, never changed or removed.
+CREATE TRIGGER "hand_payment_named_lines_append_only"
+  BEFORE UPDATE OR DELETE ON "hand_payment_named_lines"
+  FOR EACH ROW EXECUTE FUNCTION "app"."reject_mutation"();--> statement-breakpoint
+CREATE TRIGGER "hand_payment_named_lines_no_truncate"
+  BEFORE TRUNCATE ON "hand_payment_named_lines"
+  FOR EACH STATEMENT EXECUTE FUNCTION "app"."reject_mutation"();--> statement-breakpoint
+
+-- The business's own, and the Operator app's only: the admin logins get
+-- nothing (rule 5).
+ALTER TABLE "hand_payment_named_lines" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "hand_payment_named_lines" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
+GRANT SELECT, INSERT ON "hand_payment_named_lines" TO "web_app_role";--> statement-breakpoint
+CREATE POLICY "hand_payment_named_lines_web_tenant" ON "hand_payment_named_lines" FOR ALL TO "web_app_role"
+  USING ("operator_id" = "app"."current_operator_id"())
+  WITH CHECK ("operator_id" = "app"."current_operator_id"());
