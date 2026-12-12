@@ -1,9 +1,10 @@
 # Plan: a payment entered by hand can say which charge it is for
 
-**Status: approved by Abhi 12 Dec 2026. Being built on the working
-branch. It needs one database update (a new table, 0071) and it changes
-what the debit run takes in some cases, so it is a money change: deep
-review.**
+**Status: approved by Abhi 12 Dec 2026 and built the same day on the
+working branch (see "As built" and "Review of the build" at the end).
+It needs one database update (a new table, 0071), which runs by itself
+when the branch is merged into main, and it changes what the debit run
+takes in some cases.**
 
 **This revisits a decision.** On 10 Dec 2026 Abhi answered "oldest charge
 first" to Question 1 of docs/plans/money-fixes-before-slice-6.md. This
@@ -390,3 +391,83 @@ Checked as a senior engineer would, and changed where needed:
 - **Still to confirm while building, not assumed:** that the debit run
   and `recordPayment` take the same lock on the rental, so the two
   cannot interleave. If they do not, that is fixed first and reported.
+
+## As built (12 Dec 2026)
+
+Built as planned, with these points decided or found while building.
+
+- **The mockup.** Made before the form was coded
+  (https://claude.ai/artifact/628XVFAhrxUHkHsPSspqZG), but the form was
+  coded in the same sitting, before Abhi had looked at it. The built
+  form follows it; wording and layout are easy to change if he wants
+  them different. Two small differences from the mockup: the note for a
+  split reads "$300.00 of this is booked for direct debits still to
+  come" (the mockup said "3 debits of $100.00 still to come"; the
+  amount is what the app knows for certain), and each line shows its
+  name, its own words and "$X owing" on three short rows.
+- **Where the list sits.** Straight under Amount (as in the mockup),
+  above How, Received on and Reference; the sketch in this plan had it
+  last. It is next to the box it fills in.
+- **The table** is `hand_payment_named_lines`: which payment line,
+  which line it was for, nothing else. The database itself allows a
+  row only in the same transaction that adds the payment line (so ticks
+  can never be added to, or changed on, an old payment), only for a
+  payment a person entered (never one from Stripe), and only for a
+  charge or for money handed back (a refund made in Stripe, owed
+  again).
+- **Money handed back can be ticked.** A refund the business made in
+  Stripe is owed again as its own line, so it is in the list.
+- **One share per payment.** A payment's ticks are one instruction:
+  "pay these, oldest first, with the whole payment". No amount per tick
+  (choice 5).
+- **A tick is checked against what is owing as Overdue counts it**, under
+  the rental's lock, and the whole payment is refused if any tick fails.
+- **The dispute case** needed one more step than planned: a tick on the
+  line that took a debit's money back also stands for the charges that
+  debit had paid (the plan had only the other direction). Found by the
+  reader's own tests.
+- **The Amount** follows the ticks for as long as it still holds what
+  the form put there (what it opened with, or the ticked total). Once
+  another amount is typed it is left alone. Unticking everything puts
+  back the amount the form opened with.
+- **After a refused save** (a ticked charge was paid meanwhile) the list
+  is brought up to date and the message stays on screen; the Amount
+  keeps what it held, and the line under the list says what the payment
+  would now do.
+- **The lock, confirmed.** The debit run (when it puts a debit together
+  and again just before it sends it) and "Record payment" lock the same
+  rental row in the same way, so they always run one after the other.
+  Nothing needed fixing.
+- **No change to the sums in packages/core**, as expected. A library
+  for checking a rule over many made-up cases (fast-check 4.11.0, MIT)
+  was added to the core's test tools for the "many made-up ledgers"
+  check, rather than hand-building one (rule 32).
+- **Tidied on the way** (told to Abhi): the helper that links a table
+  to a ledger line was in the debit tables' file; it is now shared with
+  the new table. The bond's "Record bond received" form lost a
+  "warning" option nothing used. The receipt and statement are now
+  built in two steps (what is printed, then the PDF), so their wording
+  can be tested.
+- **Noticed, not changed:** two near-identical helpers lock a rental
+  for a money change (`lockOpenRental` in the ledger code,
+  `lockPaymentRental` in the bond code). They take the same lock; one
+  helper would be tidier. On the launch checklist.
+
+What the tests cover: the plan's three examples in both readings and
+against a real database with the bank's stand-in (the debit takes
+$350.00, not $270.00; the split keeps $300.00 to debit; nothing is
+overdue); short, over and several ticks; refusals (another rental,
+another business, already paid, reversed, a payment line); reversing
+the payment or the ticked charge; a debit the bank took back, lost and
+won; a debit on its way; the receipt and both statements' wording;
+tenant isolation through the app and against the database; the table
+being add-only; 100 made-up ledgers at a time checked for "owing always
+adds up to the balance"; and the form in a browser at phone width and
+by keyboard, with the accessibility check and the download budget
+(unchanged at 400 KB). Each was seen to fail with its line broken on
+purpose. Not covered: the PDF file's own text is not read back (no test
+in the app reads PDF text); the wording is tested on what is handed to
+the PDF maker. "Three parts go ahead" in example 2 is tested as "$300.00
+is still there for the debit run to take and still booked", not by
+running three weeks of debits.
+
