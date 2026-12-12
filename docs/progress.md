@@ -1818,8 +1818,12 @@ generator needs Abhi's say-so.
   Done). **For Abhi:** try O-590 to O-593 and the changed rows O-471,
   O-475, O-485 and O-553. Still **for Abhi to
   decide:** whether a charge may be dated in the future (B-04;
-  recommended no), and, before slice 6, whether a payment by hand may
-  name the charge it is for (from the review of the Overdue fix). The rest (B-06, B-10, B-11, what the fix left open, and the
+  recommended no), and, before slice 6, **whether to approve the plan
+  that lets a payment by hand say which charge it is for**
+  (docs/plans/hand-payment-names-its-charge.md, written 12 Dec; nothing
+  built; it needs one database update, changes what the debit run takes
+  in some cases, and revisits his 10 Dec "oldest charge first" answer,
+  which stays the rule when nothing is ticked). The rest (B-06, B-10, B-11, what the fix left open, and the
   slice 7 notes B-07 and B-09) is on docs/launch-checklist.md under
   "Money review B".
 

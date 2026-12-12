@@ -1526,3 +1526,30 @@ The fix for findings B-03 and B-05 of money review B
   reads each debit's own state.
 - **Record keeping, Spam Act.** No document, ledger line or message is
   added or changed.
+
+## A payment by hand that says what it is for (plan, 12 Dec 2026)
+
+From docs/plans/hand-payment-names-its-charge.md. A plan only: nothing
+is built or changed yet.
+
+- **Whose choice it is (for the lawyer, Package C; unverified).** The
+  general rule in contract law appears to be: the person paying may say
+  which debt a payment is for when they pay; if they do not, the person
+  paid may choose; if neither does, the earliest debt is paid first; a
+  contract can set its own order. Read from a search summary of "Must a
+  creditor obey debtor's direction as to which of several debts a
+  payment is to be put towards" (The Australian Professional Liability
+  Blog, lawyerslawyer.net, 30 May 2012), on 12 Dec 2026; the page itself
+  and the cases were not opened. If it holds, the app's "always oldest
+  first" for hand payments (10 Dec) cannot honour a Renter who says what
+  their payment is for. The plan lets the business record it. The
+  contract or statement wording asked for above would become: "unless
+  you tell us what a payment is for, it is counted against your oldest
+  unpaid charge first". For the lawyer to confirm and word.
+- **Consumer law.** Until this is built, a Renter who paid a newer
+  invoice by hand can read as overdue on it. That is shown to the
+  business only today; it must be fixed, or the late fee and Renter
+  emails of slice 6 held back, before a Renter is told anything from it.
+- **Privacy, Stripe, Spam Act, record keeping.** Nothing changes until
+  it is built; the plan's own section covers what will.
+
