@@ -70,7 +70,7 @@ export interface PaidPart {
 /**
  * The owing lines the ticks stand for, in the order the business was shown
  * them: each ticked line of the list in turn, the oldest first, with the
- * lines it stands for in the order they were entered.
+ * lines it stands for in the ledger's own order.
  */
 function tickedOwingOf(
   owing: readonly OwingCharge[],

@@ -696,15 +696,14 @@ describe("a named payment after the bank took back two debits for one charge", (
 });
 
 /**
- * A known limit, kept here so a change to it is noticed
- * (docs/launch-checklist.md, with B-04): the two readings count money that
- * named nothing against different lines after a lost dispute. When a charge
- * is dated after the day its own debit was taken back, which only a charge
- * dated in the future allows, the debit run can read a ticked, paid charge
- * as part owing. The total is right in both.
+ * Known limits, kept here so a change to them is noticed
+ * (docs/launch-checklist.md): after a lost dispute the two readings count
+ * money that named nothing against different lines of the same debt, so
+ * the debit run can read as part owing a charge the business ticked and
+ * paid in full from its list. The total is right in both.
  */
-describe("a charge dated after the day its own debit was taken back", () => {
-  it("leaves the run reading short on a ticked week the list showed as paid", () => {
+describe("money that named nothing, after the bank took a debit back", () => {
+  it("leaves the run reading short on a ticked week, when a charge is dated after its own debit was taken back", () => {
     const before = facts({
       lines: [
         cash("paid", 300_00, "2026-12-02"),
@@ -722,6 +721,81 @@ describe("a charge dated after the day its own debit was taken back", () => {
     expect(bothReadings(paid(before, cash("cash", 250_00, "2026-12-09"), ["week"]))).toEqual({
       run: { "taken-back": 200_00, week: 100_00 },
       standing: { repair: 300_00 },
+    });
+  });
+
+  it("leaves the run reading short on a ticked toll, when the taken-back week is re-priced afterwards", () => {
+    const repriced = 150_00;
+    const before = facts({
+      lines: [
+        line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT }),
+        cash("paid", RENT, "2026-12-07"),
+        line("taken-back", "refund", RENT, "2026-12-20"),
+        line("toll", "charge", TOLL, "2026-12-22"),
+        line("dearer", "charge", repriced, "2026-12-28", {
+          periodStartsAt: WEEK_STARTS_AT,
+          isCorrection: true,
+        }),
+        line("waived", "credit", repriced, "2026-12-28", {
+          periodStartsAt: WEEK_STARTS_AT,
+          isCorrection: true,
+        }),
+        cash("early-cash", 250_00, "2026-12-29"),
+      ],
+      clearedParts: [
+        { paymentId: "debit", paymentLineId: "paid", chargeId: "week", amountCents: RENT },
+      ],
+      disputes: [{ lostLineId: "taken-back", paymentLineId: "paid", wonLineId: null }],
+    });
+    const listed = 30_00;
+    expect(owingLinesOf(before).find((owing) => owing.lineId === "toll")?.owingCents).toBe(listed);
+
+    expect(bothReadings(paid(before, cash("cash", listed, "2026-12-30"), ["toll"]))).toEqual({
+      run: { "taken-back": 100_00, toll: 50_00 },
+      standing: { dearer: repriced },
+    });
+  });
+
+  it("leaves the run reading short on a ticked week, when its taken-back debit had collected for another charge too", () => {
+    const week = { periodStartsAt: WEEK_STARTS_AT, isCorrection: true };
+    const weekDebited = 45_68;
+    const repair = 260_00;
+    const start = facts({
+      lines: [
+        line("week", "charge", RENT, "2026-12-04", { periodStartsAt: WEEK_STARTS_AT }),
+        line("credit-1", "credit", 150_00, "2026-12-14", week),
+      ],
+    });
+    const tickedTwice = paid(
+      entered(
+        paid(start, cash("cash-1", 200_00, "2026-12-15"), ["week"]),
+        line("dearer-1", "charge", 60_00, "2026-12-17", week),
+      ),
+      cash("cash-2", 24_32, "2026-12-20"),
+      ["dearer-1"],
+    );
+    const takenBack: RentalDebitFacts = {
+      ...entered(
+        tickedTwice,
+        line("repair", "charge", repair, "2026-12-22"),
+        line("credit-2", "credit", 30_00, "2026-12-25", week),
+        line("dearer-2", "charge", 80_00, "2026-12-26", week),
+        line("credit-3", "credit", 40_00, "2026-12-26", week),
+        cash("paid", weekDebited + repair, "2026-12-29"),
+        line("taken-back", "refund", weekDebited + repair, "2026-12-31"),
+      ),
+      clearedParts: [
+        { paymentId: "debit", paymentLineId: "paid", chargeId: "week", amountCents: weekDebited },
+        { paymentId: "debit", paymentLineId: "paid", chargeId: "repair", amountCents: repair },
+      ],
+      disputes: [{ lostLineId: "taken-back", paymentLineId: "paid", wonLineId: null }],
+    };
+
+    expect(
+      bothReadings(paid(takenBack, cash("cash-3", weekDebited, "2027-01-02"), ["week"])),
+    ).toEqual({
+      run: { "dearer-2": 24_32, "taken-back": 235_68 },
+      standing: { repair },
     });
   });
 });
