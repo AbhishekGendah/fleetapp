@@ -29,6 +29,13 @@ CREATE INDEX "hand_payment_named_lines_rental_idx" ON "hand_payment_named_lines"
 -- (the receipt says what it was for, and stays true), and only for a line
 -- that can be owing: a charge, or money handed back. Its parts never add
 -- up to more than the payment itself.
+--
+-- "When it is entered" is read from the payment line's own xmin, the
+-- transaction that wrote it, not from a clock: two transactions can begin
+-- in the same microsecond. So no other transaction can ever add to a
+-- payment's parts, and the sum below needs no lock. A payment line written
+-- inside a savepoint carries the savepoint's own id and is refused: the
+-- payment and its parts are written straight in the one transaction.
 CREATE FUNCTION "app"."check_hand_payment_named_line"() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, public, pg_temp
@@ -36,7 +43,7 @@ AS $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM "ledger_lines" WHERE "id" = NEW.payment_line_id AND "kind" = 'payment'
-      AND "created_by_user_id" IS NOT NULL AND "created_at" = now()
+      AND "created_by_user_id" IS NOT NULL AND "xmin" = pg_current_xact_id()::xid
   ) OR EXISTS (
     SELECT 1 FROM "payment_ledger_lines" WHERE "ledger_line_id" = NEW.payment_line_id
   ) OR NOT EXISTS (

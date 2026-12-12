@@ -188,6 +188,21 @@ describe("what a hand payment was for", () => {
     );
   });
 
+  it("reads 'as it is entered' from the transaction itself, never from a clock", async () => {
+    const tollId = await addLine();
+    // Two transactions can begin in the same microsecond, so a matching time
+    // proves nothing: a payment whose time was set by hand is still this
+    // transaction's own, and one written inside a savepoint is not.
+    await payFor([tollId], { createdAt: new Date("2026-12-01T00:00:00Z") });
+    const inSavepoint = asA(async (tx) => {
+      const paymentLineId = await tx.transaction((savepoint) =>
+        insertLine(savepoint, handPaymentValues()),
+      );
+      await nameLine(tx, paymentLineId, tollId);
+    });
+    expect(await postgresErrorCodeOf(inSavepoint)).toBe(CHECK_VIOLATION);
+  });
+
   it("refuses it for a payment no person entered", async () => {
     const tollId = await addLine();
     expect(await postgresErrorCodeOf(payFor([tollId], { createdByUserId: null }))).toBe(
