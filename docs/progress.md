@@ -1745,8 +1745,8 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     ticked; the plan proposes the cure (the debit run takes no more for
     a charge than the list shows). Known limits are in the plan's
     "Review of the build" and on docs/launch-checklist.md.
-  - Checks: 2,037 automatic tests pass; typecheck, lint, duplicates,
-    format, both builds; the web browser tests in CI's three groups.
+  - Checks: 2,038 automatic tests pass; typecheck, lint, duplicates,
+    format, both builds; 255 web browser tests in CI's three groups.
   - Test checklist: new rows O-595 to O-602; O-278, O-327, O-335,
     O-337, O-475, O-548 and O-594 updated and set back to "Not tested".
   - The mockup ("Record a payment: what is it for?") was made first but
