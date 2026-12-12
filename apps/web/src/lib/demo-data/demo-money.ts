@@ -3,7 +3,7 @@ import { todayInTimeZone } from "@fleetapp/core";
 import { listChargeTypes } from "../ledger/charge-types";
 import { loadRentalLedger } from "../ledger/ledger-queries";
 import { addCharge, recordPayment } from "../ledger/ledger-records";
-import { expectSaved, type DemoContext } from "./demo-context";
+import { DemoDataError, expectSaved, type DemoContext } from "./demo-context";
 import { DEMO_ACTIVE_RENTAL_CODES } from "./demo-plan";
 import { findRental } from "./demo-rentals";
 
@@ -11,16 +11,47 @@ import { findRental } from "./demo-rentals";
 const OWING_RENTALS: ReadonlySet<string> = new Set(["R13", "R14"]);
 /** Paying it off: half the balance paid. */
 const HALF_PAID_RENTALS: ReadonlySet<string> = new Set(["R05"]);
-/** A cleaning charge added before the payment. */
+/** A cleaning charge added before the payment, and paid in cash that says it is for the cleaning. */
 const CLEANED_RENTAL = "R02";
 const CLEANING_CENTS = 60_00;
 const HALF = 2;
 
 /**
+ * A cleaning charge paid in cash on the spot, recorded as being for the
+ * cleaning (docs/plans/hand-payment-names-its-charge.md), so the demo shows
+ * a payment that says what it is for.
+ */
+async function addPaidCleaning(
+  context: DemoContext,
+  rentalId: string,
+  chargeTypeId: string,
+  today: string,
+): Promise<void> {
+  const { database } = context.deps;
+  const charged = await addCharge(database, context.actor, rentalId, {
+    chargeTypeId,
+    amountCents: CLEANING_CENTS,
+    description: "Demo data: interior cleaning",
+    effectiveOn: today,
+  });
+  if (charged.status !== "saved") {
+    throw new DemoDataError(`Demo cleaning charge was not saved: ${charged.status}`);
+  }
+  const paid = await recordPayment(database, context.actor, rentalId, {
+    amountCents: CLEANING_CENTS,
+    method: "cash",
+    reference: null,
+    occurredOn: today,
+    namedLineIds: [charged.lineId],
+  });
+  expectSaved(paid.status, ["saved"], "cash for the cleaning");
+}
+
+/**
  * Money for the demo (rent is already on each ledger from its handover):
- * a cleaning charge on one rental, then most Renters paid up by bank
- * transfer, one half paid and the two overdue ones owing. A rental that
- * already has a payment is left alone.
+ * a cleaning charge on one rental paid in cash for it, then most Renters
+ * paid up by bank transfer, one half paid and the two overdue ones owing.
+ * A rental that already has a payment is left alone.
  */
 export async function addDemoMoney(context: DemoContext): Promise<number> {
   const { database } = context.deps;
@@ -40,13 +71,7 @@ export async function addDemoMoney(context: DemoContext): Promise<number> {
       continue;
     }
     if (code === CLEANED_RENTAL && cleaning) {
-      const charged = await addCharge(database, context.actor, rental.id, {
-        chargeTypeId: cleaning.id,
-        amountCents: CLEANING_CENTS,
-        description: "Demo data: interior cleaning",
-        effectiveOn: today,
-      });
-      expectSaved(charged.status, ["saved"], `cleaning charge on ${code}`);
+      await addPaidCleaning(context, rental.id, cleaning.id, today);
     }
     const owing = (await loadRentalLedger(database, operatorId, rental.id)).balanceCents;
     const paying = HALF_PAID_RENTALS.has(code) ? Math.floor(owing / HALF) : owing;

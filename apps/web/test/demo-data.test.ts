@@ -3,6 +3,7 @@ import {
   carSwaps,
   ledgerLines,
   damageRecords,
+  handPaymentNamedLines,
   insuranceClaims,
   issuedDocuments,
   possessions,
@@ -159,7 +160,17 @@ describe("demo data", () => {
           .from(ledgerLines)
           .where(eq(ledgerLines.operatorId, actor.operatorId)),
       );
-      expect(lines.filter((line) => line.kind === "payment")).toHaveLength(15);
+      // One of them paid a cleaning charge in cash as well, recorded as being for the cleaning.
+      expect(lines.filter((line) => line.kind === "payment")).toHaveLength(16);
+      const namedLines = await withTenant(web.db, actor.operatorId, (tx) =>
+        tx
+          .select({ description: ledgerLines.description, amountCents: ledgerLines.amountCents })
+          .from(handPaymentNamedLines)
+          .innerJoin(ledgerLines, eq(ledgerLines.id, handPaymentNamedLines.namedLineId)),
+      );
+      expect(namedLines).toEqual([
+        { description: "Demo data: interior cleaning", amountCents: 60_00 },
+      ]);
       const charged = lines
         .filter((line) => line.kind === "charge")
         .reduce((sum, line) => sum + line.amountCents, 0);
@@ -175,7 +186,7 @@ describe("demo data", () => {
           .from(billingDocuments)
           .where(eq(billingDocuments.operatorId, actor.operatorId)),
       );
-      expect(documents.filter((document) => document.kind === "receipt")).toHaveLength(15);
+      expect(documents.filter((document) => document.kind === "receipt")).toHaveLength(16);
       expect(documents.filter((document) => document.kind === "invoice").length).toBeGreaterThan(0);
 
       expect(await runEveryDemoStep(context)).toBe(0);
