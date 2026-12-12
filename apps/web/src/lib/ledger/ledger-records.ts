@@ -21,7 +21,7 @@ import { recordUserChange, type ActingUser } from "../acting-user";
 import { selectRentalDebitFacts } from "../debits/debit-facts";
 import { collectionChoicesFor, recordDebitPlan } from "../debits/debit-plans";
 import type { DebitCollection } from "../debits/debit-plan-input";
-import { owingLinesOf } from "../debits/owing-lines";
+import { canAllBeNamed } from "../debits/owing-lines";
 import type { ManualPaymentInput } from "../money/manual-payment-input";
 import { usableChargeType } from "./charge-types";
 import type { ChargeInput, ReversalInput } from "./ledger-input";
@@ -238,8 +238,9 @@ export type RentalPayment = ManualPaymentInput & { namedLineIds?: readonly strin
 /**
  * Whether each of these lines is owing on the rental now, read under the
  * rental's lock. The IDs come from a form, so they count for nothing until
- * found among this business's own lines of this rental (rule 1); one paid
- * or reversed since the form was opened is refused, never quietly dropped.
+ * found among this business's own lines of this rental (rule 1); one with
+ * nothing left owing since the form was opened (paid, or reversed) is
+ * refused, never quietly dropped.
  */
 async function areStillOwing(
   tx: AnyTransaction,
@@ -250,9 +251,7 @@ async function areStillOwing(
   if (lineIds.length === 0) {
     return true;
   }
-  const owing = owingLinesOf(await selectRentalDebitFacts(tx, operatorId, rentalId));
-  const owingIds = new Set(owing.map((line) => line.lineId));
-  return lineIds.every((lineId) => owingIds.has(lineId));
+  return canAllBeNamed(await selectRentalDebitFacts(tx, operatorId, rentalId), lineIds);
 }
 
 /**

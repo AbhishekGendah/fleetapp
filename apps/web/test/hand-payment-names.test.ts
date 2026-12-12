@@ -246,6 +246,28 @@ describe("a hand payment that says what it is for", () => {
     ]);
   });
 
+  it("pays each ticked line what the list showed, after cash that named nothing had part-paid one", async () => {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    await payCash(rentalId, 100_00);
+    const leftAloneId = await addChargeOf(rentalId, { amountCents: 60_00 });
+    const tollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
+    const [week, leftAlone, toll] = await owingLines(rentalId);
+    expect([week, leftAlone, toll]).toMatchObject([
+      { owingCents: RENT_CENTS - 100_00 },
+      { lineId: leftAloneId, owingCents: 60_00 },
+      { lineId: tollId, owingCents: TOLL_CENTS },
+    ]);
+
+    // Exactly what the list shows for the week and the newer toll: both paid, the other untouched.
+    await payCash(rentalId, RENT_CENTS - 100_00 + TOLL_CENTS, [tollId, week!.lineId]);
+    expect(await owingLines(rentalId)).toMatchObject([{ lineId: leftAloneId, owingCents: 60_00 }]);
+    expect(await runReadsOwing(rentalId, week!.lineId)).toBe(0);
+    expect(await runReadsOwing(rentalId, tollId)).toBe(0);
+    await runDebits();
+    expect(await debitsOf(rentalId, "pending")).toEqual([]);
+    expect(await overdueOn(rentalId, daysOn(5))).toMatchObject({ overdueCents: 60_00 });
+  });
+
   it("keeps what it named with the payment: on the ledger, in words, and in the log by ID only", async () => {
     const { rentalId } = await rentalWithFirstWeekPaid();
     const tollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS });
@@ -369,10 +391,15 @@ describe("a hand payment that says what it is for", () => {
     // Paid by hand as well: the week is paid now, and the debit's money becomes credit.
     await payCash(rentalId, RENT_CENTS, [week!.lineId]);
     expect(await owingLines(rentalId)).toEqual([]);
+    expect(await runReadsOwing(rentalId, week!.lineId)).toBe(0);
     await bankPays(rentalId);
     expect((await loadRentalLedger(web.db, actor.operatorId, rentalId)).balanceCents).toBe(
       -RENT_CENTS,
     );
+    // Paid twice over: nothing is owing, overdue or left for the debit run in either reading.
+    expect(await owingLines(rentalId)).toEqual([]);
+    expect(await runReadsOwing(rentalId, week!.lineId)).toBe(0);
+    expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
   });
 
   it("keeps each business's named lines to itself (tenant isolation)", async () => {
