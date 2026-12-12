@@ -1694,6 +1694,40 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
   - Test checklist: new rows O-590 to O-594; O-471, O-475, O-485 and
     O-553 updated and set back to "Not tested".
 
+- A payment entered by hand can say which charge it is for (12 Dec;
+  docs/plans/hand-payment-names-its-charge.md, approved by Abhi 12 Dec).
+  **Built on the working branch `ccr-46704b59-jjyhfo`, not yet merged
+  into main, so not yet on the dev site.** It needs database update 0071
+  (a new table), which runs by itself when the branch is merged.
+  - "Record a payment" on a rental lists what is owing, to tick. Ticked
+    money pays the ticked lines first (oldest ticked first); what they
+    cannot take, and any payment with nothing ticked, pays the oldest
+    charge first as before. The Amount follows the ticks, and one line
+    says what the payment will do.
+  - The debit run, Overdue and "Owing since" all count a ticked payment
+    for what it was ticked for: cash for a toll no longer shrinks the
+    week's debit, and an invoice paid on time in cash is not shown as
+    overdue.
+  - The payment's row says "For: ...", its receipt "Payment for: ...",
+    and both statements say it beside the payment. The demo data has one
+    (R02's cleaning, paid in cash).
+  - Review: a money reviewer, a tenancy reviewer, then two independent
+    checkers on every finding. The money review found a real fault in
+    the first build (ticked money could end up on a charge nobody
+    ticked when earlier unticked cash had part-paid a ticked one), and
+    a second one after a debit the bank took back. Both fixed, with
+    tests; the first needed a small change to the shared sums in
+    packages/core (the plan had not expected one; with no ticked
+    payment the sums are as before). The database got one more guard.
+    One known limit is left, which needs a charge dated in the future
+    (B-04). See the plan's "Review of the build".
+  - Checks: 2,025 automatic tests pass; typecheck, lint, duplicates,
+    format, both builds; 255 web browser tests in CI's three groups.
+  - Test checklist: new rows O-595 to O-602; O-278, O-327, O-335,
+    O-337, O-475, O-548 and O-594 updated and set back to "Not tested".
+  - The mockup ("Record a payment: what is it for?") was made first but
+    the form was coded in the same sitting, before Abhi had seen it.
+
 ## Next
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
@@ -1818,12 +1852,11 @@ generator needs Abhi's say-so.
   Done). **For Abhi:** try O-590 to O-593 and the changed rows O-471,
   O-475, O-485 and O-553. Still **for Abhi to
   decide:** whether a charge may be dated in the future (B-04;
-  recommended no), and, before slice 6, **whether to approve the plan
-  that lets a payment by hand say which charge it is for**
-  (docs/plans/hand-payment-names-its-charge.md, written 12 Dec; nothing
-  built; it needs one database update, changes what the debit run takes
-  in some cases, and revisits his 10 Dec "oldest charge first" answer,
-  which stays the rule when nothing is ticked). The rest (B-06, B-10, B-11, what the fix left open, and the
+  recommended no, and the hand-payment review gives one more reason),
+  and **whether to merge the hand-payment build into main** so it goes
+  onto the dev site (docs/plans/hand-payment-names-its-charge.md; built
+  and reviewed on the working branch 12 Dec; it runs database update
+  0071; then try O-595 to O-602 and the changed rows). The rest (B-06, B-10, B-11, what the fix left open, and the
   slice 7 notes B-07 and B-09) is on docs/launch-checklist.md under
   "Money review B".
 

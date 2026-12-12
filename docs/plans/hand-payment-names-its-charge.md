@@ -487,3 +487,99 @@ the PDF maker. "Three parts go ahead" in example 2 is tested as "$300.00
 is still there for the debit run to take and still booked", not by
 running three weeks of debits.
 
+
+## Review of the build (12 Dec 2026)
+
+Money and tenancy, so the deep review: one reviewer for the money, one
+for tenancy and security, then two independent checkers who each worked
+every finding through for themselves, and a fix with a test for every
+bug.
+
+**What was found and fixed**
+
+1. **Ticked money could pay a charge nobody ticked (the serious one).**
+   The build counted a ticked payment before the ordinary oldest-first
+   money. If cash with nothing ticked had already part-paid a ticked
+   line, the ticked payment took that room and pushed the earlier cash
+   onto the next oldest charge. Example: a week of $350.00, $100.00
+   cash with nothing ticked, a $60.00 toll, an $80.00 toll; tick the
+   week and the $80.00 toll and pay the $330.00 the list showed. The
+   build left $60.00 owing on the ticked toll and called the unticked
+   toll paid. Fixed: a ticked payment is counted after all other money,
+   and ticked payments in the order they were entered. This needed a
+   small change to the shared sums in packages/core, which the plan had
+   not expected; with no ticked payment on a rental the sums are the
+   same as before (both checkers compared old and new over many made-up
+   ledgers and found no difference).
+2. **After a debit the bank took back, a tick could take another
+   charge's money.** A debit of $430.00 for a week and an $80.00 toll
+   was taken back; a payment ticked for the toll and for a new $200.00
+   charge sent $280.00 to the taken-back money, and the debit run still
+   read the new charge as owing. Fixed: a tick reaches the taken-back
+   money only for what the debit had collected for that charge, and
+   only after every ticked charge's own lines are paid.
+3. **A correction added to a ticked week later** pulled the payment's
+   leftover back off an older charge it had paid. Fixed: a tick is for
+   the week's lines that existed when the payment was entered.
+4. **The list and Overdue can differ while a debit is on its way.**
+   Left as it is, on purpose: the list shows everything owing, late or
+   not, and does not set aside a debit at the bank. The plan's wording
+   ("as the Overdue screens count it") was corrected. On the launch
+   checklist.
+5. **A stale tick on a week was refused** although the week's
+   correction was still owing. Fixed: a tick on a week holds while any
+   line of that week is owing. A line that is not a charge is refused
+   in the app before the database would refuse it.
+6. **A Stripe payment could be linked to a line that already had
+   ticks**, in the reverse order of the guard the database had. Fixed
+   in 0071 (not yet applied anywhere), with a test.
+7. **Smaller things, fixed:** a length limit on the ticked lines a form
+   may send; the message for a refused tick was not shown; the "For:"
+   lookup now also matches the rental; two ticked payments entered in
+   the same instant are counted in the ledger's order; a ticked line
+   always counts for its own payment whatever the clocks say.
+
+**Known and left, each on docs/launch-checklist.md**
+
+- One limit remains, and needs a charge dated in the future (B-04,
+  still Abhi's to decide): if such a charge is debited and the bank
+  takes the debit back before the charge's date, cash with nothing
+  ticked is paid, and a later charge is ticked and paid in full, the
+  debit run can read that ticked charge as part owing. The total owing
+  is right. Kept as a test so a change is noticed.
+- With a debit already clearing for a ticked line, the cash counts as
+  paid on top and moves on. The form warns first.
+- A statement made after a ticked charge was reversed still says
+  "(for ...)"; a receipt ticked for money handed back prints Stripe's
+  own wording; the line under the list is read out too often by a
+  screen reader.
+- Database update 0071 briefly blocks writes to the ledger while it
+  adds its links. Fine on the dev database; merge it away from the
+  nightly jobs.
+
+**Looked for and found clean:** the debit run never takes more than the
+balance; no money is lost or counted twice; the two readings always
+add up to the same total; recording a payment never makes any line owe
+more; recording a payment and the debit run take the same lock;
+reversals, credits and won disputes; another business can neither name
+nor read these rows (row rules enabled and forced, add-only, IDs only
+in the log).
+
+**How it was checked.** The reviewers' examples are now tests. A check
+over 2,000 made-up ledgers at a time (earlier cash, weeks with
+corrections, a debit the bank took back, up to three ticked payments
+paying exactly, less or more, then more money afterwards) holds the
+list's promise in the business's view and "a ticked, paid charge has
+nothing left to debit" in the debit run's. The code was broken on
+purpose 20 ways; a test failed each time. One checker ran its own
+check over about 400,000 ticked payments and found only the limit
+above. Full checks on the finished branch: 2,025 automatic tests,
+typecheck, lint, duplicates, format, both builds, and all 255 web
+browser tests in the three groups CI runs them in.
+
+Not from this work, noted on the launch checklist: the Renters list
+browser test fails if every web browser test is run in one go (its
+Renter lands on a second page); CI runs three groups, where it passes.
+One timing test of the debit run and "Pause" taking turns failed once
+while the machine was busy with the checkers and passed every time
+after.
