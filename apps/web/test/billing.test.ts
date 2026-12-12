@@ -205,6 +205,42 @@ describe("invoices, credit notes and receipts", () => {
     expect(receipt!.numberText).toMatch(/^RCT-\d+$/);
   });
 
+  it("gives a payment that said what it was for its receipt, kept as issued", async () => {
+    const rentalId = await rentalCharged();
+    const toll = await addCharge(web.db, actor, rentalId, {
+      chargeTypeId: await typeId("Toll"),
+      amountCents: 45_50,
+      description: "Citylink",
+      effectiveOn: "2030-04-03",
+    });
+    if (toll.status !== "saved") {
+      throw new Error(toll.status);
+    }
+    await issuePendingDocuments(deps(WEDNESDAY_3RD), actor, rentalId);
+    await recordPayment(web.db, actor, rentalId, {
+      amountCents: 45_50,
+      method: "cash",
+      reference: null,
+      occurredOn: "2030-04-03",
+      namedLineIds: [toll.lineId],
+    });
+
+    const [receipt] = await issuePendingDocuments(deps(WEDNESDAY_3RD), actor, rentalId);
+
+    // The rent is still owing: the cash paid the toll it named.
+    expect(receipt).toMatchObject({
+      kind: "receipt",
+      totalCents: 45_50,
+      balanceAfterCents: 350_00,
+    });
+    const kept = await loadBillingDocumentPdf(deps(WEDNESDAY_3RD), actor.operatorId, {
+      rentalId,
+      issuedDocumentId: receipt!.issuedDocumentId,
+    });
+    expect(kept!.pdf).toEqual(receipt!.pdf);
+    expect(await issuePendingDocuments(deps(WEDNESDAY_3RD), actor, rentalId)).toEqual([]);
+  });
+
   it("issues what the daily run charged, once, and refuses no number to a failed issue", async () => {
     const rentalId = await rentalCharged();
     const nextNumber = async () => (await loadNumbering(web.db, actor.operatorId))[0]!.nextNumber;
