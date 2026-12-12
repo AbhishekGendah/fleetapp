@@ -1587,6 +1587,22 @@ As built (12 Dec 2026):
   answer is what was written down on the day.
 - **Stripe, Spam Act.** Nothing is sent to Stripe and no message is
   sent to anyone by this change.
+- **Access requests (APP 12), found in the third review round.**
+  "Download everything we hold" lists a Renter's payments but not what
+  each was for or how much of it went to each charge (it does not list
+  the parts of a direct debit either). If that counts as information
+  held about the Renter, the download should include it before real
+  Renters exist. On docs/launch-checklist.md; unverified, for the
+  lawyer.
+- **Consumer law, found in the third review round (not from this
+  change, no worse than before it).** After a debit is taken back by
+  the bank (a lost dispute), the nightly debit run can debit a charge
+  for more than the business's own list shows owing on it, even one the
+  Renter paid by hand: a Renter debited for a charge they hold a
+  receipt for. The total owing is right, but the Renter would be right
+  to complain about that debit. The fix proposed (the debit run takes
+  no more for a charge than the list shows) is in the plan's "Review of
+  the build"; it must be in before a real business runs debits.
 - **Found in the review of the build (consumer law, for the lawyer's
   look at receipts and statements).** A statement made after a ticked
   charge was reversed still says "(for ...)" beside the payment, though

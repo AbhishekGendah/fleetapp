@@ -221,7 +221,10 @@ before the form is coded (first build step).
   quietly sending the money somewhere else.
 - **A ticked charge is reversed later.** The payment's money can no
   longer go there, so it pays the oldest charge first, or becomes
-  credit. Nothing needs fixing by hand.
+  credit. Nothing needs fixing by hand. (As built: for a rent week it
+  first stays with the rest of that week, such as a correction still
+  owing; and a reversed week can still be ticked while its correction
+  is owing.)
 - **The payment itself is reversed.** Its ticks die with it: a reversed
   payment brings no money, so there is nothing to direct.
 - **The business ticked the wrong thing, or forgot to tick.** Reverse
@@ -654,7 +657,7 @@ only ticks.
   adds its links. Fine on the dev database; merge it away from the
   nightly jobs.
 
-**Looked for and found clean (rounds one and two):** the debit run
+**Looked for and found clean (all three rounds):** the debit run
 never takes more than the balance; no money is lost or counted twice;
 the two readings always add up to the same total; recording a payment
 never makes any line owe more; recording a payment and the debit run
@@ -662,10 +665,92 @@ take the same lock; reversals, credits and won disputes; another
 business can neither name nor read these rows (row rules enabled and
 forced, add-only, IDs only in the log).
 
-**Round three: the rebuild checked again.** Two fresh independent
-checkers are going over the rebuild (the money, the database rules and
-tenancy, each with their own made-up ledgers). Their result is written
-here when they finish; the branch is not merged before that.
+**Round three: the rebuild checked again (12 Dec).** Two fresh
+independent checkers went over the rebuild, each with their own
+made-up ledgers (about 4 million between them, with reversals,
+refunds, won and lost disputes, back-dated lines and failed debits,
+which the repo's own many-ledgers test does not make) and their own
+tests against a real database.
+
+What held, for both: the shared sums in packages/core are exactly
+main's; a payment is saved under the rental's lock (payments entered at
+the same moment never pay one line twice, and a payment and the debit
+run take turns either way round); what a ticked payment paid of a line
+never moves afterwards, in either reading; the two readings always add
+up to the same total; no debit is ever above what is owing in all;
+another business can neither name nor read these rows; the log holds
+IDs only; every worked example of rounds one and two.
+
+What they found, and what was done:
+
+- **Fixed: the debit run's reading could depend on the order the
+  database returned rows in.** With two debits for one charge both
+  taken back by the bank (a split whose instalments were both disputed
+  and lost), which taken-back line a ticked payment's leftover reached
+  followed row order, which the database does not promise. The reader
+  now uses a fixed order: the later debit first, which leaves the
+  earlier taken-back line to money that named nothing (it pays the
+  oldest first), so between them they cover the charge as Overdue reads
+  it. Kept as a test; the checker's own ledgers no longer find it.
+- **Fixed: a database rule read the clock.** "A payment says what it is
+  for only as it is entered" compared times, and two transactions can
+  begin in the same microsecond, so a second one could have added parts
+  to the first's payment (not reachable through the app). The rule now
+  reads which transaction wrote the payment line. Kept as a test.
+- **Not fixed, both checkers agree, and no worse than main: after a
+  lost dispute, the debit run can still debit a charge the business
+  ticked and paid in full from its list.** The first "Known and left"
+  point above, which the documents had described wrongly (they said it
+  needed a charge dated in the future; it does not). In no ledger tried did a tick open a gap between the two readings
+  that was not already there; it is the difference between the two
+  readings for cash with nothing ticked, there since the Overdue fix. In ledgers with no ticked payment at all
+  the debit run took more for a charge than the list showed about once
+  in 25,000. Seen end to end against a real database: a $50 debit for
+  a toll the list showed as paid. **Proposed below; not built.**
+- **Noted, harmless today:** after a ticked week is corrected, debited
+  for the difference and that debit is taken back, the debit run reads
+  part of the difference on the correction and part on the taken-back
+  line where the screens read it on the week (one debit is enough; the
+  week is not debited again, so nothing wrong is taken). Statements in
+  the code that "what the run debits next is not changed by a dispute"
+  are true of what it debits, not of every figure it reads.
+- **Noted:** a tick on a reversed week's main line is accepted while
+  that week's correction is still owing (the money goes to the
+  correction); "Download everything we hold" does not include what a
+  payment was for (on docs/launch-checklist.md and docs/legal-notes.md);
+  the repo's own many-ledgers test still makes no reversals, refunds,
+  won disputes or back-dated lines (the checkers' did; on the launch
+  checklist).
+
+**Proposed after round three (not built; needs Abhi's okay because it
+changes the debit run): the debit run takes no more for a charge than
+the list shows.** Today the debit run sizes each part from its own
+reading alone. The change: for each charge (with the lines it stands
+for), take the lesser of what the debit run reads as owing and what the
+business's screens read as owing (`chargeRoomOf` in
+`apps/web/src/lib/debits/debit-facts.ts`, the one place both the debit
+run and Overdue's "booked debits" read it from).
+
+- With no lost dispute standing, the two readings are the same sums, so
+  nothing changes for any rental that has never lost a dispute.
+- After a lost dispute it can only make a debit smaller, never larger,
+  and never makes one where there was none. The disputed charge itself
+  is still not debited again (as today).
+- It closes the case above and the other "Known and left" cases where
+  the debit run reads more on a charge than the screens do, for ticked
+  and unticked money alike. The promise becomes simple: **a debit never
+  takes more for a charge than "Record a payment" shows owing on it.**
+- What it costs: money the debit run would have collected under the
+  wrong charge's name is not collected automatically. It stays owing on
+  the line the screens show it on (the taken-back week), in Overdue,
+  collected by hand until slice 6's arrears list, exactly as taken-back
+  money is today. A debit recorded but not yet sent is dropped if the
+  list no longer shows its amount owing.
+- Tests: the three pinned cases turn into "is not debited"; the
+  end-to-end case against the database; the many-ledgers test checks
+  "room is never above the list" on every step, and is widened with
+  reversals and back-dated lines. Review: deep, two independent
+  checkers, as for any change to the debit run.
 
 Not from this work, noted on the launch checklist: the Renters list
 browser test fails if every web browser test is run in one go (its
