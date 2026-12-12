@@ -129,9 +129,11 @@ Pays the ticked charge in full.
 [ Record payment ]
 ```
 
-- The list is everything still owing on this rental, oldest first, as
-  the Overdue screens count it. A week's rent and its corrections are
-  one line. If nothing is owing the section is not shown.
+- The list is everything still owing on this rental, oldest first,
+  worked out the way the Overdue screens decide which charge is the
+  unpaid one (everything owing is listed, late or not; see "Review of
+  the build", point 4). A week's rent and its corrections are one line.
+  If nothing is owing the section is not shown.
 - A line with a debit on its way says so ("a debit of $350.00 is on its
   way for this"), because ticking it may mean the Renter pays twice.
   The existing warning at the top of the form stays.
@@ -417,11 +419,15 @@ Built as planned, with these points decided or found while building.
   again).
 - **Money handed back can be ticked.** A refund the business made in
   Stripe is owed again as its own line, so it is in the list.
-- **One share per payment.** A payment's ticks are one instruction:
-  "pay these, oldest first, with the whole payment". No amount per tick
-  (choice 5).
-- **A tick is checked against what is owing as Overdue counts it**, under
-  the rental's lock, and the whole payment is refused if any tick fails.
+- **No amount per tick** (choice 5). A payment's ticks are one
+  instruction: "pay these, oldest first, with the whole payment". How
+  that is counted changed after the review (see "Review of the build"):
+  a ticked payment is counted after all other money, in the order the
+  payments were entered, and each ticked line is paid in turn.
+- **A tick is checked against what is owing**, worked out the way
+  Overdue decides which charge is unpaid, under the rental's lock, and
+  the whole payment is refused if any tick fails. A tick on a rent week
+  holds while any line of that week is still owing.
 - **The dispute case** needed one more step than planned: a tick on the
   line that took a debit's money back also stands for the charges that
   debit had paid (the plan had only the other direction). Found by the
@@ -438,10 +444,17 @@ Built as planned, with these points decided or found while building.
   and again just before it sends it) and "Record payment" lock the same
   rental row in the same way, so they always run one after the other.
   Nothing needed fixing.
-- **No change to the sums in packages/core**, as expected. A library
-  for checking a rule over many made-up cases (fast-check 4.11.0, MIT)
-  was added to the core's test tools for the "many made-up ledgers"
-  check, rather than hand-building one (rule 32).
+- **The sums in packages/core did change**, which this plan had not
+  expected ("What gets built", step 3). The review found that the
+  existing mechanism counts money that is for particular charges before
+  the oldest-first money, which is right for a debit and wrong for a
+  ticked payment. The core now lets such money say it is counted last.
+  With no ticked payment on a rental the sums are exactly as before
+  (every earlier test still passes unchanged). See "Review of the
+  build", point 1.
+- **A library for checking a rule over many made-up cases**
+  (fast-check 4.11.0, MIT) was added to the test tools of the core and
+  of the web app, rather than hand-building one (rule 32).
 - **Tidied on the way** (told to Abhi): the helper that links a table
   to a ledger line was in the debit tables' file; it is now shared with
   the new table. The bond's "Record bond received" form lost a
@@ -462,7 +475,10 @@ the payment or the ticked charge; a debit the bank took back, lost and
 won; a debit on its way; the receipt and both statements' wording;
 tenant isolation through the app and against the database; the table
 being add-only; 100 made-up ledgers at a time checked for "owing always
-adds up to the balance"; and the form in a browser at phone width and
+adds up to the balance"; 2,000 made-up ledgers at a time (with earlier
+cash, weeks with corrections, a debit the bank took back, and up to
+three ticked payments paying exactly, less or more) checked for the
+list's promise; and the form in a browser at phone width and
 by keyboard, with the accessibility check and the download budget
 (unchanged at 400 KB). Each was seen to fail with its line broken on
 purpose. Not covered: the PDF file's own text is not read back (no test

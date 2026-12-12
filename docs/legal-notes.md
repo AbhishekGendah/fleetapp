@@ -1580,4 +1580,18 @@ As built (12 Dec 2026):
   reversal and a new payment, each with its own receipt.
 - **Stripe, Spam Act.** Nothing is sent to Stripe and no message is
   sent to anyone by this change.
+- **Found in the review of the build (consumer law, for the lawyer's
+  look at receipts and statements).** A statement made after a ticked
+  charge was reversed still says "(for ...)" beside the payment, though
+  the money then counts against the oldest charge; the reversed charge
+  and its reversal are both on the same statement, so the story can be
+  followed, but the wording could be clearer. A receipt for a payment
+  ticked for money handed back prints Stripe's own line text. Both on
+  docs/launch-checklist.md.
+- **What "paid" means once ticked.** The review found, and the build
+  fixed, a case where ticked money was counted against a charge nobody
+  ticked. As fixed: pay what the list shows for the ticked lines and
+  those lines are paid, on the screens, on the statement's running
+  order and for the debit run alike. This matters for the Renter: a
+  charge they paid and named is not debited again and not called late.
 

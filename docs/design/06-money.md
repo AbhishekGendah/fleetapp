@@ -123,20 +123,36 @@ Built 12 Dec 2026 (docs/plans/hand-payment-names-its-charge.md). It
 changes Abhi's 10 Dec answer "oldest charge first" only where the
 business says otherwise.
 
-- "Record a payment" on a rental lists what is owing, oldest first, as
-  Overdue counts it: a one-off charge, a rent week with its corrections
-  as one line, or money handed back (a refund made in Stripe) that is
-  owed again. A line says so when a debit is on its way for it or
-  booked for it. The business may tick any of them.
+- "Record a payment" on a rental lists what is owing, oldest first, the
+  way Overdue decides which charge is the unpaid one: a one-off charge, a
+  rent week with its corrections as one line, or money handed back (a
+  refund made in Stripe) that is owed again. A line says so when a debit
+  is on its way for it or booked for it. The business may tick any of
+  them. The list shows everything owing, late or not: it does not set
+  aside a debit that is on its way, so while one is at the bank and cash
+  with nothing ticked has been paid, the list can show the money against
+  the week being debited where Overdue shows it against a newer charge.
 - The payment's money pays what was ticked first, the oldest ticked line
   first. What they cannot take (the payment was more, or a ticked line
   was reversed later) pays the oldest charge first, or stays as credit.
+- A ticked payment is counted after all the other money (debits, credits
+  and hand money with nothing ticked, whenever that was paid), and ticked
+  payments are counted in the order they were entered, each one's
+  leftover before the next. That is what makes the list's promise hold:
+  pay exactly what the list shows for the ticked lines and they end at
+  nothing, with every other line as it was. (Counted first, a ticked
+  payment took the room earlier cash had already filled, and that cash
+  then paid a charge nobody ticked: found in the review of the build.)
+- A tick on a rent week is for the week's lines that existed when the
+  payment was entered. A correction added to that week later is owing by
+  itself; it does not pull the payment's money back off another charge.
 - A payment with nothing ticked pays the oldest charge first, as before.
   Payments recorded before this was built are left as they were.
 - Only what is owing on that rental at the moment of saving can be
-  ticked, checked on the server under the rental's lock. A line paid or
-  reversed since the form opened refuses the whole payment with a
-  message; nothing is quietly sent elsewhere.
+  ticked, checked on the server under the rental's lock. A line with
+  nothing left owing since the form opened (paid, or reversed) refuses
+  the whole payment with a message; nothing is quietly sent elsewhere. A
+  tick on a rent week holds while any line of that week is still owing.
 - The ticks are kept in their own table (`hand_payment_named_lines`:
   which payment line, which line it was for; no amounts), added in the
   same transaction as the payment and never changed. The database
@@ -147,7 +163,18 @@ business says otherwise.
 - A debit the bank took back in a dispute: a ticked charge stands for
   itself, its week's corrections and the line that took its debit's
   money back (and the other way round), so the debit run and Overdue
-  send the cash to the same debt.
+  send the cash to the same debt. The money goes to every ticked
+  charge's own lines first, and only then to the line that took money
+  back, and to that line for no more than the debit had collected for
+  the ticked charge: a ticked toll takes none of what is owed for the
+  week the same debit had paid, and the debit run never debits a charge
+  that was ticked and paid.
+- A debit already on its way for a ticked line: once it clears, the
+  debit's money is the money that pays that line, and the cash counts as
+  paid on top, so it moves on (to the next ticked line if the cash was
+  short of all of them, otherwise to the oldest charge, or to credit).
+  The form warns before a payment is recorded while a debit is on its
+  way.
 - The debit run's two limits are unchanged: a part takes no more than
   is owing on its own charge, and all debits together no more than the
   balance less what is on its way. A ticked payment stops shrinking
