@@ -122,10 +122,14 @@ export function paidPartsOf(
   if (!tickedLineIds.every(canBeNamed)) {
     return null;
   }
+  const paidParts: PaidPart[] = [];
   let moneyLeft = amountCents;
-  return tickedOwingOf(owing, tickedLineIds, chargeIdsOf).flatMap((charge) => {
+  for (const charge of tickedOwingOf(owing, tickedLineIds, chargeIdsOf)) {
     const part = Math.min(charge.owingCents, moneyLeft);
     moneyLeft -= part;
-    return part > 0 ? [{ lineId: charge.id, amountCents: part }] : [];
-  });
+    if (part > 0) {
+      paidParts.push({ lineId: charge.id, amountCents: part });
+    }
+  }
+  return paidParts;
 }

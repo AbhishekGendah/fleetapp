@@ -266,6 +266,11 @@ async function paidPartsFor(
  * (docs/plans/hand-payment-names-its-charge.md): how much of it pays each
  * is worked out here, once, and kept with it; otherwise, and for what is
  * left after them, its money pays the oldest charge first.
+ *
+ * Takes the database itself, not a transaction already open: the database
+ * accepts what a payment is for only from the transaction that wrote the
+ * payment line (migration 0071), and a line written inside a nested
+ * transaction (a savepoint) does not count as that.
  */
 export async function recordPayment(
   database: AnyDatabase,

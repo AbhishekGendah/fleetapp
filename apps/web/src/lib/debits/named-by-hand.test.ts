@@ -664,8 +664,8 @@ describe("a named payment after the bank took back two debits for one charge", (
       {
         lineId: "cash",
         shares: [
-          { chargeIds: ["repair", "taken-back-1"], amountCents: 50_00 },
           { chargeIds: ["repair", "taken-back-2"], amountCents: 50_00 },
+          { chargeIds: ["repair", "taken-back-1"], amountCents: 50_00 },
         ],
       },
     ]);
@@ -673,6 +673,42 @@ describe("a named payment after the bank took back two debits for one charge", (
       run: { late: 60_00, "taken-back-1": TOLL },
       standing: { toll: TOLL, late: 60_00 },
     });
+  });
+
+  it("reads the same whatever order the database returns the debits' rows in", () => {
+    const split = facts({
+      lines: [
+        line("repair", "charge", 100_00, "2026-12-01"),
+        cash("paid-1", 50_00, "2026-12-05"),
+        cash("paid-2", 50_00, "2026-12-12"),
+        line("taken-back-1", "refund", 50_00, "2026-12-15"),
+        line("toll", "charge", 40_00, "2026-12-17"),
+        line("taken-back-2", "refund", 50_00, "2026-12-20"),
+      ],
+      clearedParts: [
+        { paymentId: "debit-1", paymentLineId: "paid-1", chargeId: "repair", amountCents: 50_00 },
+        { paymentId: "debit-2", paymentLineId: "paid-2", chargeId: "repair", amountCents: 50_00 },
+      ],
+      disputes: [
+        { lostLineId: "taken-back-1", paymentLineId: "paid-1", wonLineId: null },
+        { lostLineId: "taken-back-2", paymentLineId: "paid-2", wonLineId: null },
+      ],
+    });
+    const read = entered(
+      paid(split, cash("ticked", 50_00, "2026-12-21"), ["repair"]),
+      cash("cash", 50_00, "2026-12-22"),
+    );
+    const otherOrder = {
+      ...read,
+      clearedParts: [...read.clearedParts].reverse(),
+      disputes: [...read.disputes].reverse(),
+      namedByHand: [...read.namedByHand].reverse(),
+    };
+
+    expect(bothReadings(otherOrder)).toEqual(bothReadings(read));
+    // The ticked money reaches the later taken-back line, so the cash that
+    // named nothing finds the earlier one, as it finds the repair in Overdue.
+    sameInBoth(read, { toll: 40_00 });
   });
 
   it("keeps to the line itself first for what no debit had collected of it", () => {

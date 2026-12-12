@@ -29,16 +29,22 @@ interface TakenBack {
 function takenBackByCharge(
   facts: RentalDebitFacts,
   chargeIdsOf: (chargeId: string) => string[],
+  placeOf: (lineId: string) => number,
 ): Map<string, TakenBack[]> {
   const lostByPaymentLine = new Map<string, string[]>();
   for (const { paymentLineId, lostLineId } of standingDisputesOf(facts)) {
-    lostByPaymentLine.set(paymentLineId, [
-      ...(lostByPaymentLine.get(paymentLineId) ?? []),
-      lostLineId,
-    ]);
+    lostByPaymentLine.set(
+      paymentLineId,
+      [...(lostByPaymentLine.get(paymentLineId) ?? []), lostLineId].sort(
+        (first, second) => placeOf(first) - placeOf(second),
+      ),
+    );
   }
   const takenBack = new Map<string, TakenBack[]>();
-  for (const { chargeId, paymentLineId, amountCents } of facts.clearedParts) {
+  for (const { chargeId, paymentLineId, amountCents } of latestDebitFirst(
+    facts.clearedParts,
+    placeOf,
+  )) {
     const lostLineIds = lostByPaymentLine.get(paymentLineId);
     const key = chargeIdsOf(chargeId)[0] ?? chargeId;
     if (lostLineIds) {
@@ -46,6 +52,25 @@ function takenBackByCharge(
     }
   }
   return takenBack;
+}
+
+/**
+ * A debit's cleared parts in a fixed order, never the order the database
+ * happened to return them in: the debit entered last first (then by
+ * charge). When two debits for one charge were both taken back, a named
+ * line's leftover so reaches the later taken-back line first and leaves
+ * the earlier one to money that named nothing, which pays the oldest line
+ * first: between them they cover the charge's debt as Overdue reads it.
+ */
+function latestDebitFirst(
+  clearedParts: RentalDebitFacts["clearedParts"],
+  placeOf: (lineId: string) => number,
+): RentalDebitFacts["clearedParts"] {
+  return [...clearedParts].sort(
+    (first, second) =>
+      placeOf(second.paymentLineId) - placeOf(first.paymentLineId) ||
+      placeOf(first.chargeId) - placeOf(second.chargeId),
+  );
 }
 
 /**
@@ -66,12 +91,13 @@ function sharesOfPart(
   takenBack: readonly TakenBack[],
 ): ChargeShare[] {
   const inOrder = (...lineIds: string[]): string[] => [...new Set([part.namedLineId, ...lineIds])];
+  const forTakenBack: ChargeShare[] = [];
   let leftCents = part.amountCents;
-  const forTakenBack = takenBack.map(({ cents, lostLineIds }) => {
+  for (const { cents, lostLineIds } of takenBack) {
     const amountCents = Math.min(leftCents, cents);
     leftCents -= amountCents;
-    return { chargeIds: inOrder(...lostLineIds, ...memberIds), amountCents };
-  });
+    forTakenBack.push({ chargeIds: inOrder(...lostLineIds, ...memberIds), amountCents });
+  }
   return [{ chargeIds: inOrder(...memberIds), amountCents: leftCents }, ...forTakenBack].filter(
     (share) => share.amountCents > 0,
   );
@@ -92,7 +118,7 @@ export function handDirectedMoneyOf(
   }
   const position = new Map(facts.lines.map((line, index) => [line.id, index]));
   const placeOf = (lineId: string): number => position.get(lineId) ?? facts.lines.length;
-  const takenBack = takenBackByCharge(facts, chargeIdsOf);
+  const takenBack = takenBackByCharge(facts, chargeIdsOf, placeOf);
   const partsByPayment = new Map<string, RentalDebitFacts["namedByHand"]>();
   for (const part of facts.namedByHand) {
     partsByPayment.set(part.paymentLineId, [
