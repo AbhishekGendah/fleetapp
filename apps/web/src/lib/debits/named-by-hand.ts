@@ -41,33 +41,40 @@ function takenBackByCharge(
     );
   }
   const takenBack = new Map<string, TakenBack[]>();
-  for (const { chargeId, paymentLineId, amountCents } of latestDebitFirst(
-    facts.clearedParts,
+  for (const { chargeId, amountCents, lostLineIds } of lastTakenBackFirst(
+    facts.clearedParts.flatMap((part) => {
+      const lostLineIds = lostByPaymentLine.get(part.paymentLineId);
+      return lostLineIds ? [{ ...part, lostLineIds }] : [];
+    }),
     placeOf,
   )) {
-    const lostLineIds = lostByPaymentLine.get(paymentLineId);
     const key = chargeIdsOf(chargeId)[0] ?? chargeId;
-    if (lostLineIds) {
-      takenBack.set(key, [...(takenBack.get(key) ?? []), { cents: amountCents, lostLineIds }]);
-    }
+    takenBack.set(key, [...(takenBack.get(key) ?? []), { cents: amountCents, lostLineIds }]);
   }
   return takenBack;
 }
 
+type TakenBackPart = RentalDebitFacts["clearedParts"][number] & { lostLineIds: string[] };
+
 /**
- * A debit's cleared parts in a fixed order, never the order the database
- * happened to return them in: the debit entered last first (then by
- * charge). When two debits for one charge were both taken back, a named
- * line's leftover so reaches the later taken-back line first and leaves
- * the earlier one to money that named nothing, which pays the oldest line
- * first: between them they cover the charge's debt as Overdue reads it.
+ * The parts of debits the bank took back, in a fixed order, never the
+ * order the database happened to return them in (a reading must not change
+ * from one read to the next): the debit taken back last first, then by the
+ * debit and the charge. Which comes first only matters when two debits for
+ * one charge were both taken back. Last first is a tie-break, not a
+ * promise: it leaves the line that took the money back earlier to money
+ * that named nothing, which pays the oldest line first, and that agrees
+ * with Overdue in the plain case and no less often than the other way
+ * round in the rest.
  */
-function latestDebitFirst(
-  clearedParts: RentalDebitFacts["clearedParts"],
+function lastTakenBackFirst(
+  parts: readonly TakenBackPart[],
   placeOf: (lineId: string) => number,
-): RentalDebitFacts["clearedParts"] {
-  return [...clearedParts].sort(
+): TakenBackPart[] {
+  const takenBackAt = (part: TakenBackPart): number => placeOf(part.lostLineIds[0] ?? "");
+  return [...parts].sort(
     (first, second) =>
+      takenBackAt(second) - takenBackAt(first) ||
       placeOf(second.paymentLineId) - placeOf(first.paymentLineId) ||
       placeOf(first.chargeId) - placeOf(second.chargeId),
   );

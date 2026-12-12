@@ -711,6 +711,35 @@ describe("a named payment after the bank took back two debits for one charge", (
     sameInBoth(read, { toll: 40_00 });
   });
 
+  it("goes by when each debit was taken back, not when it was made", () => {
+    const laterDebitLostFirst = facts({
+      lines: [
+        line("repair", "charge", 100_00, "2026-12-01"),
+        cash("paid-1", 50_00, "2026-12-05"),
+        cash("paid-2", 50_00, "2026-12-12"),
+        line("taken-back-2", "refund", 50_00, "2026-12-15"),
+        line("toll", "charge", 40_00, "2026-12-17"),
+        line("taken-back-1", "refund", 50_00, "2026-12-20"),
+      ],
+      clearedParts: [
+        { paymentId: "debit-1", paymentLineId: "paid-1", chargeId: "repair", amountCents: 50_00 },
+        { paymentId: "debit-2", paymentLineId: "paid-2", chargeId: "repair", amountCents: 50_00 },
+      ],
+      disputes: [
+        { lostLineId: "taken-back-1", paymentLineId: "paid-1", wonLineId: null },
+        { lostLineId: "taken-back-2", paymentLineId: "paid-2", wonLineId: null },
+      ],
+    });
+
+    sameInBoth(
+      entered(
+        paid(laterDebitLostFirst, cash("ticked", 50_00, "2026-12-21"), ["repair"]),
+        cash("cash", 50_00, "2026-12-22"),
+      ),
+      { toll: 40_00 },
+    );
+  });
+
   it("keeps to the line itself first for what no debit had collected of it", () => {
     const partDebited = {
       ...takenBack,
