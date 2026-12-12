@@ -2,7 +2,7 @@ import { expectAccessible } from "@fleetapp/e2e/accessibility";
 import { scriptKilobytes } from "@fleetapp/e2e/download-size";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { PHONE_VIEWPORT } from "./e2e-settings";
+import { PHONE_VIEWPORT, RENTAL_PAGE_BUDGET_KB } from "./e2e-settings";
 import { openRentalPage, rentalOutAndCharged } from "./money-steps";
 import { expectFingertipTall, expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
@@ -17,8 +17,6 @@ import type { RentalParties } from "./rental-steps";
  */
 const RENTER = { name: "Tessa Ticks", email: "tessa.ticks@example.test", phone: "0412001301" };
 const PARTIES: RentalParties = { renterName: RENTER.name, carRego: "E2E1301" };
-/** The rental page's JavaScript, compressed: as in money.e2e.ts. */
-const RENTAL_PAGE_BUDGET_KB = 400;
 const NOTHING_TICKED = "Nothing ticked: this pays the oldest charge first.";
 const NO_LONGER_OWING =
   "One of the charges you ticked is no longer owing. Check the list and try again.";

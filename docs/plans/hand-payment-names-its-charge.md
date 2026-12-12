@@ -396,9 +396,9 @@ Checked as a senior engineer would, and changed where needed:
 
 Built as planned, with these points decided or found while building.
 
-- **The mockup.** Made before the form was coded
-  (https://claude.ai/artifact/628XVFAhrxUHkHsPSspqZG), but the form was
-  coded in the same sitting, before Abhi had looked at it. The built
+- **The mockup.** Made before the form was coded (the artifact "Record
+  a payment: what is it for?"), but the form was coded in the same
+  sitting, before Abhi had looked at it. The built
   form follows it; wording and layout are easy to change if he wants
   them different. Two small differences from the mockup: the note for a
   split reads "$300.00 of this is booked for direct debits still to

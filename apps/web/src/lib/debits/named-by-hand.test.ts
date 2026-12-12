@@ -6,7 +6,8 @@ import {
   type DebitLedgerLine,
   type RentalDebitFacts,
 } from "./debit-facts";
-import { handDirectedMoneyOf, standingDisputesOf } from "./named-by-hand";
+import { handDirectedMoneyOf } from "./named-by-hand";
+import { standingDisputesOf } from "./standing-disputes";
 import { owingLinesOf } from "./owing-lines";
 
 const RENT = 350_00;

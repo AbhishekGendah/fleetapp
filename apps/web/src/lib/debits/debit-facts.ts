@@ -17,7 +17,8 @@ import {
 import { and, asc, eq, gt, inArray, type SQL } from "drizzle-orm";
 import { alias, type PgColumn } from "drizzle-orm/pg-core";
 
-import { handDirectedMoneyOf, standingDisputesOf } from "./named-by-hand";
+import { handDirectedMoneyOf } from "./named-by-hand";
+import { standingDisputesOf } from "./standing-disputes";
 
 /**
  * What a rental's direct debits have done to its charges, read in one place

@@ -76,6 +76,50 @@ function useTickedLines(
 }
 
 /**
+ * "What is it for?": the owing lines to tick, and one line saying what the
+ * payment will do as it stands. `problem` is what the server or the form's
+ * own check says of the ticks (they travel in a box nobody sees, so it is
+ * said here).
+ */
+function WhatForSection(props: {
+  choices: readonly OwingChoice[];
+  tickedIds: readonly string[];
+  onToggle: (lineId: string) => void;
+  summary: string;
+  problem: string | undefined;
+}) {
+  return (
+    <FormSection title="What is it for?">
+      <p className="text-muted-foreground text-sm">
+        Tick nothing and it pays the oldest charge first.
+      </p>
+      <div className="divide-border flex flex-col divide-y">
+        {props.choices.map((choice) => (
+          <Checkbox
+            key={choice.lineId}
+            className="items-start [&>input]:mt-2.5 [&>input]:shrink-0"
+            checked={props.tickedIds.includes(choice.lineId)}
+            onChange={() => props.onToggle(choice.lineId)}
+            label={<ChoiceLabel choice={choice} />}
+          />
+        ))}
+      </div>
+      {props.problem ? (
+        <p role="alert" className="text-destructive text-sm font-medium">
+          {props.problem}
+        </p>
+      ) : null}
+      <p
+        className="bg-accent text-teal-dark rounded-md px-3 py-2 text-sm font-semibold"
+        aria-live="polite"
+      >
+        {props.summary}
+      </p>
+    </FormSection>
+  );
+}
+
+/**
  * Money received by bank transfer or cash on a rental
  * (docs/plans/hand-payment-names-its-charge.md): as any money received by
  * hand, and the business may tick which owing lines it is for. Ticking
@@ -104,28 +148,13 @@ export function RentalPaymentForm(props: {
   });
   const whatFor =
     props.owingChoices.length > 0 ? (
-      <FormSection title="What is it for?">
-        <p className="text-muted-foreground text-sm">
-          Tick nothing and it pays the oldest charge first.
-        </p>
-        <div className="divide-border flex flex-col divide-y">
-          {props.owingChoices.map((choice) => (
-            <Checkbox
-              key={choice.lineId}
-              className="items-start [&>input]:mt-2.5 [&>input]:shrink-0"
-              checked={ticked.tickedIds.includes(choice.lineId)}
-              onChange={() => ticked.toggle(choice.lineId)}
-              label={<ChoiceLabel choice={choice} />}
-            />
-          ))}
-        </div>
-        <p
-          className="bg-accent text-teal-dark rounded-md px-3 py-2 text-sm font-semibold"
-          aria-live="polite"
-        >
-          {summary}
-        </p>
-      </FormSection>
+      <WhatForSection
+        choices={props.owingChoices}
+        tickedIds={ticked.tickedIds}
+        onToggle={ticked.toggle}
+        summary={summary}
+        problem={fields.errorFor("namedLineIds")}
+      />
     ) : null;
   return (
     <ChangeFormShell form={form} submitLabel="Record payment">

@@ -18,4 +18,10 @@ export const E2E_BUCKETS = { general: "e2e-general", identity: "e2e-identity" } 
 export const SIGNED_IN_STATE_PATH = "e2e/.state/signed-in.json";
 export const AUTHENTICATOR_KEY_PATH = "e2e/.state/authenticator-key.txt";
 
+/**
+ * The rental page's JavaScript, compressed (rule 33). Raised only on purpose,
+ * with the reason in the commit.
+ */
+export const RENTAL_PAGE_BUDGET_KB = 400;
+
 export { MINIMUM_TOUCH_TARGET_PX, PHONE_VIEWPORT } from "@fleetapp/e2e/settings";
