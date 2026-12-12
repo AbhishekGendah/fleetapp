@@ -252,7 +252,7 @@ async function paidPartsFor(
   rentalId: string,
   input: RentalPayment,
 ): Promise<PaidPart[] | null> {
-  const namedLineIds = [...new Set(input.namedLineIds ?? [])];
+  const namedLineIds = input.namedLineIds ?? [];
   if (namedLineIds.length === 0) {
     return [];
   }
