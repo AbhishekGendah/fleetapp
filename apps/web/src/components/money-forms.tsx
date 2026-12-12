@@ -11,6 +11,8 @@ import { FormField } from "@fleetapp/ui/form-field";
 import { Input } from "@fleetapp/ui/input";
 import { MoneyInput } from "@fleetapp/ui/money-input";
 import { Select } from "@fleetapp/ui/select";
+import type { FormFields } from "@fleetapp/ui/use-form-fields";
+import type * as React from "react";
 import { z } from "zod";
 
 import {
@@ -21,28 +23,21 @@ import {
 } from "../lib/money/manual-payment-input";
 import { ChangeFormShell, useChangeForm } from "./change-form-shell";
 
-type ChangeAction = (state: ChangeFormState, formData: FormData) => Promise<ChangeFormState>;
+export type ChangeAction = (state: ChangeFormState, formData: FormData) => Promise<ChangeFormState>;
 
-/** Money received by bank transfer or cash (a bond, a rent payment). */
-export function ManualPaymentForm(props: {
-  action: ChangeAction;
+/**
+ * The boxes any money received by hand has: how much, how, the day and a
+ * reference. `afterAmount` sits under the amount (what a rental's payment
+ * is for).
+ */
+export function ManualPaymentBoxes(props: {
+  fields: FormFields<ManualPaymentField>;
   today: string;
-  initialValues: Record<ManualPaymentField, string>;
-  submitLabel: string;
-  /** Said before saving, e.g. a debit already on its way (slice 5). */
-  warning?: string;
+  afterAmount?: React.ReactNode;
 }) {
-  const form = useChangeForm({
-    action: props.action,
-    fields: MANUAL_PAYMENT_FIELDS,
-    initialValues: props.initialValues,
-    validate: (values) => fieldErrorsOf(manualPaymentInputSchema(props.today).safeParse(values)),
-    isRequired: (field) => REQUIRED_MANUAL_PAYMENT_FIELDS.has(field),
-  });
-  const { fields } = form;
+  const { fields } = props;
   return (
-    <ChangeFormShell form={form} submitLabel={props.submitLabel}>
-      {props.warning ? <p className="text-sm font-medium">{props.warning}</p> : null}
+    <>
       <FormField
         htmlFor={fields.idFor("amountCents")}
         label="Amount"
@@ -54,6 +49,7 @@ export function ManualPaymentForm(props: {
           onValueChange={(value) => fields.setValue("amountCents", value)}
         />
       </FormField>
+      {props.afterAmount}
       <FormField
         htmlFor={fields.idFor("method")}
         label="How"
@@ -91,6 +87,27 @@ export function ManualPaymentForm(props: {
           autoCapitalize="characters"
         />
       </FormField>
+    </>
+  );
+}
+
+/** Money received by bank transfer or cash on a bond. */
+export function ManualPaymentForm(props: {
+  action: ChangeAction;
+  today: string;
+  initialValues: Record<ManualPaymentField, string>;
+  submitLabel: string;
+}) {
+  const form = useChangeForm({
+    action: props.action,
+    fields: MANUAL_PAYMENT_FIELDS,
+    initialValues: props.initialValues,
+    validate: (values) => fieldErrorsOf(manualPaymentInputSchema(props.today).safeParse(values)),
+    isRequired: (field) => REQUIRED_MANUAL_PAYMENT_FIELDS.has(field),
+  });
+  return (
+    <ChangeFormShell form={form} submitLabel={props.submitLabel}>
+      <ManualPaymentBoxes fields={form.fields} today={props.today} />
     </ChangeFormShell>
   );
 }

@@ -14,9 +14,11 @@ import { FormDialog } from "@fleetapp/ui/form-dialog";
 import { BadgePercent, Landmark, Mail, Plus, ReceiptText, Undo2 } from "lucide-react";
 import Link from "next/link";
 
-import { CorrectionForm, ManualPaymentForm } from "../../../components/money-forms";
+import { CorrectionForm } from "../../../components/money-forms";
+import { RentalPaymentForm } from "../../../components/rental-payment-form";
 import { appDb } from "../../../lib/app-db";
 import { loadChargeNotices, type ChargeNotice } from "../../../lib/billing/charge-notice-run";
+import { loadRentalOwingLines } from "../../../lib/debits/debit-standing";
 import {
   isWaitingForDebit,
   loadRentalDebitState,
@@ -28,7 +30,8 @@ import { isDailyRateWaivable } from "../../../lib/ledger/daily-rate-waiver";
 import { chargeStart } from "../../../lib/ledger/ledger-input";
 import { loadRentalLedger, type LedgerLineView } from "../../../lib/ledger/ledger-queries";
 import { OPEN_FOR_MONEY } from "../../../lib/ledger/ledger-records";
-import { manualPaymentStart } from "../../../lib/money/manual-payment-input";
+import { owingChoicesOf } from "../../../lib/money/owing-choices";
+import { rentalPaymentStart } from "../../../lib/money/rental-payment-input";
 import { renterMoneyPath } from "../../../lib/paths";
 import type { RentalDetail } from "../../../lib/rentals/rental-queries";
 import type { RentalClock } from "../../../lib/rentals/rental-records";
@@ -177,11 +180,15 @@ export async function MoneyCard(props: {
   if (!HAS_MONEY.has(rental.status) && rental.status !== "cancelled") {
     return null;
   }
-  const [ledger, chargeTypes, debits, notices] = await Promise.all([
+  const today = todayInTimeZone(clock.now, clock.timeZone);
+  const isOpen = OPEN_FOR_MONEY.has(rental.status);
+  const [ledger, chargeTypes, debits, notices, owingLines] = await Promise.all([
     loadRentalLedger(appDb, user.operatorId, rental.id),
     listChargeTypes(appDb, user.operatorId),
     loadRentalDebitState(appDb, user.operatorId, rental, clock),
     loadChargeNotices(appDb, user.operatorId, rental.id, clock.timeZone),
+    // Only "Record a payment" lists them, and only an open rental has it.
+    isOpen ? loadRentalOwingLines(appDb, user.operatorId, rental.id, today) : [],
   ]);
   // A reversed charge is no longer owed, so how it is collected can't change.
   const reversedIds = new Set(ledger.lines.flatMap((line) => line.reversesId ?? []));
@@ -193,8 +200,6 @@ export async function MoneyCard(props: {
   if (!hasMoneyToShow(rental.status, ledger.lines.length)) {
     return null;
   }
-  const today = todayInTimeZone(clock.now, clock.timeZone);
-  const isOpen = OPEN_FOR_MONEY.has(rental.status);
   const usable = chargeTypes.filter((type) => !type.isArchived);
   return (
     <Card>
@@ -264,11 +269,11 @@ export async function MoneyCard(props: {
                 title="Record a payment"
                 triggerIcon={<ReceiptText aria-hidden />}
               >
-                <ManualPaymentForm
+                <RentalPaymentForm
                   action={recordPaymentAction.bind(null, rental.id)}
                   today={today}
-                  initialValues={manualPaymentStart(Math.max(ledger.balanceCents, 0), today)}
-                  submitLabel="Record payment"
+                  initialValues={rentalPaymentStart(Math.max(ledger.balanceCents, 0), today)}
+                  owingChoices={owingChoicesOf(owingLines, ledger.lines)}
                   {...(debits.pending
                     ? {
                         warning: `A debit of ${formatCents(debits.pending.cents)} is on its way from the Renter's bank. Recording this as well may mean they pay twice; any overpayment stays as credit.`,
