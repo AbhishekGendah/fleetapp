@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   ledgerBalanceCents,
   owingCharges,
+  owingChargesBeyond,
   owingChargesWith,
   type DatedLedgerLine,
   type DirectedMoney,
@@ -11,9 +12,10 @@ import {
 
 /**
  * Money that says what it is for (docs/plans/hand-payment-names-its-charge.md):
- * a payment entered by hand that named the lines it pays. The examples say
- * what it does; the checks over many made-up ledgers say what can never
- * happen, whatever was named.
+ * a payment entered by hand that named the lines it pays. It is counted
+ * last: the person chose from what was owing once everything else paid in
+ * had been counted. The examples say what it does; the checks over many
+ * made-up ledgers say what can never happen, whatever was named.
  */
 
 function line(
@@ -37,6 +39,7 @@ const naming = (
 ): DirectedMoney => ({
   lineId,
   shares: [{ chargeIds, amountCents }],
+  isCountedLast: true,
 });
 
 describe("a payment that named what it pays", () => {
@@ -84,6 +87,84 @@ describe("a payment that named what it pays", () => {
   });
 });
 
+describe("when a payment that named what it pays is counted", () => {
+  const week = line("week", "charge", 350_00, "2026-12-04");
+  const earlyCash = line("early-cash", "payment", 100_00, "2026-12-05");
+  const tollX = line("toll-x", "charge", 60_00, "2026-12-08");
+  const tollB = line("toll-b", "charge", 80_00, "2026-12-10");
+  const cash = line("cash", "payment", 330_00, "2026-12-11");
+  const forWeekThenTollB: DirectedMoney = {
+    lineId: "cash",
+    shares: [
+      { chargeIds: ["week"], amountCents: 330_00 },
+      { chargeIds: ["toll-b"], amountCents: 330_00 },
+    ],
+  };
+
+  it("comes after the money that pays the oldest charge, so it fills what that money left", () => {
+    const lines = [week, earlyCash, tollX, tollB, cash];
+
+    expect(owingOf(owingCharges([week, earlyCash, tollX, tollB]))).toEqual({
+      week: 250_00,
+      "toll-x": 60_00,
+      "toll-b": 80_00,
+    });
+    expect(
+      owingOf(owingChargesWith(lines, [{ ...forWeekThenTollB, isCountedLast: true }])),
+    ).toEqual({ "toll-x": 60_00 });
+    // Counted first, as a debit's money is, it would take the room the early cash had filled.
+    expect(owingOf(owingChargesWith(lines, [forWeekThenTollB]))).toEqual({ "toll-b": 60_00 });
+  });
+
+  it("comes after other money whenever that money was paid, even later", () => {
+    const lines = [week, tollX, line("cash", "payment", 60_00, "2026-12-09"), earlyCash];
+
+    expect(owingOf(owingChargesWith(lines, [naming("cash", ["toll-x"], 60_00)]))).toEqual({
+      week: 250_00,
+    });
+  });
+
+  it("counts each such payment in the order given, its leftover before the next", () => {
+    const lines = [
+      line("first", "charge", 100_00, "2026-12-01"),
+      line("between", "charge", 60_00, "2026-12-02"),
+      line("last", "charge", 80_00, "2026-12-03"),
+      line("cash-1", "payment", 40_00, "2026-12-04"),
+      line("cash-2", "payment", 140_00, "2026-12-05"),
+    ];
+    const forNothingThere = naming("cash-1", ["not-there"], 40_00);
+    const forFirstAndLast = naming("cash-2", ["first", "last"], 140_00);
+
+    // The first payment's $40.00 pays `first` down to $60.00 before the second is counted.
+    expect(owingOf(owingChargesWith(lines, [forNothingThere, forFirstAndLast]))).toEqual({
+      between: 60_00,
+    });
+    expect(owingOf(owingChargesWith(lines, [forFirstAndLast, forNothingThere]))).toEqual({
+      between: 20_00,
+      last: 40_00,
+    });
+  });
+
+  it("counts a line's money once, however many times it is named", () => {
+    const lines = [tollX, tollB, line("cash", "payment", 60_00, "2026-12-11")];
+    const twice = [naming("cash", ["toll-b"], 60_00), naming("cash", ["toll-b"], 60_00)];
+
+    expect(owingOf(owingChargesWith(lines, twice))).toEqual({ "toll-x": 60_00, "toll-b": 20_00 });
+  });
+
+  it("finds its line already covered by a debit on its way, and pays the oldest charge", () => {
+    const lines = [tollX, tollB, line("cash", "payment", 80_00, "2026-12-11")];
+    const toCome = { onItsWay: [{ chargeIds: ["toll-b"], amountCents: 80_00 }], booked: [] };
+
+    expect(owingOf(owingChargesBeyond(lines, [naming("cash", ["toll-b"], 80_00)], toCome))).toEqual(
+      {},
+    );
+    expect(owingOf(owingChargesWith(lines, [naming("cash", ["toll-b"], 80_00)]))).toEqual({
+      "toll-x": 60_00,
+    });
+  });
+});
+
 const DAYS = ["2026-11-20", "2026-11-27", "2026-12-01", "2026-12-04", "2026-12-11"] as const;
 const MONEY_KINDS = ["charge", "payment", "credit", "refund"] as const;
 const MOST_CENTS = 500_00;
@@ -111,7 +192,7 @@ const madeUpLedger: fc.Arbitrary<DatedLedgerLine[]> = fc
     return [...lines, ...reversals];
   });
 
-/** Money said to be for some lines: any line as the money, any lines named (even ones not there), any amount. */
+/** Money said to be for some lines: any line as the money, any lines named (even ones not there), any amount, counted first or last. */
 function madeUpNaming(lines: readonly DatedLedgerLine[]): fc.Arbitrary<DirectedMoney[]> {
   const anyId = fc.constantFrom(...lines.map((made) => made.id), "not-on-this-ledger");
   return fc.array(
@@ -124,6 +205,7 @@ function madeUpNaming(lines: readonly DatedLedgerLine[]): fc.Arbitrary<DirectedM
         }),
         { maxLength: 3 },
       ),
+      isCountedLast: fc.boolean(),
     }),
     { maxLength: 6 },
   );
@@ -165,21 +247,22 @@ describe("whatever a payment named, over many made-up ledgers", () => {
     );
   });
 
-  it("a payment that named one line pays that line first, up to all it holds", () => {
+  it("a payment that named one line takes exactly what it can off that line, and adds to no other", () => {
     const cents = fc.integer({ min: 1, max: MOST_CENTS });
     const day = fc.constantFrom(...DAYS);
 
     fc.assert(
       fc.property(madeUpLedger, cents, cents, day, day, (others, owed, paid, owedOn, paidOn) => {
-        const lines = [
-          ...others,
-          line("named", "charge", owed, owedOn),
-          line("cash", "payment", paid, paidOn),
-        ];
+        const before = [...others, line("named", "charge", owed, owedOn)];
+        const lines = [...before, line("cash", "payment", paid, paidOn)];
 
+        const owingBefore = owingOf(owingCharges(before));
         const owing = owingOf(owingChargesWith(lines, [naming("cash", ["named"], paid)]));
 
-        expect(owing["named"] ?? 0).toBeLessThanOrEqual(Math.max(owed - paid, 0));
+        expect(owing["named"] ?? 0).toBe(Math.max((owingBefore["named"] ?? 0) - paid, 0));
+        for (const [lineId, owingCents] of Object.entries(owing)) {
+          expect(owingCents).toBeLessThanOrEqual(owingBefore[lineId] ?? 0);
+        }
       }),
     );
   });

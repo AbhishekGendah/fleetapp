@@ -242,6 +242,14 @@ export interface DirectedMoney {
   /** The payment or credit line that carries the money. */
   lineId: string;
   shares: readonly ChargeShare[];
+  /**
+   * Money a person said was for these charges when they entered it. They
+   * chose from what was owing once everything else paid in had been
+   * counted, so it is counted after that money, in the order given: counted
+   * first, it would take the room other money had already filled and push
+   * that money onto a charge nobody chose.
+   */
+  isCountedLast?: boolean;
 }
 
 /**
@@ -325,6 +333,34 @@ export function owingChargesWith(
 }
 
 /**
+ * Counts one line's money against the charges it is for, share by share,
+ * and says how much of it they could not take.
+ */
+function leftAfterShares(
+  left: Map<string, number>,
+  shares: readonly ChargeShare[],
+  cents: number,
+): number {
+  let budget = cents;
+  for (const share of shares) {
+    budget -= takeFromCharges(left, share.chargeIds, Math.min(share.amountCents, budget));
+  }
+  return budget;
+}
+
+/** Pays the charges off with this money, the oldest first. */
+function payOldestFirst(
+  left: Map<string, number>,
+  raising: readonly DatedLedgerLine[],
+  cents: number,
+): void {
+  let pool = cents;
+  for (const line of raising) {
+    pool -= takeFromCharges(left, [line.id], pool);
+  }
+}
+
+/**
  * Which charges have money owing that nothing still to come covers, oldest
  * first. `owingChargesWith`, less the money to come: what is on its way is
  * set aside for its own charges before the oldest-first money is counted,
@@ -333,6 +369,10 @@ export function owingChargesWith(
  * what is booked is taken off last, because the debit run sizes a later
  * debit by what is owing on its charge after everything paid by hand.
  * Money to come never covers more than is owing on its own charges.
+ *
+ * Money counted last (`isCountedLast`) comes after the oldest-first money,
+ * one line at a time: its own charges first, then what they could not take
+ * pays the oldest charge, before the next such line is counted.
  */
 export function owingChargesBeyond(
   lines: readonly DatedLedgerLine[],
@@ -340,20 +380,28 @@ export function owingChargesBeyond(
   toCome: MoneyToCome,
 ): OwingCharge[] {
   const { raising, lowering, left } = raisingAndLowering(lines);
-  for (const money of directed) {
-    let budget = lowering.get(money.lineId) ?? 0;
-    for (const share of money.shares) {
-      budget -= takeFromCharges(left, share.chargeIds, Math.min(share.amountCents, budget));
-    }
+  const countedLast = directed.filter((money) => money.isCountedLast === true);
+  const heldBack = new Map(
+    countedLast.map((money) => [money.lineId, lowering.get(money.lineId) ?? 0]),
+  );
+  for (const lineId of heldBack.keys()) {
+    lowering.delete(lineId);
+  }
+  for (const money of directed.filter((each) => each.isCountedLast !== true)) {
     // What its own charges could not take pays the oldest charges, below.
-    lowering.set(money.lineId, budget);
+    const budget = lowering.get(money.lineId) ?? 0;
+    lowering.set(money.lineId, leftAfterShares(left, money.shares, budget));
   }
   for (const share of toCome.onItsWay) {
     takeFromCharges(left, share.chargeIds, share.amountCents);
   }
-  let pool = [...lowering.values()].reduce((total, cents) => total + cents, 0);
-  for (const line of raising) {
-    pool -= takeFromCharges(left, [line.id], pool);
+  const pool = [...lowering.values()].reduce((total, cents) => total + cents, 0);
+  payOldestFirst(left, raising, pool);
+  for (const money of countedLast) {
+    const budget = heldBack.get(money.lineId) ?? 0;
+    // Nothing is left of the line for a second entry that names it.
+    heldBack.set(money.lineId, 0);
+    payOldestFirst(left, raising, leftAfterShares(left, money.shares, budget));
   }
   for (const share of toCome.booked) {
     takeFromCharges(left, share.chargeIds, share.amountCents);
