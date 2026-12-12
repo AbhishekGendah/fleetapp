@@ -1527,10 +1527,11 @@ The fix for findings B-03 and B-05 of money review B
 - **Record keeping, Spam Act.** No document, ledger line or message is
   added or changed.
 
-## A payment by hand that says what it is for (plan, 12 Dec 2026)
+## A payment by hand that says what it is for (12 Dec 2026)
 
-From docs/plans/hand-payment-names-its-charge.md. A plan only: nothing
-is built or changed yet.
+From docs/plans/hand-payment-names-its-charge.md, approved by Abhi and
+built 12 Dec 2026. What the build changes is under "As built" below;
+the points above it were written with the plan and still stand.
 
 - **Whose choice it is (for the lawyer, Package C; unverified).** The
   general rule in contract law appears to be: the person paying may say
@@ -1552,4 +1553,31 @@ is built or changed yet.
   emails of slice 6 held back, before a Renter is told anything from it.
 - **Privacy, Stripe, Spam Act, record keeping.** Nothing changes until
   it is built; the plan's own section covers what will.
+
+As built (12 Dec 2026):
+
+- **Consumer law.** The business can now record what a Renter said a
+  payment was for, and the app counts it that way for the debit run,
+  Overdue and "Owing since". It still relies on the business ticking:
+  an unticked payment pays the oldest charge first, so the risk above
+  remains for those. **To do before slice 6 tells a Renter anything:**
+  the lawyer confirms the rule and the contract wording ("unless you
+  tell us what a payment is for, it is counted against your oldest
+  unpaid charge first"). On docs/launch-checklist.md.
+- **What the Renter is shown.** A new receipt says "Payment for:" and
+  the charges ticked; a statement says the same beside the payment.
+  These name the Renter's own charges on their own rental (or, for a
+  business Renter, its own cars), which the same documents already
+  list. Nothing new is disclosed and nothing is sent anywhere new.
+  Receipts and statements issued earlier are not changed (rule 12);
+  a statement made later for old days shows the wording for any
+  payment that was ticked.
+- **Privacy.** What a payment was for is kept as links between the
+  Renter's own ledger lines: no new personal information. The activity
+  log holds line IDs only. Nothing goes overseas that did not before.
+- **Record keeping.** The ticks are kept permanently with the payment
+  and cannot be changed (the database refuses); a correction is a
+  reversal and a new payment, each with its own receipt.
+- **Stripe, Spam Act.** Nothing is sent to Stripe and no message is
+  sent to anyone by this change.
 

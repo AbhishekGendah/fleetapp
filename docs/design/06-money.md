@@ -47,9 +47,11 @@
    owing on the rental less what is pending. What is owing on a charge:
    money a debit collected counts against the charges that debit named;
    a rent week's own corrections count against that week; what a won
-   dispute gives back counts against that dispute; everything else paid
-   by hand or credited pays off the oldest charges first, as on a
-   statement. Each part is dealt with once: when its turn comes and
+   dispute gives back counts against that dispute; a payment entered by
+   hand that said what it was for counts against the lines it named
+   (see "A payment by hand that says what it is for" below); everything
+   else paid by hand or credited pays off the oldest charges first, as
+   on a statement. Each part is dealt with once: when its turn comes and
    nothing (or under 50c) is left to take for it, it is recorded as left
    out, with why, and never looked at again, so a charge added later is
    never collected under an earlier week's or charge's name. Money still
@@ -75,8 +77,9 @@ badge on a Renter, "days late"), built 11 Dec 2026
 - Each rental is worked out on its own, charge by charge. Which charge
   is still owing is decided the way the debit run decides it: money a
   direct debit collected counts against the charges that debit was for;
-  money paid by hand, and other credits, count against the oldest charge
-  first. Overdue, "Owing since" and the debit run read this from one
+  money paid by hand counts against the lines the business ticked for
+  it; hand money with nothing ticked, and other credits, count against
+  the oldest charge first. Overdue, "Owing since" and the debit run read this from one
   shared place (`apps/web/src/lib/debits/debit-facts.ts`).
 - Of what is owing on a charge, some is not due yet:
   - a debit for it is on its way at the bank. That money is set aside
@@ -104,15 +107,57 @@ badge on a Renter, "days late"), built 11 Dec 2026
   part it has already dealt with. A refund the business itself makes in
   Stripe is different: it is owed from the day of the refund, like money
   handed back.
-- Money paid by hand always pays the oldest charge first, even when that
-  charge is being paid off by booked debits. So a new invoice paid in
-  cash while an older split is still running pays down the split (its
-  later debits take that much less) and the new invoice stays owing, and
-  becomes overdue. The totals are right; the business may need to tell
-  the Renter which charge the cash went to.
+- Money paid by hand with nothing ticked pays the oldest charge first,
+  even when that charge is being paid off by booked debits. So a new
+  invoice paid in cash while an older split is still running pays down
+  the split (its later debits take that much less) and the new invoice
+  stays owing, and becomes overdue. Ticking the invoice when the cash is
+  recorded avoids this (next section).
 - Overdue is shown to the business only. A late fee or a message to a
   Renter (slice 6) must use only failures that came from the Renter's
   bank, never our own.
+
+## A payment by hand that says what it is for
+
+Built 12 Dec 2026 (docs/plans/hand-payment-names-its-charge.md). It
+changes Abhi's 10 Dec answer "oldest charge first" only where the
+business says otherwise.
+
+- "Record a payment" on a rental lists what is owing, oldest first, as
+  Overdue counts it: a one-off charge, a rent week with its corrections
+  as one line, or money handed back (a refund made in Stripe) that is
+  owed again. A line says so when a debit is on its way for it or
+  booked for it. The business may tick any of them.
+- The payment's money pays what was ticked first, the oldest ticked line
+  first. What they cannot take (the payment was more, or a ticked line
+  was reversed later) pays the oldest charge first, or stays as credit.
+- A payment with nothing ticked pays the oldest charge first, as before.
+  Payments recorded before this was built are left as they were.
+- Only what is owing on that rental at the moment of saving can be
+  ticked, checked on the server under the rental's lock. A line paid or
+  reversed since the form opened refuses the whole payment with a
+  message; nothing is quietly sent elsewhere.
+- The ticks are kept in their own table (`hand_payment_named_lines`:
+  which payment line, which line it was for; no amounts), added in the
+  same transaction as the payment and never changed. The database
+  refuses a tick added later, for a Stripe payment, for a line of
+  another rental or another business, or for a line that is not a
+  charge or money handed back. To change what a payment was for,
+  reverse it and record it again.
+- A debit the bank took back in a dispute: a ticked charge stands for
+  itself, its week's corrections and the line that took its debit's
+  money back (and the other way round), so the debit run and Overdue
+  send the cash to the same debt.
+- The debit run's two limits are unchanged: a part takes no more than
+  is owing on its own charge, and all debits together no more than the
+  balance less what is on its way. A ticked payment stops shrinking
+  debits for other charges, and shrinks or stops the debit for the
+  charge that was ticked.
+- The ledger row ("For: …"), the receipt ("Payment for: …") and both
+  statements say what the payment was for, from one shared text. The
+  activity log holds the ticked lines' IDs only.
+- Recording a payment and the debit run take the same lock on the
+  rental, so the ticks are always checked against what is really owing.
 
 ## Failed payments
 

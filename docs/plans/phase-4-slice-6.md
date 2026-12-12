@@ -64,8 +64,11 @@ What changed under this plan, to settle when it is approved:
   B"): "a debit failed" is kept per charge, not per dollar, so this slice
   needs failure per part; anything that acts on Overdue (an email, a
   fee) decides under the rental's lock, not on the screens' unlocked
-  read; and Abhi decides first whether a payment by hand may name the
-  charge it is for.
+  read; and a payment by hand may now name the charge it is for
+  (decided and built 12 Dec 2026,
+  docs/plans/hand-payment-names-its-charge.md), so this slice's "record
+  this payment" from a failed or closed debit should arrive with that
+  debit's charges already ticked.
 - **One automatic retry** after 3 banking days (a setting), counting
   weekends and the national and the business's state public and bank
   holidays. Only when the failure can be fixed by waiting (e.g. not enough
@@ -227,7 +230,12 @@ says "Add your state in Business details so its holidays count".
   debit cancelled), and their rentals. Sort by amount or oldest; filter by
   age band (nuqs, as other lists).
 - **Worked out from the ledger every time (rule 11):** `owingCharges`
-  (packages/core/src/ledger.ts) already pays off the oldest charges first;
+  (packages/core/src/ledger.ts) already pays off the oldest charges first
+  (since 12 Dec 2026 a payment entered by hand may say which charge it is
+  for, and money a debit collected counts against that debit's charges:
+  read what is owing from the shared reader in
+  apps/web/src/lib/debits/debit-facts.ts, not from `owingCharges`
+  alone; docs/plans/hand-payment-names-its-charge.md);
   a new core function adds the age bands, counting in the business's
   calendar days. Money pending by debit covers the oldest owing charges
   first and is shown as "pending", not aged.
@@ -295,8 +303,9 @@ Backwards compatible, proved on a filled database (batch 6).
   what is owing refused on the server as well as the screen.
 - **Emails:** sent once each; a failed send retried; nothing private in
   them or in logs (rule 7).
-- **Arrears:** age bands to the day, oldest-first allocation, pending
-  shown apart, credits, reversals; Perth and Sydney businesses.
+- **Arrears:** age bands to the day, oldest-first allocation (and a
+  hand payment that named its charge paying that charge), pending shown
+  apart, credits, reversals; Perth and Sydney businesses.
 - **Tenant isolation:** business A can't see B's Owing list, notices or
   late fees; a failed-payment event on A's account can't notify B's Renter.
 - **Browser (rule 33):** the Owing page at 375px and wide (cards and
