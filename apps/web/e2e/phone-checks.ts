@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import { MINIMUM_TOUCH_TARGET_PX } from "./e2e-settings";
 
@@ -16,4 +16,10 @@ export async function expectTappableButtons(page: Page, names: readonly string[]
     const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box?.height ?? 0).toBeGreaterThanOrEqual(MINIMUM_TOUCH_TARGET_PX);
   }
+}
+
+/** This one thing is at least a fingertip tall (rule 24): a row, a label with its tick box. */
+export async function expectFingertipTall(target: Locator): Promise<void> {
+  const box = await target.boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(MINIMUM_TOUCH_TARGET_PX);
 }

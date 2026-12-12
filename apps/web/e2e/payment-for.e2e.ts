@@ -2,9 +2,9 @@ import { expectAccessible } from "@fleetapp/e2e/accessibility";
 import { scriptKilobytes } from "@fleetapp/e2e/download-size";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { MINIMUM_TOUCH_TARGET_PX, PHONE_VIEWPORT } from "./e2e-settings";
+import { PHONE_VIEWPORT } from "./e2e-settings";
 import { openRentalPage, rentalOutAndCharged } from "./money-steps";
-import { expectNoSidewaysScroll } from "./phone-checks";
+import { expectFingertipTall, expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
 
 /**
@@ -127,8 +127,7 @@ test.describe.serial("a payment that says what it is for", () => {
         ),
       ).toBeVisible();
 
-      const row = await toll.locator("xpath=ancestor::label").boundingBox();
-      expect(row?.height ?? 0).toBeGreaterThanOrEqual(MINIMUM_TOUCH_TARGET_PX);
+      await expectFingertipTall(toll.locator("xpath=ancestor::label"));
       await expectNoSidewaysScroll(page);
       await expectAccessible(page);
     });
