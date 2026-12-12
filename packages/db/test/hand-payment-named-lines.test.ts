@@ -162,9 +162,9 @@ describe("what a hand payment was for", () => {
     );
   });
 
-  it("refuses it for a line Stripe's news made, even one with a person's name on it", async () => {
-    const tollId = await addLine();
-    const fromStripe = asA(async (tx) => {
+  /** A cleared debit's payment line with a person's name on it, tied to its debit and named, in either order. */
+  function stripeLineNamed(tollId: string, order: "tied_first" | "named_first"): Promise<void> {
+    return asA(async (tx) => {
       const [mandate] = await tx
         .insert(schema.paymentMandates)
         .values({
@@ -202,6 +202,9 @@ describe("what a hand payment was for", () => {
         })
         .where(eq(schema.payments.id, debit!.id));
       const paymentLineId = await insertLine(tx, handPaymentValues({ method: "becs_debit" }));
+      if (order === "named_first") {
+        await nameLine(tx, paymentLineId, tollId);
+      }
       await tx.insert(schema.paymentLedgerLines).values({
         operatorId: operatorAId,
         rentalId,
@@ -209,9 +212,20 @@ describe("what a hand payment was for", () => {
         ledgerLineId: paymentLineId,
         reason: "settled",
       });
-      await nameLine(tx, paymentLineId, tollId);
+      if (order === "tied_first") {
+        await nameLine(tx, paymentLineId, tollId);
+      }
     });
-    expect(await postgresErrorCodeOf(fromStripe)).toBe(CHECK_VIOLATION);
+  }
+
+  it("refuses it for a line Stripe's news made, even one with a person's name on it", async () => {
+    const tollId = await addLine();
+    expect(await postgresErrorCodeOf(stripeLineNamed(tollId, "tied_first"))).toBe(CHECK_VIOLATION);
+  });
+
+  it("refuses to tie a payment to a Stripe debit once it has said what it was for", async () => {
+    const tollId = await addLine();
+    expect(await postgresErrorCodeOf(stripeLineNamed(tollId, "named_first"))).toBe(CHECK_VIOLATION);
   });
 
   it("names only what can be owing: never another payment or a credit", async () => {

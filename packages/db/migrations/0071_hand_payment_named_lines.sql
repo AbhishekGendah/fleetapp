@@ -47,6 +47,27 @@ CREATE CONSTRAINT TRIGGER "hand_payment_named_lines_checked"
   AFTER INSERT ON "hand_payment_named_lines"
   FOR EACH ROW EXECUTE FUNCTION "app"."check_hand_payment_named_line"();--> statement-breakpoint
 
+-- The same rule from the other side: a payment that already said what it
+-- was for is never then tied to a Stripe debit (the check above sees only
+-- links made before the names).
+CREATE FUNCTION "app"."refuse_stripe_link_to_named_payment"() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM "hand_payment_named_lines" WHERE "payment_line_id" = NEW.ledger_line_id
+  ) THEN
+    RAISE EXCEPTION 'a payment that named what it is for was entered by hand, not by Stripe'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;--> statement-breakpoint
+CREATE TRIGGER "payment_ledger_lines_not_named"
+  BEFORE INSERT ON "payment_ledger_lines"
+  FOR EACH ROW EXECUTE FUNCTION "app"."refuse_stripe_link_to_named_payment"();--> statement-breakpoint
+
 -- A record, not a draft (rule 11): added to, never changed or removed.
 CREATE TRIGGER "hand_payment_named_lines_append_only"
   BEFORE UPDATE OR DELETE ON "hand_payment_named_lines"
