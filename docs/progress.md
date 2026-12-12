@@ -1719,16 +1719,19 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     tests; the first needed a small change to the shared sums in
     packages/core (the plan had not expected one; with no ticked
     payment the sums are as before). The database got one more guard.
-    One known limit is left, which needs a charge dated in the future
-    (B-04). **The second round of checking then found three more small
-    cases** (the total owing is right, but in rare cases the debit run
-    counts ticked money against a different charge than the business's
-    screens do). They share one cause, and the sounder fix is a design
-    change: record how much of a payment went to each ticked line when
-    it is saved, instead of working it out afresh each time. That means
-    the new table holds dollar amounts, which the approved plan said it
-    would not, so it **waits for Abhi's answer**. See the plan's "Review
-    of the build".
+    **The second round of checking then found three more small cases**
+    (the total owing was right, but in rare cases the debit run counted
+    ticked money against a different charge than the business's screens
+    did). They shared one cause: the app worked out afresh, on every
+    read, how much of a ticked payment went to each line. Abhi approved
+    the sounder design on 12 Dec ("Yes, record it"): **how much of a
+    payment went to each ticked line is now written down as the payment
+    is saved and only read back afterwards.** The new table holds those
+    amounts (the plan had said none); the business still only ticks. The
+    shared sums in packages/core are back to exactly what is on main.
+    Rebuilt and tested the same day; **a third round of checking, by two
+    fresh independent checkers, is under way.** Known limits are in the
+    plan's "Review of the build" and on docs/launch-checklist.md.
   - Checks: 2,025 automatic tests pass; typecheck, lint, duplicates,
     format, both builds; 255 web browser tests in CI's three groups.
   - Test checklist: new rows O-595 to O-602; O-278, O-327, O-335,

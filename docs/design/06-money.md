@@ -132,52 +132,64 @@ business says otherwise.
   aside a debit that is on its way, so while one is at the bank and cash
   with nothing ticked has been paid, the list can show the money against
   the week being debited where Overdue shows it against a newer charge.
-- The payment's money pays what was ticked first, the oldest ticked line
-  first. What they cannot take (the payment was more, or a ticked line
-  was reversed later) pays the oldest charge first, or stays as credit.
-- A ticked payment is counted after all the other money (debits, credits
-  and hand money with nothing ticked, whenever that was paid), and ticked
-  payments are counted in the order they were entered, each one's
-  leftover before the next. That is what makes the list's promise hold:
-  pay exactly what the list shows for the ticked lines and they end at
-  nothing, with every other line as it was. (Counted first, a ticked
-  payment took the room earlier cash had already filled, and that cash
-  then paid a charge nobody ticked: found in the review of the build.)
-- A tick on a rent week is for the week's lines that existed when the
-  payment was entered. A correction added to that week later is owing by
-  itself; it does not pull the payment's money back off another charge.
+- The payment's money pays what was ticked, the oldest ticked line
+  first, each for no more than the list shows as owing on it. What is
+  left (the payment was more) pays the oldest charge first, or stays as
+  credit.
+- How much of the payment went to each ticked line is worked out once,
+  as the payment is saved, under the rental's lock, from the same list
+  the business ticked, and kept with the payment (approved by Abhi
+  12 Dec 2026). From then on it is only read back. So paying exactly
+  what the list shows for the ticked lines ends them at nothing with
+  every other line as it was, and what a payment paid does not shift
+  with anything entered later: more cash, a new charge, a correction, a
+  later debit. A ticked line the money did not reach has nothing kept
+  for it, and "For: …" names only what the payment paid.
+- If a line a payment paid can no longer take that money (it was
+  reversed, or a debit paid it as well), the money stays with the same
+  debt if it can (see the dispute rule below, then the rest of that
+  rent week) and otherwise pays the oldest charge first.
+- A correction added to a rent week after the week was paid by a ticked
+  payment is owing by itself; it does not pull the payment's money back
+  off another charge. If the week's debit then collects it, the debit's
+  money pays the correction.
 - A payment with nothing ticked pays the oldest charge first, as before.
-  Payments recorded before this was built are left as they were.
+  Payments recorded before this was built are left as they were. Money
+  with nothing ticked can still move when an older charge changes, as
+  it always could.
 - Only what is owing on that rental at the moment of saving can be
   ticked, checked on the server under the rental's lock. A line with
   nothing left owing since the form opened (paid, or reversed) refuses
   the whole payment with a message; nothing is quietly sent elsewhere. A
   tick on a rent week holds while any line of that week is still owing.
-- The ticks are kept in their own table (`hand_payment_named_lines`:
-  which payment line, which line it was for; no amounts), added in the
-  same transaction as the payment and never changed. The database
-  refuses a tick added later, for a Stripe payment, for a line of
-  another rental or another business, or for a line that is not a
-  charge or money handed back. To change what a payment was for,
-  reverse it and record it again.
-- A debit the bank took back in a dispute: a ticked charge stands for
-  itself, its week's corrections and the line that took its debit's
-  money back (and the other way round), so the debit run and Overdue
-  send the cash to the same debt. The money goes to every ticked
-  charge's own lines first, and only then to the line that took money
-  back, and to that line for no more than the debit had collected for
-  the ticked charge: a ticked toll takes none of what is owed for the
-  week the same debit had paid, and the debit run does not debit a
-  charge that was ticked and paid. One known limit: if a charge is dated
-  after the day its own debit was taken back (only a charge dated in the
-  future allows that, B-04) and cash with nothing ticked was paid in
-  between, the debit run can read a ticked, paid charge as part owing.
-  The total owing is right either way. On docs/launch-checklist.md.
-- Open from the review (12 Dec), not yet fixed: three rare cases where
-  the debit run counts ticked money against a different charge than the
-  business's screens do (the total is right). See "Review of the build"
-  in the plan; the fix proposed there is to record, when a payment is
-  saved, how much of it went to each ticked line.
+- What a payment paid is kept in its own table
+  (`hand_payment_named_lines`: which payment line, which line it paid,
+  how much), added in the same transaction as the payment and never
+  changed. The database refuses a row added later, for a Stripe
+  payment, for a line of another rental or another business, for a line
+  that is not a charge or money handed back, for nothing or less, or
+  that would make a payment's rows add up to more than the payment. To
+  change what a payment was for, reverse it and record it again.
+- A debit the bank took back in a dispute: Overdue shows its charge as
+  owing again, so that is what the list shows and what is ticked (the
+  line that took the money back is never in the list). The debit run
+  still reads the charge as paid by the debit and the taken-back line
+  as owing, so there the cash goes to the charge first and what the
+  charge cannot take goes to the line that took its debit's money back,
+  for no more than that debit had collected for that charge: a ticked
+  toll takes none of what is owed for the week the same debit had paid,
+  and the debit run does not debit a charge that was ticked and paid.
+  Known limits (the total owing is right in each; on
+  docs/launch-checklist.md): if a charge is dated after the day its own
+  debit was taken back (only a charge dated in the future allows that,
+  B-04) and cash with nothing ticked was paid in between, the debit run
+  can read a ticked, paid charge as part owing; and if the debit taken
+  back had only part-paid a week and cash with nothing ticked came in
+  before the tick, the debit run reads less owing on the next charge,
+  and more on the taken-back money, than the business's screens.
+- The reader relies on a rent week being debited once (it is:
+  `reserveWeeklyDebit`). A second debit on a week whose first was taken
+  back would need the order of the rule above looked at again.
 - A debit already on its way for a ticked line: once it clears, the
   debit's money is the money that pays that line, and the cash counts as
   paid on top, so it moves on (to the next ticked line if the cash was
@@ -190,10 +202,11 @@ business says otherwise.
   debits for other charges, and shrinks or stops the debit for the
   charge that was ticked.
 - The ledger row ("For: …"), the receipt ("Payment for: …") and both
-  statements say what the payment was for, from one shared text. The
-  activity log holds the ticked lines' IDs only.
+  statements say what the payment paid, from one shared text. The
+  activity log holds the IDs of the lines it paid, nothing else.
 - Recording a payment and the debit run take the same lock on the
-  rental, so the ticks are always checked against what is really owing.
+  rental, so the ticks are always checked, and the amounts worked out,
+  against what is really owing.
 
 ## Failed payments
 

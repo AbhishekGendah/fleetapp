@@ -1573,11 +1573,18 @@ As built (12 Dec 2026):
   a statement made later for old days shows the wording for any
   payment that was ticked.
 - **Privacy.** What a payment was for is kept as links between the
-  Renter's own ledger lines: no new personal information. The activity
-  log holds line IDs only. Nothing goes overseas that did not before.
-- **Record keeping.** The ticks are kept permanently with the payment
-  and cannot be changed (the database refuses); a correction is a
-  reversal and a new payment, each with its own receipt.
+  Renter's own ledger lines, each with how much of the payment went to
+  that line: amounts of the Renter's own payment against their own
+  charges, no new personal information, and nothing the ledger did not
+  already hold in total. The activity log holds line IDs only. Nothing
+  goes overseas that did not before.
+- **Record keeping.** Which charges a payment paid, and how much of it
+  went to each (worked out as the payment was saved; approved by Abhi
+  12 Dec 2026), are kept permanently with the payment and cannot be
+  changed (the database refuses); a correction is a reversal and a new
+  payment, each with its own receipt. This is a firmer record than
+  working it out afresh: asked later "what did this payment pay?", the
+  answer is what was written down on the day.
 - **Stripe, Spam Act.** Nothing is sent to Stripe and no message is
   sent to anyone by this change.
 - **Found in the review of the build (consumer law, for the lawyer's
@@ -1592,6 +1599,13 @@ As built (12 Dec 2026):
   fixed, a case where ticked money was counted against a charge nobody
   ticked. As fixed: pay what the list shows for the ticked lines and
   those lines are paid, on the screens, on the statement's running
-  order and for the debit run alike. This matters for the Renter: a
-  charge they paid and named is not debited again and not called late.
+  order and for the debit run alike, and stay paid by that money
+  whatever is entered later. This matters for the Renter: a charge they
+  paid and named is not debited again and not called late.
+- **"For:" names what the payment paid (consumer law, for the lawyer's
+  look at receipts and statements).** If two charges were ticked and
+  the money only covered the first, the receipt and statement name the
+  first only. They do not show the amount that went to each charge; the
+  app holds it. Whether a receipt should print the amounts is on
+  docs/launch-checklist.md.
 
