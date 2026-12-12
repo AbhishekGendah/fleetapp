@@ -47,6 +47,13 @@ describe("a payment received by hand on a rental", () => {
     expect(parse(namedLinesText(tooMany)).success).toBe(false);
   });
 
+  it("refuses a huge text before splitting it", () => {
+    const commas = ",".repeat(1_000_000);
+
+    expect(parse(commas).success).toBe(false);
+    expect(parse(`${LINE_ID}${",".repeat(50)}`).success).toBe(true);
+  });
+
   it("still refuses what any hand payment refuses", () => {
     const schema = rentalPaymentInputSchema(TODAY);
 

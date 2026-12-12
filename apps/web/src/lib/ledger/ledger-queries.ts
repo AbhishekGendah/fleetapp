@@ -157,8 +157,10 @@ const NAMED_LINES = sql<NamedLine[]>`coalesce((
   join ${ledgerLines} as ${sql.identifier(NAMED_LINE_ALIAS)}
     on ${ofNamedLine(ledgerLines.id)} = ${qualified(handPaymentNamedLines.namedLineId)}
     and ${ofNamedLine(ledgerLines.operatorId)} = ${qualified(handPaymentNamedLines.operatorId)}
+    and ${ofNamedLine(ledgerLines.rentalId)} = ${qualified(handPaymentNamedLines.rentalId)}
   where ${qualified(handPaymentNamedLines.paymentLineId)} = ${qualified(ledgerLines.id)}
     and ${qualified(handPaymentNamedLines.operatorId)} = ${qualified(ledgerLines.operatorId)}
+    and ${qualified(handPaymentNamedLines.rentalId)} = ${qualified(ledgerLines.rentalId)}
 ), '[]'::json)`;
 
 async function selectLedgerLines(

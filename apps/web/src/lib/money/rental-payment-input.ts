@@ -18,6 +18,10 @@ import {
 /** Far more than a rental has owing at once, and few enough that a forged request cannot send thousands. */
 export const MOST_NAMED_LINES = 100;
 const NAMED_LINES_SEPARATOR = ",";
+/** A record ID as text: 32 hex digits and 4 hyphens. */
+const RECORD_ID_LENGTH = 36;
+/** The longest text that many IDs make, so a forged request cannot send a huge one to be split. */
+const MOST_NAMED_LINES_TEXT = MOST_NAMED_LINES * (RECORD_ID_LENGTH + NAMED_LINES_SEPARATOR.length);
 const NAMED_LINES_MESSAGE = "Choose from the charges listed.";
 
 /** The ticked lines' IDs as the form sends them. */
@@ -36,6 +40,7 @@ export function namedLineIdsIn(text: string): string[] {
 
 const namedLineIds = z
   .string()
+  .max(MOST_NAMED_LINES_TEXT, NAMED_LINES_MESSAGE)
   .transform(namedLineIdsIn)
   .refine(
     (lineIds) => lineIds.length <= MOST_NAMED_LINES && lineIds.every(isRecordId),
