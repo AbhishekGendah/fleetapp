@@ -12,7 +12,7 @@ To be written when the steps below are done.
 
 - [x] C1. Is the plan still true? (names, rules and numbers checked against the code)
 - [ ] C2. Fold in the two money reviews and everything left "for slice 6"
-- [ ] C3. Failure reasons, from Stripe's own documentation
+- [x] C3. Failure reasons, from Stripe's own documentation
 - [x] C4. The design, attacked (with numbers)
 - [ ] C5. Law and fairness
 - [ ] C6. Slices 7 and 8 checked against it
@@ -287,6 +287,200 @@ data licence). It is put to him in C9 as a recommendation. The outline
 in docs/plans/phase-4.md and design 06 say "3 business days ... the
 Operator's state public holidays"; both are corrected with the plan.
 
+### C3. Failure reasons, from Stripe's own pages
+
+Every fact here was read on Stripe's own pages on 13 Dec 2026; the
+address follows each one. "Unverified" means no Stripe page says it.
+"Needs sandbox" means only a run in Stripe's test mode can prove it.
+Stripe was never contacted.
+
+#### The reasons Stripe can give for an Australian bank debit
+
+Stripe's pages list seven reasons from the bank and two from Stripe's
+own limits (docs.stripe.com/declines/network-codes,
+docs.stripe.com/payments/au-becs-debit/accept-a-payment,
+docs.stripe.com/testing).
+
+| Stripe's code | What Stripe says | The direct debit afterwards | What the app does |
+| --- | --- | --- | --- |
+| `refer_to_customer` | "A transient failure (for example, insufficient funds) and you can re-attempt to debit without collecting a new mandate". The bank gave no reason. Stripe's general list words the same code as "The customer has stopped the payment with their bank" | Still active | **Second try, once.** The only reason that gets one. Business and Renter are told |
+| `debit_not_authorized` | "A permanent failure due to a restriction or block to debit the account" | Stripe ends it ("inactive") | **Never tried again.** A new direct debit is needed. Business and Renter told, in one message with "the direct debit has ended" |
+| `account_closed` | "A permanent failure because the account has been closed" | Stripe ends it | The same |
+| `no_account` | "A permanent failure because there's no account for the provided bank information" | Stripe ends it | The same |
+| `invalid_routing_number` | "The routing number that your customer provided is incorrect" (the BSB) | Unverified | Never tried again. Business and Renter told: the bank details need checking |
+| `recipient_deceased` | "The account of a potentially deceased individual" | Unverified | Never tried again. **The business only**, in careful words ("The bank says the account holder may have died"). No email to the Renter, no late fee |
+| `internal` | "The payment failed." No more is said | Unverified | Never tried again automatically. The business only: nothing shows it was the Renter's doing |
+| `charge_exceeds_source_limit` | Stripe's weekly limit for the business would be passed. "Retry the charge later, or contact us to request a higher processing limit" | Not affected | **The business only**: it is their limit with Stripe, not the Renter. No Renter email, no late fee, no automatic second try |
+| `charge_exceeds_transaction_limit` | One debit is over the business's limit for a single payment | Not affected | The same |
+| Any code not in this table | | | Never tried again. The business only. The code itself is kept (codes only, never Stripe's free text) so it can be added here |
+| Ours: never sent, "needs checking", Stripe disconnected | | | The business only. A debit never sent gets one re-send the next night (C4, R8) |
+
+Three things follow that the old plan did not have:
+
+- **Stripe has no "not enough money" code for Australian bank debits.**
+  It arrives as `refer_to_customer`, which can also mean the Renter told
+  their bank to stop the payment. The app cannot tell the two apart, so
+  its words to the business are "The Renter's bank did not pay it and
+  gave no reason (often not enough money)". The app's table of plain
+  words today has entries for `insufficient_funds` and
+  `bank_account_restricted`, which Stripe does not list for Australia,
+  and none for `refer_to_customer` (finding S6-01 below).
+- **Only one reason is worth a second try.** The three "permanent"
+  ones end the direct debit at Stripe, so a second try could not even
+  be sent.
+- **A permanent failure is also a cancelled direct debit.** Stripe
+  sends both messages. The business gets one alert that says both.
+
+#### What a second try costs, and the risk in it
+
+- Stripe charges the business **A$2.50 for each failed bank debit**
+  and A$2.50 for each disputed one, GST included
+  (stripe.com/au/pricing/local-payment-methods). The app sets each
+  business up so Stripe takes fees from the business
+  (`apps/web/src/lib/payments/stripe-provider.ts:368`), and Stripe's
+  table says the failed-payment fee is then paid by the connected
+  account (docs.stripe.com/connect/direct-charges-fee-payer-behavior).
+  Whether a second try we start that fails costs another A$2.50 is not
+  said in words: unverified, assumed yes. So a failed second try costs
+  the business A$5 in all.
+- For debits a business makes itself, Stripe's pages set no limit on
+  second tries, no waiting time and no consent step (checked across
+  every page listed at the end; unverified that no unwritten limit
+  exists). Stripe's own subscriptions product retries a failed
+  Australian bank debit "a maximum of 4 times, no more than 30 days
+  after the original payment attempt"
+  (docs.stripe.com/payments/au-becs-debit). One second try is well
+  inside that.
+- **Three failures in a row can end the direct debit.** The agreement
+  the Renter accepts says "Stripe reserves the right to cancel the
+  drawing arrangements if three consecutive drawings are dishonoured by
+  your financial institution" (stripe.com/au/legal/becs-dd-service-agreement).
+  With a second try, three in a row can be reached in about nine days:
+  week 3 fails, week 4 fails, week 3's second try fails. Without one it
+  takes three weeks. This is put to Abhi in C9: stop a rental's
+  automatic debits after two failures in a row until the business
+  turns them back on.
+- The same agreement says "The Merchant may charge additional dishonour
+  fees in accordance with your agreement with the Merchant". So a late
+  fee is allowed for by Stripe's wording, but only if the rental
+  contract provides for it (C5).
+- The agreement says nothing about trying a failed debit again: no
+  right to, no number, no notice. It does promise "at least 30 days'
+  notice in writing of any changes to the terms of the drawing
+  arrangements". Whether a second try on a new day, or "Debit what's
+  owing now", is such a change is unverified: for the lawyer (C5).
+- A second try is a new debit of its own at Stripe, with its own
+  reference, never the old one sent again: Stripe may cancel a payment
+  "confirmed too many times" (docs.stripe.com/payments/paymentintents/lifecycle).
+
+#### W4: can a debit that was paid later turn into a failure?
+
+Stripe's pages describe one way only: a **dispute**. "For up to 7
+years, a customer can dispute an Australia BECS Direct Debit payment
+through their bank on a 'no questions asked' basis"; it cannot be
+contested, there is no appeal, the dispute fee is not refunded, and
+only whole payments can be disputed
+(docs.stripe.com/payments/au-becs-debit). The app already handles a
+dispute. A paid debit going back to "failed" with no dispute is not
+described anywhere for Australia: **unverified**. The database refuses
+that change today and the follow-up alerts AGS if Stripe ever reports
+it; that stays. Needs sandbox: Stripe's test account for a dispute
+(`pm_auBecsDebit_dispute`) run once against the dev site.
+
+#### Timing
+
+- "It takes up to 2 business days to receive the final success or
+  failure notification after initiating a debit." Debits made on a
+  non-business day or after 6:30pm Melbourne time go the next business
+  day (docs.stripe.com/payments/au-becs-debit). The nightly debit run
+  is at 4am or 5am Melbourne time, well before the cut-off.
+- So a week charged Monday and debited that night is known to have
+  failed by about Wednesday. With the second try three working days
+  later it is made the next Monday and known by Wednesday: nine days
+  after the week began. No late fee can be decided before then (C4,
+  F1).
+
+#### What the Renter is told by Stripe
+
+- "The Australia BECS Direct Debit scheme recommends notifying
+  customers when a mandate is established and each time you debit their
+  account. Stripe automatically sends these emails by default."
+  "Stripe's default pre-debit email is sent the day before the account
+  is debited." (docs.stripe.com/payments/au-becs-debit). So the Renter
+  gets Stripe's email for every debit, a second try and "Debit what's
+  owing now" included.
+- Stripe sends **nothing** when a debit fails ("Stripe doesn't send a
+  receipt if a payment fails or gets declined", docs.stripe.com/receipts).
+  The failure email is the app's to send.
+- The scheme's guideline of 14 days' notice before a debit "isn't
+  mandatory" (same page).
+- Unverified, needs sandbox: which account's email settings switch
+  Stripe's emails on for a business's direct charges, whether they are
+  sent in test mode, and how they read for a debit made the same night.
+
+#### Limits
+
+- "The default per-transaction limit is 10,000 AUD." "The default
+  weekly volume limit is 10,000 AUD across your Australia BECS Direct
+  Debit payments." "If you need higher limits, contact support."
+  (docs.stripe.com/payments/au-becs-debit). At $350 a week that is 28
+  rentals; the 29th debit of the week is refused. Every second try
+  counts toward it.
+- Unverified: whether each connected business has its own limit (the
+  natural reading for direct charges), how a platform asks for a
+  business's limit to be raised, and whether the refusal comes back at
+  once or later as a failed payment. Needs sandbox for the last; the
+  first two are a question for Stripe support before launch (launch
+  checklist).
+
+#### Finding
+
+**S6-01 · Medium · Being checked by two independent checkers ·
+The app looks for the wrong Stripe codes for "over your limit"**
+
+- **What is wrong.** The app recognises a debit refused over the
+  business's Stripe limit by the codes `amount_too_large` and
+  `payment_method_amount_too_large`. Stripe's pages give
+  `charge_exceeds_source_limit` and `charge_exceeds_transaction_limit`
+  for Australian bank debits. The code comment says the codes were a
+  guess "to be confirmed in the sandbox run".
+- **How it happens.** A business with 29 rentals at $350. The 29th
+  weekly debit takes the week past $10,000 and Stripe refuses it. The
+  rental's page shows "The bank did not pay it" (the Renter's bank is
+  blamed for the business's own limit) and the reminder in Settings →
+  Payments, which exists to say "ask Stripe to raise your limit", never
+  appears. Once slice 6 is built on this, that Renter would also get a
+  "your payment failed" email and could be charged a late fee.
+- **Evidence.** `packages/core/src/weekly-debits.ts:416-419` (the two
+  codes), `:433-441` (anything else reads "The bank did not pay it"),
+  `apps/web/src/lib/debits/debit-queries.ts:279-297` (the reminder asks
+  for those two codes only); Stripe: docs.stripe.com/testing ("fails
+  with a `charge_exceeds_source_limit` error due to the payment amount
+  causing the account to exceed its weekly payment volume limit") and
+  docs.stripe.com/error-codes, read 13 Dec 2026.
+- **Fix.** In step 6a, replace the guessed codes with Stripe's two,
+  give every code in the table above its own plain words, and sort
+  each code into "the Renter's bank", "Stripe refused the business" or
+  "ours" in one place that the alert, the emails, the second try and
+  the late fee all read.
+- **Test that would catch it.** A table test that every code Stripe
+  lists for Australian bank debits has plain words and a "whose
+  failure" answer, and that the two limit codes show the reminder and
+  never the Renter's email; then Stripe's two test bank accounts for
+  the limits, once in the sandbox.
+
+Pages read (all 13 Dec 2026): docs.stripe.com/payments/au-becs-debit;
+…/au-becs-debit/accept-a-payment; …/au-becs-debit/set-up-payment;
+docs.stripe.com/declines/network-codes; docs.stripe.com/error-codes;
+docs.stripe.com/testing; docs.stripe.com/billing/revenue-recovery/smart-retries;
+docs.stripe.com/payments/paymentintents/lifecycle; docs.stripe.com/receipts;
+docs.stripe.com/connect/disputes;
+docs.stripe.com/connect/direct-charges-fee-payer-behavior;
+docs.stripe.com/api/mandates/object;
+stripe.com/au/legal/becs-dd-service-agreement; stripe.com/au/legal/becs;
+stripe.com/au/pricing/local-payment-methods;
+support.stripe.com/questions/bank-debits-transaction-size-and-weekly-volume-limits.
+
 ### C4. The design, attacked
 
 Each part of the old plan was walked through with real amounts against
@@ -316,6 +510,15 @@ a payment" and Overdue show.
 | R15 | Part 2 of a 4-part split bounces | Not considered | Part 2 gets its second try; parts 3 and 4 carry on with their weeks. Money on its way still never shortens a part |
 | R16 | Week 3 cleared; the rent job later adds a $50 correction to week 3 | Not considered: nothing ever collects the $50 | Shown on the Owing list as "Not being collected"; "Debit what's owing now" can take it as a new try on week 3. So two cleared debits for one week become possible, which is why 6a gives the money reader a fixed order first (CL:426, CL:434) |
 | R17 | When is the second try's day? | "The failure's day (Stripe's time)" | Stripe's time of the failure is not kept. The day we recorded the failure, in the business's timezone, plus the rental's working days. Honest name in the code and on screen ("on or after") |
+
+Added after reading Stripe's pages (C3):
+
+| # | Scenario | Old plan | Refreshed plan |
+| --- | --- | --- | --- |
+| R18 | Which failures get a second try? | "Not enough money" and others where waiting may help | Only Stripe's `refer_to_customer` (the bank gave no reason). Every other reason: none |
+| R19 | Week 3 fails, week 4 fails, week 3's second try fails: three in a row inside nine days | Not considered | Stripe may cancel the direct debit after three in a row, and each failure costs the business A$2.50. Put to Abhi in C9: after two failures in a row at the Renter's bank, the rental's automatic debits stop until the business turns them back on |
+| R20 | The bank's reason is that the account holder may have died | The Renter is emailed "your payment failed" | The business only, in careful words. No email, no second try, no fee |
+| R21 | A permanent failure (account closed) | Two alerts: the failure, then "direct debit cancelled" | One alert that says both, and one email to the Renter with the link to set up a new direct debit |
 
 #### Debit what's owing now
 
