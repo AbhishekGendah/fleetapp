@@ -1,7 +1,6 @@
 import {
   chargeDebitNoticeText,
   describeErrorForLog,
-  formatAustralianPhone,
   formatCents,
   formatShortCalendarDate,
   isDebitingPlan,
@@ -41,6 +40,7 @@ import {
 } from "../debits/plan-notices";
 import { selectRentalLedger, type LedgerLineView } from "../ledger/ledger-queries";
 import { loadPaymentAccount } from "../payments/payment-accounts";
+import { contactWaysText } from "../settings/business-contact";
 import type { BillingContext, BillingDependencies } from "./billing-context";
 import type { BillingRental } from "./billing-documents";
 import { emailBillingDocument } from "./billing-email";
@@ -194,12 +194,7 @@ function contactLineText(
   context: Pick<BillingContext, "business" | "operatorName">,
   firstDebitOn: string | null,
 ): string {
-  const { phone, email } = context.business;
-  const ways = [
-    phone ? `on ${formatAustralianPhone(phone)}` : null,
-    email ? `at ${email}` : null,
-  ].filter((way): way is string => way !== null);
-  const how = ways.length > 0 ? ` ${ways.join(" or ")}` : "";
+  const how = contactWaysText(context.business);
   const before = firstDebitOn ? ` before ${formatShortCalendarDate(firstDebitOn, "")}` : "";
   return `Questions about a charge? Contact ${context.operatorName}${how}${before}.`;
 }
