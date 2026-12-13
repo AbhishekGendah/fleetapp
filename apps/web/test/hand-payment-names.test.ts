@@ -14,7 +14,7 @@ import {
   selectDebitFacts,
   selectRentalDebitFacts,
 } from "../src/lib/debits/debit-facts";
-import { debitsForOperator } from "../src/lib/debits/debit-run";
+import { debitsForOperator, followUpForOperator } from "../src/lib/debits/debit-run";
 import { loadRentalOwingLines } from "../src/lib/debits/debit-standing";
 import { listChargeTypes } from "../src/lib/ledger/charge-types";
 import { loadRentalLedger } from "../src/lib/ledger/ledger-queries";
@@ -23,13 +23,16 @@ import { paidForText } from "../src/lib/ledger/paid-for";
 import { handlePaymentEvent, type PaymentDependencies } from "../src/lib/payments/payment-accounts";
 import { createStandInPayments, type StandInPayments } from "../src/lib/payments/stand-in-provider";
 import { seedOperatorWithUser } from "./car-fixtures";
-import { debitTestKit, noticeTestKit, OUT_FOR_MS } from "./debit-fixtures";
+import { debitTestKit, HOUR_MS, noticeTestKit, OUT_FOR_MS } from "./debit-fixtures";
 import { PAYMENTS_WEBHOOK_SECRET, paymentsTestKit } from "./payment-fixtures";
 
 /** The test booking's weekly rent (attemptTestBooking). */
 const RENT_CENTS = 350_00;
 const TOLL_CENTS = 80_00;
 const REPRICED_CENTS = 150_00;
+/** Cash with nothing ticked that leaves the list showing LISTED_TOLL_CENTS on the toll. */
+const UNTICKED_CENTS = 250_00;
+const LISTED_TOLL_CENTS = 30_00;
 const GRACE_DAYS = 2;
 const PERTH = "Australia/Perth";
 const INVOICE_ONLY = { plan: "not_debited", weeks: null, isStripeReady: true } as const;
@@ -69,7 +72,7 @@ describe("a hand payment that says what it is for", () => {
     handlePaymentEvent(deps(), event.payload, event.signature);
 
   /** The rental's debits in this state: what each asks for, and Stripe's own name for it. */
-  async function debitsOf(rentalId: string, status: "pending" | "succeeded") {
+  async function debitsOf(rentalId: string, status: "pending" | "succeeded" | "failed") {
     return withTenant(web.db, actor.operatorId, (tx) =>
       tx
         .select({ amountCents: payments.amountCents, intentId: payments.stripePaymentIntentId })
@@ -178,6 +181,34 @@ describe("a hand payment that says what it is for", () => {
   async function runAloneReads(rentalId: string, lineId: string) {
     const owing = owingByCharge(await debitFactsOf(rentalId));
     return owing.find((line) => line.id === lineId)?.owingCents ?? 0;
+  }
+
+  /** A week debited, paid and taken back by the bank, beside a toll to be debited on its own day. */
+  async function tollBesideATakenBackWeek() {
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    await runDebits();
+    await bankPays(rentalId);
+    const [debit] = await debitsOf(rentalId, "succeeded");
+    await deliver(
+      stripe.takeBackDebit(debit!.intentId!, { kind: "dispute", amountCents: RENT_CENTS }).event,
+    );
+    const [week] = await owingLines(rentalId);
+    const tollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS, collection: OWN_DEBIT });
+    return { rentalId, weekLineId: week!.lineId, tollId };
+  }
+
+  /**
+   * The week re-priced dearer and that waived, then cash that names nothing:
+   * the list counts it against the week and then the toll, where the debit
+   * run's own reading counts it against the money the bank took back.
+   */
+  async function repriceThenPayUnticked(rentalId: string, weekLineId: string, tollId: string) {
+    await repriceWeek(rentalId, weekLineId, "charge");
+    await repriceWeek(rentalId, weekLineId, "credit");
+    await payCash(rentalId, UNTICKED_CENTS);
+    expect(await owingLines(rentalId)).toContainEqual(
+      expect.objectContaining({ lineId: tollId, owingCents: LISTED_TOLL_CENTS }),
+    );
   }
 
   async function overdueOn(rentalId: string, day: string) {
@@ -462,34 +493,15 @@ describe("a hand payment that says what it is for", () => {
   });
 
   it("does not debit a ticked, paid charge after the bank took a debit back, though the debit run's own reading is short on it", async () => {
-    // The week is debited and paid, then the bank takes the debit back.
-    const { rentalId } = await rentalWithFirstWeekPaid();
-    await runDebits();
-    await bankPays(rentalId);
-    const [debit] = await debitsOf(rentalId, "succeeded");
-    await deliver(
-      stripe.takeBackDebit(debit!.intentId!, { kind: "dispute", amountCents: RENT_CENTS }).event,
-    );
-    const [week] = await owingLines(rentalId);
-    // A toll to be debited on its own day; then the week is re-priced dearer and that waived.
-    const tollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS, collection: OWN_DEBIT });
-    await repriceWeek(rentalId, week!.lineId, "charge");
-    await repriceWeek(rentalId, week!.lineId, "credit");
-
-    // Cash that names nothing: the list counts it against the week and then the toll, where
-    // the debit run's own reading counts it against the money the bank took back.
-    await payCash(rentalId, 250_00);
-    const listedCents = 30_00;
-    expect(await owingLines(rentalId)).toContainEqual(
-      expect.objectContaining({ lineId: tollId, owingCents: listedCents }),
-    );
-    expect(await debitMayTake(rentalId, tollId)).toBe(listedCents);
+    const { rentalId, weekLineId, tollId } = await tollBesideATakenBackWeek();
+    await repriceThenPayUnticked(rentalId, weekLineId, tollId);
+    expect(await debitMayTake(rentalId, tollId)).toBe(LISTED_TOLL_CENTS);
 
     // The business ticks the toll and pays what the list shows for it.
-    expect((await payCash(rentalId, listedCents, [tollId])).status).toBe("saved");
+    expect((await payCash(rentalId, LISTED_TOLL_CENTS, [tollId])).status).toBe("saved");
     expect((await owingLines(rentalId)).map((line) => line.lineId)).not.toContain(tollId);
     // The run's own reading still has the toll short: it counted the cash against the debit taken back.
-    expect(await runAloneReads(rentalId, tollId)).toBe(TOLL_CENTS - listedCents);
+    expect(await runAloneReads(rentalId, tollId)).toBe(TOLL_CENTS - LISTED_TOLL_CENTS);
 
     // The toll's debit day: nothing is taken for it.
     await notices.giveNotice(actor, tollId, today());
@@ -499,6 +511,36 @@ describe("a hand payment that says what it is for", () => {
     // What is still owed is where the business is shown it: on the week.
     const ledger = await loadRentalLedger(web.db, actor.operatorId, rentalId);
     expect(ledger.balanceCents).toBe(REPRICED_CENTS);
+  });
+
+  it("does not ask again for a debit that never reached the bank once the list shows less than it", async () => {
+    const { rentalId, weekLineId, tollId } = await tollBesideATakenBackWeek();
+    // The toll's debit is recorded for the whole toll, but the request never reaches the bank.
+    await notices.giveNotice(actor, tollId, today());
+    stripe.failNextDebitRequests(1);
+    await runDebits();
+    expect(await debitsOf(rentalId, "pending")).toEqual([
+      { amountCents: TOLL_CENTS, intentId: null },
+    ]);
+
+    await repriceThenPayUnticked(rentalId, weekLineId, tollId);
+    // The run's own reading would still ask for the whole toll; the list shows less.
+    expect(await runAloneReads(rentalId, tollId)).toBe(TOLL_CENTS);
+
+    await followUpForOperator(
+      { ...deps(), now: () => new Date(Date.now() + HOUR_MS) },
+      actor.operatorId,
+    );
+    // Its amount cannot be changed, so it is given up, never sent for more than the list shows.
+    expect(await debitsOf(rentalId, "pending")).toEqual([]);
+    expect(await debitsOf(rentalId, "failed")).toEqual([
+      { amountCents: TOLL_CENTS, intentId: null },
+    ]);
+    // What the list shows on the toll is left to be collected by hand, and is late at once.
+    expect(await owingLines(rentalId)).toContainEqual(
+      expect.objectContaining({ lineId: tollId, owingCents: LISTED_TOLL_CENTS, onItsWayCents: 0 }),
+    );
+    expect(await overdueOn(rentalId, today())).toMatchObject({ overdueCents: LISTED_TOLL_CENTS });
   });
 
   it("says what is on its way for an owing line, so paying it twice is seen first", async () => {

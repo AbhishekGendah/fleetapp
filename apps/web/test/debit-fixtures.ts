@@ -15,7 +15,7 @@ import {
   TEST_RENTAL_PERIOD,
 } from "./rental-fixtures";
 
-const HOUR_MS = 60 * 60 * 1000;
+export const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 /** A rental out for eight and a half days: its second rent week began a day and a half ago. */
 export const OUT_FOR_MS = 8 * DAY_MS + 12 * HOUR_MS;
