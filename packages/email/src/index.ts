@@ -9,3 +9,5 @@ export {
   type DocumentCopyAudience,
 } from "./templates/document-copy";
 export type { NightlyRunProblem } from "./templates/nightly-run-alert";
+export type { NotPaidPayment } from "./templates/payment-not-paid";
+export type { PaymentProblem } from "./templates/payment-problems";

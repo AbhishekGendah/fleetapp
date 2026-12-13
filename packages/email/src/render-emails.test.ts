@@ -9,6 +9,8 @@ import {
   renderOperatorInviteEmail,
   renderOpsAlertEmail,
   renderPasswordResetEmail,
+  renderPaymentNotPaidEmail,
+  renderPaymentProblemsEmail,
   renderRenterDetailsLinkEmail,
   renderRenterDetailsSentBackEmail,
   renderRenterLinkCodeEmail,
@@ -501,5 +503,184 @@ describe("the alerts to AGS", () => {
     expect(message.text).toContain("The daily check found runs that need a look:");
     expect(message.text).toContain("started Thu 10 Dec 2026, 2:00 am and never finished.");
     expect(message.text).toContain("Nothing is debited twice");
+  });
+});
+
+describe("the emails about a payment that was not paid", () => {
+  const RENTER_EMAIL = {
+    to: "sam@example.test",
+    renterName: "Sam",
+    operatorName: "Sam's Cars Pty Ltd",
+    rentalSummary: "1ABC234 Toyota Corolla",
+    payments: [{ kind: "debit", amount: "$350.00", forLines: ["Rent, week from Thu 12 Nov"] }],
+    nextTryLine: "We will not try this debit again automatically.",
+    hasDirectDebitEnded: false,
+    link: null,
+    howToPayLines: [
+      "Bank transfer to BSB 000-000, account 12345678",
+      "Use your rego as the reference",
+    ],
+    contactWays: " on 08 9123 4567 or at hello@samscars.test",
+    replyTo: "hello@samscars.test",
+  } as const;
+  /** Words a Renter's email never carries: a debt's size or lateness, a fee, or the bank's own reason. */
+  const NEVER_SAID =
+    /overdue|arrears|late fee|you owe|total owing|insufficient|not enough money|refer_to_customer/i;
+
+  it("tells the Renter the facts of the one debit, from the business, under a subject that gives nothing away", async () => {
+    const message = await renderPaymentNotPaidEmail(RENTER_EMAIL);
+
+    expect(message).toMatchObject({
+      to: "sam@example.test",
+      fromName: "Sam's Cars Pty Ltd",
+      replyTo: "hello@samscars.test",
+      subject: "About your payment to Sam's Cars Pty Ltd",
+    });
+    expect(message.subject).not.toMatch(/fail|not paid|\$/i);
+    expect(message.text).toContain(
+      "A direct debit of $350.00 to Sam's Cars Pty Ltd for 1ABC234 Toyota Corolla was not paid by your bank.",
+    );
+    expect(message.text).toContain("It was for: Rent, week from Thu 12 Nov.");
+    expect(message.text).toContain("We will not try this debit again automatically.");
+    expect(message.text).toContain("Bank transfer to BSB 000-000, account 12345678");
+    expect(message.text).toContain(
+      "Questions? Contact Sam's Cars Pty Ltd on 08 9123 4567 or at hello@samscars.test.",
+    );
+    expect(message.text).not.toMatch(NEVER_SAID);
+    expect(message.html).not.toMatch(NEVER_SAID);
+  });
+
+  it("lists failures told together, each with what it was for", async () => {
+    const message = await renderPaymentNotPaidEmail({
+      ...RENTER_EMAIL,
+      payments: [
+        ...RENTER_EMAIL.payments,
+        { kind: "debit", amount: "$80.00", forLines: ["Toll", "Cleaning"] },
+      ],
+    });
+
+    expect(message.text).toContain(
+      "These payments to Sam's Cars Pty Ltd for 1ABC234 Toyota Corolla were not paid by your bank:",
+    );
+    expect(message.text).toContain("A direct debit of $350.00, for: Rent, week from Thu 12 Nov.");
+    expect(message.text).toContain("A direct debit of $80.00, for: Toll; Cleaning.");
+  });
+
+  it("says the direct debit ended and carries the link to a new one", async () => {
+    const message = await renderPaymentNotPaidEmail({
+      ...RENTER_EMAIL,
+      hasDirectDebitEnded: true,
+      link: { url: "https://app.example.test/r/a-secret", validUntil: "Friday 6 November" },
+    });
+
+    expect(message.text).toContain("The direct debit you set up for Sam's Cars Pty Ltd has ended");
+    expect(message.text).toContain("set up a new one on your payments page");
+    expect(message.text).toContain("https://app.example.test/r/a-secret");
+    expect(message.text).toContain("The link works until Friday 6 November.");
+  });
+
+  it("asks the Renter to ask for a link when none can be offered, and to contact the business when it wrote no way to pay", async () => {
+    const message = await renderPaymentNotPaidEmail({
+      ...RENTER_EMAIL,
+      hasDirectDebitEnded: true,
+      howToPayLines: [],
+      contactWays: "",
+    });
+
+    expect(message.text).toContain("ask Sam's Cars Pty Ltd for a new link");
+    expect(message.text).toContain("To pay another way, contact Sam's Cars Pty Ltd.");
+    expect(message.text).toContain("Questions? Contact Sam's Cars Pty Ltd.");
+  });
+
+  it("is about the direct debit alone when no payment failed with it", async () => {
+    const message = await renderPaymentNotPaidEmail({
+      ...RENTER_EMAIL,
+      payments: [],
+      nextTryLine: null,
+      hasDirectDebitEnded: true,
+    });
+
+    expect(message.subject).toBe("About your direct debit to Sam's Cars Pty Ltd");
+    expect(message.text).not.toContain("was not paid");
+  });
+
+  it("offers the payments page for a bond payment that was not paid", async () => {
+    const message = await renderPaymentNotPaidEmail({
+      ...RENTER_EMAIL,
+      payments: [{ kind: "bond", amount: "$500.00", forLines: [] }],
+      nextTryLine: null,
+      link: { url: "https://app.example.test/r/a-secret", validUntil: "Friday 6 November" },
+    });
+
+    expect(message.text).toContain(
+      "A bond payment of $500.00 to Sam's Cars Pty Ltd for 1ABC234 Toyota Corolla was not paid by your bank.",
+    );
+    expect(message.text).toContain("You can pay the bond again on your payments page.");
+  });
+
+  it("escapes the business's own words, so its How to pay text cannot inject markup", async () => {
+    const message = await renderPaymentNotPaidEmail({
+      ...RENTER_EMAIL,
+      howToPayLines: ['<a href="https://bad.example.test">Pay here</a>'],
+    });
+
+    expect(message.html).not.toContain('<a href="https://bad.example.test">');
+  });
+
+  const PROBLEM = {
+    kind: "debit",
+    amount: "$350.00",
+    renterName: "Sam Taylor",
+    rentalSummary: "1ABC234 Toyota Corolla",
+    forLines: ["Rent, week from Thu 12 Nov"],
+    reason:
+      "The Renter's bank did not pay it (for example not enough money, or the Renter stopped it)",
+    nextStep: "No automatic second try",
+    renterTold: "The Renter will be emailed (between 7:30am and 9pm)",
+    rentalUrl: "https://app.example.test/rentals/r1?tab=money",
+  } as const;
+  const ATTENTION_URL = "https://app.example.test/attention";
+
+  it("tells the business who, which rental, how much, why and what happens next", async () => {
+    const message = await renderPaymentProblemsEmail({
+      to: "hello@samscars.test",
+      problems: [PROBLEM],
+      moreCount: 0,
+      attentionUrl: ATTENTION_URL,
+    });
+
+    expect(message.subject).toBe("Direct debit not paid");
+    expect(message.fromName).toBeUndefined();
+    for (const said of [
+      "Direct debit of $350.00 not paid",
+      "Sam Taylor, 1ABC234 Toyota Corolla",
+      "For: Rent, week from Thu 12 Nov",
+      "The Renter's bank did not pay it",
+      "No automatic second try.",
+      "The Renter will be emailed (between 7:30am and 9pm).",
+      "https://app.example.test/rentals/r1?tab=money",
+    ]) {
+      expect(message.text, said).toContain(said);
+    }
+  });
+
+  it("counts several in the subject, never naming a Renter there, and says how many more are waiting", async () => {
+    const message = await renderPaymentProblemsEmail({
+      to: "hello@samscars.test",
+      problems: [
+        PROBLEM,
+        { ...PROBLEM, kind: "bond", amount: "$500.00", forLines: [], nextStep: null },
+        { ...PROBLEM, kind: "direct_debit_ended", amount: null, forLines: [] },
+      ],
+      moreCount: 4,
+      attentionUrl: ATTENTION_URL,
+    });
+
+    expect(message.subject).toBe("3 payment problems to look at");
+    expect(message.subject).not.toContain("Sam");
+    expect(message.text).toContain("Bond payment of $500.00 not paid");
+    expect(message.text).toContain("Direct debit ended");
+    expect(message.text).toContain("And 4 more");
+    expect(message.text).toContain(ATTENTION_URL);
   });
 });

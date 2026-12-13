@@ -46,6 +46,16 @@ import {
   type CopiedDocumentKind,
   type DocumentCopyEmailProps,
 } from "./templates/document-copy";
+import {
+  PaymentNotPaidEmail,
+  paymentNotPaidTitle,
+  type PaymentNotPaidEmailProps,
+} from "./templates/payment-not-paid";
+import {
+  PaymentProblemsEmail,
+  paymentProblemsTitle,
+  type PaymentProblemsEmailProps,
+} from "./templates/payment-problems";
 
 /** Turns one template into the HTML and plain-text versions email clients need. */
 async function renderEmail(
@@ -297,4 +307,33 @@ export async function renderBillingDocumentEmail(
     props.operatorName,
     replyTo,
   );
+}
+
+/**
+ * To a Renter whose bank did not pay, or whose direct debit ended: from the
+ * business, replies to the business. The subject says only that it is
+ * about a payment, so nobody who sees the phone learns more (the
+ * regulators' debt collection guideline, RG 96 section 8).
+ */
+export function renderPaymentNotPaidEmail(
+  input: WithRecipient<PaymentNotPaidEmailProps> & { replyTo?: string },
+): Promise<EmailMessage> {
+  const { to, replyTo, ...props } = input;
+  return fromOperator(
+    renderEmail(
+      to,
+      `${paymentNotPaidTitle(props)} to ${props.operatorName}`,
+      createElement(PaymentNotPaidEmail, props),
+    ),
+    props.operatorName,
+    replyTo,
+  );
+}
+
+/** To the business itself: its payments not paid and direct debits ended. No Renter's name in the subject. */
+export function renderPaymentProblemsEmail(
+  input: WithRecipient<PaymentProblemsEmailProps>,
+): Promise<EmailMessage> {
+  const { to, ...props } = input;
+  return renderEmail(to, paymentProblemsTitle(props), createElement(PaymentProblemsEmail, props));
 }
