@@ -5,6 +5,8 @@ import {
   debitNextStepText,
   emailedFailureReason,
   failureNoticeReaders,
+  hasFailureEndedDirectDebit,
+  isFailureToCheck,
   isMandateEndSettled,
   isNoticeBeingSent,
   isNoticeGivenUp,
@@ -63,8 +65,14 @@ describe("when a Renter may be emailed", () => {
     ["2026-12-14T13:01:00Z", PERTH, false], // 9:01pm
     ["2026-12-13T19:30:00Z", PERTH, false], // 3:30am, a follow-up's own time
     ["2026-12-13T20:30:00Z", SYDNEY, true], // 7:30am daylight time
-    ["2026-06-13T21:29:00Z", SYDNEY, false], // 7:29am standard time
-    ["2026-06-13T21:30:00Z", SYDNEY, true], // 7:30am standard time
+    ["2026-06-14T21:29:00Z", SYDNEY, false], // 7:29am standard time
+    ["2026-06-14T21:30:00Z", SYDNEY, true], // 7:30am standard time
+    ["2026-06-13T21:30:00Z", SYDNEY, false], // 7:30am on a Sunday
+    ["2026-12-12T00:59:00Z", PERTH, false], // 8:59am on a Saturday
+    ["2026-12-12T01:00:00Z", PERTH, true], // 9:00am on a Saturday
+    ["2026-12-13T01:00:00Z", PERTH, true], // 9:00am on a Sunday
+    ["2026-12-13T13:01:00Z", PERTH, false], // 9:01pm on a Sunday
+    ["2026-12-11T23:30:00Z", PERTH, false], // 7:30am on a Saturday, still Friday in UTC
   ])("at %s in %s: %s", (moment, timeZone, expected) => {
     expect(isRenterEmailHour(new Date(moment), timeZone)).toBe(expected);
   });
@@ -149,7 +157,7 @@ describe("what the Renter has been told, for the business", () => {
 
   it("says the day an email went, on the business's clock", () => {
     expect(renterToldText({ state: "sent", sentAt: NOW }, clock)).toBe(
-      "The Renter was emailed on Mon 14 Dec",
+      "An email was sent to the Renter on Mon 14 Dec",
     );
   });
 
@@ -159,7 +167,7 @@ describe("what the Renter has been told, for the business", () => {
 
   it("uses the plan's words for an email held by the weekly limit", () => {
     expect(renterToldText({ state: "held_week", sentAt: null }, clock)).toBe(
-      "Email to the Renter held: three already sent this week",
+      "Email to the Renter held: three already sent in the last 7 days",
     );
   });
 });
@@ -197,15 +205,45 @@ describe("sending a notice", () => {
   });
 
   it("keeps a reason about the account holder out of the business's email", () => {
-    expect(emailedFailureReason("recipient_deceased", "bank")).toBe(REASON_ON_RENTAL_PAGE_TEXT);
+    const debit = (failureCode: string | null) =>
+      ({ purpose: "scheduled_debit", failureCode }) as const;
+    expect(emailedFailureReason(debit("recipient_deceased"), "bank")).toBe(
+      REASON_ON_RENTAL_PAGE_TEXT,
+    );
     // A reason not known says only that: nothing private in it.
-    expect(emailedFailureReason("something_new", "bank")).toBe("The bank did not pay it");
-    expect(emailedFailureReason(null, null)).toBe("The payment failed and no reason was given");
-    expect(emailedFailureReason("refer_to_customer", "bank")).toContain(
+    expect(emailedFailureReason(debit("something_new"), "bank")).toBe("The bank did not pay it");
+    expect(emailedFailureReason(debit(null), null)).toBe(
+      "The payment failed and no reason was given",
+    );
+    expect(emailedFailureReason(debit("refer_to_customer"), "bank")).toContain(
       "The Renter's bank did not pay it",
     );
-    expect(emailedFailureReason("charge_exceeds_source_limit", "stripe_refused")).toContain(
+    expect(emailedFailureReason(debit("charge_exceeds_source_limit"), "stripe_refused")).toContain(
       "Over your Stripe direct-debit limit",
     );
+  });
+
+  it("says a direct debit ended for a debit under one, never for a bond paid on Stripe's page", () => {
+    const closed = { failureCode: "account_closed" } as const;
+    expect(emailedFailureReason({ purpose: "one_off_debit", ...closed }, "bank")).toBe(
+      "The bank account is closed. The direct debit has ended",
+    );
+    expect(emailedFailureReason({ purpose: "bond", ...closed }, "bank")).toBe(
+      "The bank account is closed",
+    );
+    expect(hasFailureEndedDirectDebit({ purpose: "scheduled_debit", ...closed })).toBe(true);
+    expect(hasFailureEndedDirectDebit({ purpose: "bond", ...closed })).toBe(false);
+    expect(
+      hasFailureEndedDirectDebit({ purpose: "scheduled_debit", failureCode: "refer_to_customer" }),
+    ).toBe(false);
+  });
+
+  it("calls a failure whose outcome is not known one to check, never not paid", () => {
+    for (const code of ["stripe_disconnected", "unmatched", "cancelled_in_stripe"]) {
+      expect(isFailureToCheck(code), code).toBe(true);
+    }
+    for (const code of ["refer_to_customer", "account_closed", "not_sent", null]) {
+      expect(isFailureToCheck(code), String(code)).toBe(false);
+    }
   });
 });

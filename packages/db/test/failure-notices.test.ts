@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { FAILURE_NOTICE_WORDING_VERSION } from "@fleetapp/core";
+import { FAILURE_NOTICE_WORDING_VERSION, RENTER_ONLY_NOTICE_STATES } from "@fleetapp/core";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
@@ -177,6 +177,29 @@ describe("notices of a failed payment", () => {
     expect(again).toEqual([]);
   });
 
+  it("keeps a notice per reason, so a debit that fails again for another reason is told again", async () => {
+    const paymentId = await addFailedDebit(operatorAId);
+    await addNotice(operatorAId, paymentId, { reader: "business", failureCode: "not_sent" });
+
+    // The same reason again adds nothing; so does no reason twice (a reason not kept).
+    expect(
+      await postgresErrorCodeOf(
+        addNotice(operatorAId, paymentId, { reader: "business", failureCode: "not_sent" }),
+      ),
+    ).toBe(UNIQUE_VIOLATION);
+    await addNotice(operatorAId, paymentId, { reader: "business" });
+    expect(
+      await postgresErrorCodeOf(addNotice(operatorAId, paymentId, { reader: "business" })),
+    ).toBe(UNIQUE_VIOLATION);
+
+    // Found at Stripe after all and bounced by the bank: news again, for both readers.
+    await addNotice(operatorAId, paymentId, {
+      reader: "business",
+      failureCode: "refer_to_customer",
+    });
+    await addNotice(operatorAId, paymentId, { failureCode: "refer_to_customer" });
+  });
+
   it("starts every notice waiting and untried", async () => {
     const paymentId = await addFailedDebit(operatorAId);
 
@@ -246,7 +269,7 @@ describe("notices of a failed payment", () => {
     const renterNoticeId = await addNotice(operatorAId, paymentId);
     await change(operatorAId, renterNoticeId, { tries: 2 });
 
-    for (const state of ["held_week", "held_month", "held_paused", "no_address"] as const) {
+    for (const state of RENTER_ONLY_NOTICE_STATES) {
       expect(
         await postgresErrorCodeOf(change(operatorAId, businessNoticeId, { state })),
         state,
@@ -328,6 +351,25 @@ describe("notices of a failed payment", () => {
 
     expect(waiting).toContain(waitingId);
     expect(waiting).not.toContain(settledId);
+  });
+
+  it("no longer names a business that is archived, whatever is waiting for it", async () => {
+    const { operatorAId: goneId } = await seedTwoOperators(admin.db);
+    rentalOf[goneId] = await addRental(goneId);
+    await addNotice(goneId, await addFailedDebit(goneId));
+    expect(await waitingOperators()).toContain(goneId);
+
+    const superuser = connectAs(inject("superuserUrl"));
+    try {
+      await superuser.db
+        .update(schema.operators)
+        .set({ archivedAt: new Date() })
+        .where(eq(schema.operators.id, goneId));
+    } finally {
+      await superuser.close();
+    }
+
+    expect(await waitingOperators()).not.toContain(goneId);
   });
 
   describe("of a direct debit that ended", () => {

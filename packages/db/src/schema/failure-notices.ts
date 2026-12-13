@@ -8,6 +8,7 @@ import {
   integer,
   pgEnum,
   pgTable,
+  text,
   timestamp,
   unique,
   uuid,
@@ -68,9 +69,12 @@ function noticeChecks(
 
 /**
  * A failed debit or bond payment to tell someone about: one row per
- * payment and reader, written in the same step that records the failure,
- * so Stripe's message arriving twice adds nothing. The follow-up job sends
- * what is waiting. Kept with the ledger for 7 years.
+ * payment, reader and reason, written in the same step that records the
+ * failure, so Stripe's message arriving twice adds nothing. The reason is
+ * part of it because one debit can fail twice: marked "not sent" by us,
+ * then found at Stripe after all and bounced by the bank, which is news
+ * again. The follow-up job sends what is waiting. Kept with the ledger for
+ * 7 years.
  */
 export const debitFailureNotices = pgTable(
   "debit_failure_notices",
@@ -79,6 +83,8 @@ export const debitFailureNotices = pgTable(
     ...operatorIdColumn,
     rentalId: uuid("rental_id").notNull(),
     paymentId: uuid("payment_id").notNull(),
+    /** The payment's failure code when this was written: the failure it tells; none for a reason not kept. */
+    failureCode: text("failure_code"),
     ...noticeColumns,
     ...timestampColumns,
   },
@@ -90,15 +96,15 @@ export const debitFailureNotices = pgTable(
     }),
     rentalLink("debit_failure_notices", table),
     // Per business, so one business can never learn from a clash that another's row exists.
-    unique("debit_failure_notices_one_per_reader").on(
-      table.operatorId,
-      table.paymentId,
-      table.reader,
-    ),
+    unique("debit_failure_notices_one_per_reader")
+      .on(table.operatorId, table.paymentId, table.reader, table.failureCode)
+      .nullsNotDistinct(),
+    // What a rental's Renter was told, in any state, for the rental's page.
+    index("debit_failure_notices_rental_idx").on(table.operatorId, table.rentalId),
     index("debit_failure_notices_waiting_idx")
       .on(table.operatorId)
       .where(sql`${table.state} = 'waiting'`),
-    // The emails a rental's Renter has had, for the limits on how many.
+    // The emails a Renter has had, rental by rental, for the limits on how many.
     index("debit_failure_notices_rental_sent_idx")
       .on(table.operatorId, table.rentalId, table.sentAt)
       .where(sql`${table.reader} = 'renter' and ${table.state} = 'sent'`),
@@ -134,6 +140,8 @@ export const mandateEndNotices = pgTable(
       table.mandateId,
       table.reader,
     ),
+    // What a Renter was told and when, for the rental's page and the limits.
+    index("mandate_end_notices_renter_idx").on(table.operatorId, table.renterId),
     index("mandate_end_notices_waiting_idx")
       .on(table.operatorId)
       .where(sql`${table.state} = 'waiting'`),

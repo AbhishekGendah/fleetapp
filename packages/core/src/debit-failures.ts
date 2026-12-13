@@ -107,7 +107,7 @@ const DEBIT_FAILURE_ROWS: Readonly<Record<string, DebitFailureRow>> = {
   },
   debit_not_authorized: {
     group: "direct_debit_ended",
-    businessText: "The Renter's bank says the debit was not authorised. The direct debit has ended",
+    businessText: "The Renter's bank says the debit was not authorised",
     renterOutcome: {
       status: FAILED_LABEL,
       reason: "Your bank said the debit was not authorised",
@@ -115,12 +115,12 @@ const DEBIT_FAILURE_ROWS: Readonly<Record<string, DebitFailureRow>> = {
   },
   account_closed: {
     group: "direct_debit_ended",
-    businessText: "The bank account is closed. The direct debit has ended",
+    businessText: "The bank account is closed",
     renterOutcome: { status: FAILED_LABEL, reason: "The bank account was closed" },
   },
   no_account: {
     group: "direct_debit_ended",
-    businessText: "The bank account could not be found. The direct debit has ended",
+    businessText: "The bank account could not be found",
     renterOutcome: { status: FAILED_LABEL, reason: "The bank account could not be found" },
   },
   invalid_routing_number: {
@@ -164,7 +164,7 @@ const DEBIT_FAILURE_ROWS: Readonly<Record<string, DebitFailureRow>> = {
   },
   [DEBIT_CANCELLED_CODE]: {
     group: "needs_checking",
-    businessText: "Cancelled in your Stripe account, so nothing was taken",
+    businessText: "Cancelled in Stripe, so nothing was taken",
     renterOutcome: { status: "Cancelled", reason: "It was cancelled, so nothing was taken" },
   },
   [STRIPE_DISCONNECTED_CODE]: {
@@ -211,20 +211,34 @@ const UNKNOWN_FAILURE_TEXTS: Readonly<Record<DebitFailureSource | "not_known", s
 };
 
 /**
- * A failure in plain words for the business. A code with no row is worded
- * by how it arrived, so a refusal by Stripe never reads as the Renter's
- * bank not paying (money review A-03), and one that arrived in a way that
- * is not known says no more than that it failed.
+ * A failed payment's reason in plain words for the business, with nothing
+ * about a direct debit: a bond is paid on Stripe's page, under none. A
+ * code with no row is worded by how it arrived, so a refusal by Stripe
+ * never reads as the Renter's bank not paying (money review A-03), and one
+ * that arrived in a way that is not known says no more than that it failed.
+ */
+export function paymentFailureText(
+  code: string | null,
+  source: DebitFailureSource | null = null,
+): string {
+  return rowOf(code)?.businessText ?? UNKNOWN_FAILURE_TEXTS[source ?? "not_known"];
+}
+
+const DIRECT_DEBIT_ENDED_TEXT = "The direct debit has ended";
+
+/**
+ * A failed debit's reason in plain words for the business
+ * (`paymentFailureText`), and that the Renter's direct debit ended with it
+ * where the code says so.
  */
 export function debitFailureText(
   code: string | null,
   source: DebitFailureSource | null = null,
 ): string {
-  const known = rowOf(code)?.businessText;
-  if (known) {
-    return known;
-  }
-  return UNKNOWN_FAILURE_TEXTS[source ?? "not_known"];
+  const reason = paymentFailureText(code, source);
+  return debitFailureRule(code).hasDirectDebitEnded
+    ? `${reason}. ${DIRECT_DEBIT_ENDED_TEXT}`
+    : reason;
 }
 
 const RENTER_UNKNOWN_OUTCOME = { status: FAILED_LABEL, reason: "It was not paid" } as const;

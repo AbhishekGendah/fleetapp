@@ -1,5 +1,5 @@
 {
-  "id": "fe835c78-0b55-4284-9724-6659709c3240",
+  "id": "586c1981-17e4-4362-a236-17ad9493111d",
   "prevId": "08ef5035-8d76-4ac2-8c7f-62a8152c0f3c",
   "version": "7",
   "dialect": "postgresql",
@@ -12885,6 +12885,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "failure_code": {
+          "name": "failure_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "reader": {
           "name": "reader",
           "type": "notice_reader",
@@ -12941,6 +12947,27 @@
         }
       },
       "indexes": {
+        "debit_failure_notices_rental_idx": {
+          "name": "debit_failure_notices_rental_idx",
+          "columns": [
+            {
+              "expression": "operator_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "rental_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "debit_failure_notices_waiting_idx": {
           "name": "debit_failure_notices_waiting_idx",
           "columns": [
@@ -13037,11 +13064,12 @@
       "uniqueConstraints": {
         "debit_failure_notices_one_per_reader": {
           "name": "debit_failure_notices_one_per_reader",
-          "nullsNotDistinct": false,
+          "nullsNotDistinct": true,
           "columns": [
             "operator_id",
             "payment_id",
-            "reader"
+            "reader",
+            "failure_code"
           ]
         }
       },
@@ -13053,7 +13081,7 @@
         },
         "debit_failure_notices_reader_states": {
           "name": "debit_failure_notices_reader_states",
-          "value": "\"debit_failure_notices\".\"reader\" = 'renter' or \"debit_failure_notices\".\"state\" not in ('held_week', 'held_month', 'held_paused', 'no_address')"
+          "value": "\"debit_failure_notices\".\"reader\" = 'renter' or \"debit_failure_notices\".\"state\" not in ('held_week', 'held_month', 'held_paused', 'no_address', 'no_contact')"
         },
         "debit_failure_notices_tries": {
           "name": "debit_failure_notices_tries",
@@ -13153,6 +13181,27 @@
         }
       },
       "indexes": {
+        "mandate_end_notices_renter_idx": {
+          "name": "mandate_end_notices_renter_idx",
+          "columns": [
+            {
+              "expression": "operator_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "renter_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "mandate_end_notices_waiting_idx": {
           "name": "mandate_end_notices_waiting_idx",
           "columns": [
@@ -13237,7 +13286,7 @@
         },
         "mandate_end_notices_reader_states": {
           "name": "mandate_end_notices_reader_states",
-          "value": "\"mandate_end_notices\".\"reader\" = 'renter' or \"mandate_end_notices\".\"state\" not in ('held_week', 'held_month', 'held_paused', 'no_address')"
+          "value": "\"mandate_end_notices\".\"reader\" = 'renter' or \"mandate_end_notices\".\"state\" not in ('held_week', 'held_month', 'held_paused', 'no_address', 'no_contact')"
         },
         "mandate_end_notices_tries": {
           "name": "mandate_end_notices_tries",
@@ -13911,6 +13960,7 @@
         "held_month",
         "held_paused",
         "no_address",
+        "no_contact",
         "gave_up",
         "covered",
         "withdrawn"

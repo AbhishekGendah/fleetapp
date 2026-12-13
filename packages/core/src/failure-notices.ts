@@ -3,9 +3,12 @@ import {
   debitFailureGroup,
   debitFailureRule,
   debitFailureText,
+  paymentFailureText,
   type DebitFailureSource,
 } from "./debit-failures";
+import type { PaymentPurpose } from "./direct-debits";
 import { utcToLocalDateTime } from "./local-date-time";
+import { weekdayIn } from "./rentals";
 import { MILLISECONDS_PER_DAY, MILLISECONDS_PER_MINUTE } from "./time-units";
 
 /**
@@ -25,11 +28,16 @@ export type NoticeReader = (typeof NOTICE_READERS)[number];
  * - held_week, held_month: the Renter has had the most emails allowed.
  * - held_paused: the business has paused debits for the rental.
  * - no_address: the Renter has no email address on file.
+ * - no_contact: the business has no phone or email on file for the Renter
+ *   to answer to, so the email would leave them nobody to ask.
  * - gave_up: sending kept failing; the business's screens are the record.
- * - covered: a direct debit's end already told in a failed debit's notice.
- * - withdrawn: there was nothing left to tell by the time it could be sent:
- *   a debit marked "not sent" that Stripe had after all, charges paid
- *   another way first, a direct debit already replaced by a new one.
+ * - covered: a direct debit's end already told in a failed debit's notice
+ *   that was sent (the Renter's), or that is waiting or sent (the business's).
+ * - withdrawn: it was no longer needed by the time it could be sent: a
+ *   debit marked "not sent" that Stripe had after all, charges paid another
+ *   way first, a direct debit already replaced by a new one, a Renter
+ *   archived, or a direct debit ended by a failure the Renter is never
+ *   emailed about.
  */
 export const NOTICE_STATES = [
   "waiting",
@@ -38,6 +46,7 @@ export const NOTICE_STATES = [
   "held_month",
   "held_paused",
   "no_address",
+  "no_contact",
   "gave_up",
   "covered",
   "withdrawn",
@@ -50,6 +59,7 @@ export const RENTER_ONLY_NOTICE_STATES = [
   "held_month",
   "held_paused",
   "no_address",
+  "no_contact",
 ] as const satisfies readonly NoticeState[];
 
 /**
@@ -67,12 +77,17 @@ const MINUTES_PER_HOUR = 60;
 /**
  * A Renter is emailed about a failed payment only between these times on
  * the business's clock (the regulators' debt collection guideline, RG 96,
- * "reasonable hours"; stress test C5). Both ends are inside the window.
+ * "reasonable hours": 7:30am to 9pm on weekdays, 9am to 9pm at weekends;
+ * stress test C5). Both ends are inside the window. National public
+ * holidays, which the guideline also keeps free, are not known to the app
+ * (docs/launch-checklist.md, step 6b).
  */
 export const RENTER_EMAIL_FROM_MINUTE = 7 * MINUTES_PER_HOUR + 30;
+export const RENTER_EMAIL_WEEKEND_FROM_MINUTE = 9 * MINUTES_PER_HOUR;
 export const RENTER_EMAIL_UNTIL_MINUTE = 21 * MINUTES_PER_HOUR;
 /** The window in words, for the business's screens. */
-export const RENTER_EMAIL_HOURS_TEXT = "between 7:30am and 9pm";
+export const RENTER_EMAIL_HOURS_TEXT = "between 7:30am and 9pm, from 9am at weekends";
+const FIRST_WEEKEND_DAY = 6;
 
 const LOCAL_TIME_PATTERN = /T(\d{2}):(\d{2})$/;
 
@@ -83,14 +98,20 @@ export function isRenterEmailHour(moment: Date, timeZone: string): boolean {
     return false;
   }
   const minuteOfDay = Number(match[1]) * MINUTES_PER_HOUR + Number(match[2]);
-  return minuteOfDay >= RENTER_EMAIL_FROM_MINUTE && minuteOfDay <= RENTER_EMAIL_UNTIL_MINUTE;
+  const fromMinute =
+    weekdayIn(moment, timeZone) >= FIRST_WEEKEND_DAY
+      ? RENTER_EMAIL_WEEKEND_FROM_MINUTE
+      : RENTER_EMAIL_FROM_MINUTE;
+  return minuteOfDay >= fromMinute && minuteOfDay <= RENTER_EMAIL_UNTIL_MINUTE;
 }
 
 /**
  * The most failure emails a Renter gets about one rental: three in any 7
  * days and ten in any 30 (RG 96 section 5: "not more than three times per
- * week, or 10 times per month"). Past that the email is held for good and
- * the business is told.
+ * week, or 10 times per month", read as per account; whether it is per
+ * person is the lawyer's, docs/launch-checklist.md). Past that the email is
+ * held for good and the business is told. Only the app's own emails are
+ * counted: it cannot know of the business's calls or texts.
  */
 export const RENTER_EMAILS_PER_WEEK = 3;
 export const RENTER_EMAILS_PER_MONTH = 10;
@@ -157,25 +178,58 @@ export const BUSINESS_NOTICE_ITEMS_PER_EMAIL = 50;
 /** The one next step when a direct debit has ended or its bank details are wrong. */
 export const NEW_DIRECT_DEBIT_TEXT = "Ask the Renter for a new direct debit";
 /** A bond payment is the Renter's own to make: nothing is tried again for it. */
-export const BOND_NEXT_STEP_TEXT =
-  "No second try: the Renter can pay again from their payments link";
-/** A direct debit that ended with no failed debit to say why. */
-export const DIRECT_DEBIT_ENDED_REASON_TEXT = "The Renter or their bank ended the direct debit";
+export const BOND_NEXT_STEP_TEXT = "No second try: the Renter pays it again themselves";
+/**
+ * A direct debit that ended with no failed debit to say why. Who ended it
+ * is not known: Stripe says only that it is no longer active.
+ */
+export const DIRECT_DEBIT_ENDED_REASON_TEXT =
+  "The direct debit has ended: the Renter, their bank or Stripe ended it";
 /**
  * In the business's email, in place of a reason about the account holder
  * (the bank saying they may have died): an email can be read by more
  * people than the rental's page, which gives it.
  */
 export const REASON_ON_RENTAL_PAGE_TEXT = "The reason is on the rental's page";
-const CODES_NOT_WORDED_IN_EMAIL: readonly string[] = ["recipient_deceased"];
+/**
+ * The codes that say something about the account holder. Their reason is
+ * kept out of the business's email, and the Renter's address is never
+ * emailed after one: not about the debit, and not about a direct debit
+ * that ended with it.
+ */
+export const ACCOUNT_HOLDER_FAILURE_CODES: readonly string[] = ["recipient_deceased"];
+
+/** A failed payment as its notices are worded from: what it was for and why it failed. */
+interface FailedPayment {
+  purpose: PaymentPurpose;
+  failureCode: string | null;
+}
+
+/** Whether a failed payment ended the Renter's direct debit: a debit under one, never a bond paid on Stripe's page. */
+export function hasFailureEndedDirectDebit(payment: FailedPayment): boolean {
+  return payment.purpose !== "bond" && debitFailureRule(payment.failureCode).hasDirectDebitEnded;
+}
+
+/**
+ * Whether what became of a failed payment is not known, so it is the
+ * business's to check and never "not paid": cut off when Stripe was
+ * disconnected, not matching our record, or cancelled in Stripe.
+ */
+export function isFailureToCheck(failureCode: string | null): boolean {
+  return debitFailureGroup(failureCode) === "needs_checking";
+}
 
 /** A failure's reason as the business's email gives it (`REASON_ON_RENTAL_PAGE_TEXT`). */
 export function emailedFailureReason(
-  failureCode: string | null,
+  payment: FailedPayment,
   failureSource: DebitFailureSource | null,
 ): string {
-  return failureCode !== null && CODES_NOT_WORDED_IN_EMAIL.includes(failureCode)
-    ? REASON_ON_RENTAL_PAGE_TEXT
+  const { failureCode } = payment;
+  if (failureCode !== null && ACCOUNT_HOLDER_FAILURE_CODES.includes(failureCode)) {
+    return REASON_ON_RENTAL_PAGE_TEXT;
+  }
+  return payment.purpose === "bond"
+    ? paymentFailureText(failureCode, failureSource)
     : debitFailureText(failureCode, failureSource);
 }
 const NO_SECOND_TRY_TEXT = "No automatic second try";
@@ -236,13 +290,15 @@ export interface RenterNoticeStanding {
 
 const RENTER_NOTICE_TEXTS: Readonly<Record<Exclude<NoticeState, "sent">, string>> = {
   waiting: `The Renter will be emailed (${RENTER_EMAIL_HOURS_TEXT})`,
-  held_week: "Email to the Renter held: three already sent this week",
+  held_week: "Email to the Renter held: three already sent in the last 7 days",
   held_month: "Email to the Renter held: ten already sent in the last 30 days",
   held_paused: "The Renter was not emailed: debits are paused for this rental",
   no_address: "The Renter has no email address. Call them",
+  no_contact:
+    "The Renter was not emailed: Business details has no phone or email for them to reach you. Call them",
   gave_up: "The email to the Renter could not be sent. Call them",
   covered: "The Renter was told in the email about the failed debit",
-  withdrawn: "The Renter was not emailed: it was paid or put right first",
+  withdrawn: "The Renter was not emailed: it was no longer needed",
 };
 /** No notice for the Renter: the failure was not their bank's, or is not clear enough to say. */
 const RENTER_NOT_TOLD_TEXT = "The Renter is not emailed about this one";
@@ -262,6 +318,6 @@ export function renterToldText(
     return RENTER_NOTICE_TEXTS[notice.state];
   }
   return notice.sentAt === null
-    ? "The Renter was emailed"
-    : `The Renter was emailed on ${formatShortDayInTimeZone(notice.sentAt, clock.timeZone, clock.today)}`;
+    ? "An email was sent to the Renter"
+    : `An email was sent to the Renter on ${formatShortDayInTimeZone(notice.sentAt, clock.timeZone, clock.today)}`;
 }

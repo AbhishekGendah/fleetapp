@@ -6,6 +6,8 @@ import { EmailLayout, SmallPrint } from "./email-layout";
 /** One thing the business is told about: a payment not paid, or a direct debit that ended. */
 export interface PaymentProblem {
   kind: "debit" | "bond" | "direct_debit_ended";
+  /** What became of the payment is not known, so it is never called "not paid". */
+  isToCheck?: boolean;
   /** Already worded, e.g. "$350.00"; none for a direct debit that ended. */
   amount: string | null;
   renterName: string;
@@ -17,7 +19,7 @@ export interface PaymentProblem {
   reason: string;
   /** What happens next, e.g. "No automatic second try"; none when nothing does. */
   nextStep: string | null;
-  /** What the Renter has been told, e.g. "The Renter will be emailed (between 7:30am and 9pm)". */
+  /** What the Renter has been told, e.g. "An email was sent to the Renter on Mon 14 Dec". */
   renterTold: string;
   rentalUrl: string;
 }
@@ -30,13 +32,16 @@ export interface PaymentProblemsEmailProps {
   attentionUrl: string;
 }
 
-/** A problem's own heading: "Direct debit of $350.00 not paid", "Direct debit ended". */
-export function paymentProblemTitle(problem: Pick<PaymentProblem, "kind" | "amount">): string {
+/** A problem's own heading: "Direct debit of $350.00 not paid", "Bond payment to check", "Direct debit ended". */
+export function paymentProblemTitle(
+  problem: Pick<PaymentProblem, "kind" | "amount" | "isToCheck">,
+): string {
   if (problem.kind === "direct_debit_ended") {
     return "Direct debit ended";
   }
   const name = problem.kind === "bond" ? "Bond payment" : "Direct debit";
-  return problem.amount ? `${name} of ${problem.amount} not paid` : `${name} not paid`;
+  const standing = problem.isToCheck ? "to check" : "not paid";
+  return problem.amount ? `${name} of ${problem.amount} ${standing}` : `${name} ${standing}`;
 }
 
 /**
@@ -47,7 +52,7 @@ export function paymentProblemTitle(problem: Pick<PaymentProblem, "kind" | "amou
 export function paymentProblemsTitle(props: Pick<PaymentProblemsEmailProps, "problems">): string {
   const [only, ...others] = props.problems;
   if (only && others.length === 0) {
-    return paymentProblemTitle({ kind: only.kind, amount: null });
+    return paymentProblemTitle({ kind: only.kind, isToCheck: only.isToCheck, amount: null });
   }
   return `${props.problems.length} payment problems to look at`;
 }

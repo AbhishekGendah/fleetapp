@@ -636,7 +636,7 @@ describe("the emails about a payment that was not paid", () => {
     reason:
       "The Renter's bank did not pay it (for example not enough money, or the Renter stopped it)",
     nextStep: "No automatic second try",
-    renterTold: "The Renter will be emailed (between 7:30am and 9pm)",
+    renterTold: "The Renter will be emailed (between 7:30am and 9pm, from 9am at weekends)",
     rentalUrl: "https://app.example.test/rentals/r1?tab=money",
   } as const;
   const ATTENTION_URL = "https://app.example.test/attention";
@@ -657,7 +657,7 @@ describe("the emails about a payment that was not paid", () => {
       "For: Rent, week from Thu 12 Nov",
       "The Renter's bank did not pay it",
       "No automatic second try.",
-      "The Renter will be emailed (between 7:30am and 9pm).",
+      "The Renter will be emailed (between 7:30am and 9pm, from 9am at weekends).",
       "https://app.example.test/rentals/r1?tab=money",
     ]) {
       expect(message.text, said).toContain(said);
@@ -682,5 +682,29 @@ describe("the emails about a payment that was not paid", () => {
     expect(message.text).toContain("Direct debit ended");
     expect(message.text).toContain("And 4 more");
     expect(message.text).toContain(ATTENTION_URL);
+  });
+
+  it("calls a payment whose outcome is not known one to check, never not paid", async () => {
+    const toCheck = { ...PROBLEM, isToCheck: true, nextStep: null } as const;
+    const message = await renderPaymentProblemsEmail({
+      to: "hello@samscars.test",
+      problems: [toCheck],
+      moreCount: 0,
+      attentionUrl: ATTENTION_URL,
+    });
+
+    expect(message.subject).toBe("Direct debit to check");
+    expect(message.text).toContain("Direct debit of $350.00 to check");
+    expect(message.text).not.toContain("not paid");
+    expect(
+      (
+        await renderPaymentProblemsEmail({
+          to: "hello@samscars.test",
+          problems: [{ ...toCheck, kind: "bond" }],
+          moreCount: 0,
+          attentionUrl: ATTENTION_URL,
+        })
+      ).subject,
+    ).toBe("Bond payment to check");
   });
 });
