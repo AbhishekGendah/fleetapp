@@ -137,12 +137,16 @@ export function checklistKit(
     return view ? checklistFingerprint(view) : "";
   }
 
-  /** A rental whose car went out at `handedOverAt`, the Renter accepting on the phone. */
-  async function rentalOut(handedOverAt: Date) {
+  /**
+   * A rental whose car went out at `handedOverAt`, the Renter accepting on the
+   * phone. The handover charges the rent due by `now`: the real time unless a
+   * test says what the clock read when the car went out.
+   */
+  async function rentalOut(handedOverAt: Date, now: () => Date = () => new Date()) {
     const booked = await readyRental();
     const inspectionId = await filledHandover(booked.rentalId);
     const result = await completeHandover(
-      handoverDeps(),
+      { ...handoverDeps(), now },
       actor,
       inspectionId,
       {
