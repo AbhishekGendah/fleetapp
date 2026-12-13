@@ -1744,11 +1744,21 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     debit a charge for more than the list showed, even one ticked and
     paid (no worse than main, where it already happened for cash with
     nothing ticked). No database update. A rental that never had a
-    debit taken back is debited exactly as before. Two independent
-    checkers are reviewing this last change. Known limits are in the
-    plan's "Review of the build" and on docs/launch-checklist.md.
-  - Checks: 2,038 automatic tests pass; typecheck, lint, duplicates,
-    format, both builds; 255 web browser tests in CI's three groups.
+    debit taken back is debited exactly as before. **Two independent
+    checkers reviewed this last change (13 Dec) and found no fault in
+    the code**: one with about 6.1 million made-up ledger states of its
+    own, one with the real debit run against a real database in 15
+    scenarios. What they found was wording in the documents (now exact:
+    the rule holds as a debit is made; a debit recorded that never
+    reached the bank is given up, not sent for more than the list
+    shows) and two ways to make the tests stronger, both done. Known
+    limits are in the plan's "Review of the build" and on
+    docs/launch-checklist.md.
+  - Checks: 2,046 automatic tests pass; typecheck, lint, duplicates,
+    format, both builds; 255 web browser tests in CI's three groups
+    (one Overdue browser test failed once on its accessibility check,
+    "page has no title", and passed when its group was run again; on
+    the launch checklist).
   - Test checklist: new rows O-595 to O-603; O-278, O-327, O-335,
     O-337, O-475, O-548 and O-594 updated and set back to "Not tested".
   - The mockup ("Record a payment: what is it for?") was made first but
@@ -1882,9 +1892,9 @@ generator needs Abhi's say-so.
   and, for the hand-payment build
   (docs/plans/hand-payment-names-its-charge.md; on the working branch,
   checked three times, plus the debit-run change Abhi approved on 13 Dec
-  (a debit takes no more for a charge than the list shows), which is
-  being checked by two independent checkers): **for Abhi, when that
-  check is done: say when to merge it into main.** Merging runs database
+  (a debit takes no more for a charge than the list shows), checked by
+  two independent checkers who found no fault in the code): **for Abhi:
+  say when to merge it into main.** Merging runs database
   update 0071 (keep it away from the nightly jobs); then O-595 to O-603
   and the changed rows can be tried. The rest (B-06, B-10, B-11, what the fix left open, and the
   slice 7 notes B-07 and B-09) is on docs/launch-checklist.md under
