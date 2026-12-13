@@ -167,7 +167,10 @@ function PaymentRecords(props: {
                   ) : null}
                   {isFailedForGood(payment) ? (
                     <>
-                      <span>{BOND_NEXT_STEP_TEXT}</span>
+                      {/* Recorded by hand: the bond came after all, so nobody is to pay it again. */}
+                      {recording.choices.standings.get(payment.id)?.recorded ? null : (
+                        <span>{BOND_NEXT_STEP_TEXT}</span>
+                      )}
                       <span>{renterToldText(told.byPayment.get(payment.id) ?? null, clock)}</span>
                     </>
                   ) : null}
@@ -400,14 +403,21 @@ async function PaymentsLinkActions(props: { rentalId: string; user: SignedInUser
 
 /**
  * Whether the page gives the Renter's phone to call: a debit or bond payment
- * failed, or their direct debit ended (SMS waits for a provider, so a call
- * is the business's quick way to reach them).
+ * failed and is not since recorded by hand, or their direct debit ended
+ * (SMS waits for a provider, so a call is the business's quick way to reach
+ * them).
  */
-function isRenterToCall(payments: RentalPayments, debits: RentalDebitState): boolean {
+function isRenterToCall(
+  payments: RentalPayments,
+  debits: RentalDebitState,
+  standings: RecordChoices["standings"],
+): boolean {
+  const isToChase = (payment: { id: string; status: string }): boolean =>
+    payment.status === "failed" && !standings.get(payment.id)?.recorded;
   return (
     payments.directDebit === "cancelled" ||
-    payments.payments.some((payment) => payment.status === "failed") ||
-    debits.debits.some((debit) => debit.status === "failed")
+    payments.payments.some(isToChase) ||
+    debits.debits.some(isToChase)
   );
 }
 
@@ -487,7 +497,7 @@ export async function PaymentsCard(props: {
           canReceiveBond={isOpen}
         />
         <DebitRecords state={debits} told={told} clock={toldClock} recording={recording} />
-        {told.phone && isRenterToCall(payments, debits) ? (
+        {told.phone && isRenterToCall(payments, debits, recording.choices.standings) ? (
           <p className="flex flex-wrap items-center gap-x-2 text-sm">
             {firstName}&apos;s phone: {told.phone}
             <a href={callHref(told.phone)} className={CONTACT_LINK_CLASSES}>

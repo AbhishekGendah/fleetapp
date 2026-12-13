@@ -12,6 +12,7 @@ import { and, eq, inArray } from "drizzle-orm";
 
 import {
   byRental,
+  chargeGroupsOf,
   chargeRoomOf,
   failedChargeIdsOf,
   onItsWayShares,
@@ -198,23 +199,43 @@ export async function selectRentalStandings(
   );
 }
 
+/** What is owing on a rental, with the lines each charge stands with (a rent week and its corrections). */
+export interface RentalOwing {
+  lines: OwingLine[];
+  /** Every line of the charge a line belongs to: `chargeGroupsOf`. */
+  chargeIdsOf: (lineId: string) => string[];
+}
+
 /**
  * What is owing on one rental, line by line, with what is on its way or
- * booked for each on `today`: the list "Record a payment" ticks from.
+ * booked for each on `today`, and how its lines group into charges.
  */
+export async function selectRentalOwing(
+  tx: AnyTransaction,
+  operatorId: string,
+  rentalId: string,
+  today: string,
+): Promise<RentalOwing> {
+  const facts = await selectDebitFacts(tx, operatorId, [rentalId]);
+  const rentalFacts = facts.get(rentalId);
+  if (!rentalFacts) {
+    return { lines: [], chargeIdsOf: (lineId) => [lineId] };
+  }
+  const booked = await selectBookedShares(tx, operatorId, [rentalId], today, facts);
+  return {
+    lines: owingLinesOf(rentalFacts, booked.get(rentalId) ?? []),
+    chargeIdsOf: chargeGroupsOf(rentalFacts.lines),
+  };
+}
+
+/** The owing lines alone: the list "Record a payment" ticks from. */
 export async function selectRentalOwingLines(
   tx: AnyTransaction,
   operatorId: string,
   rentalId: string,
   today: string,
 ): Promise<OwingLine[]> {
-  const facts = await selectDebitFacts(tx, operatorId, [rentalId]);
-  const rentalFacts = facts.get(rentalId);
-  if (!rentalFacts) {
-    return [];
-  }
-  const booked = await selectBookedShares(tx, operatorId, [rentalId], today, facts);
-  return owingLinesOf(rentalFacts, booked.get(rentalId) ?? []);
+  return (await selectRentalOwing(tx, operatorId, rentalId, today)).lines;
 }
 
 /** As `selectRentalOwingLines`, for a page: in the business's own tenant context. */

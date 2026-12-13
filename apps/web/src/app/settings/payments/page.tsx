@@ -116,22 +116,59 @@ function laterRequirementsText(count: number): string {
   return `Stripe will want ${count === 1 ? "one more detail" : `${count} more details`} from you later, once your business takes more. Payments keep working until then; Stripe will email you.`;
 }
 
+/** Where the list sits on the page, so another page of it opens at the list, not the top. */
+const PAYMENTS_TO_CHECK_ID = "payments-to-check";
+
 /** The address of a page of the list. */
 function paymentsToCheckHref(page: number): string {
-  return `${PAYMENT_SETTINGS_PATH}?${LIST_PARAMS.page}=${page}`;
+  return `${PAYMENT_SETTINGS_PATH}?${LIST_PARAMS.page}=${page}#${PAYMENTS_TO_CHECK_ID}`;
 }
 
 /**
- * What pressing "Checked" says first. The tick adds nothing to the rental;
- * a payment found paid is recorded from the rental instead (which ticks it
- * off by itself), and a Stripe page found paid has its bond recorded first,
- * since a page has no payment of ours to tie the entry to.
+ * What pressing "Checked" says first, naming the car and Renter (amounts
+ * repeat week to week). The tick adds nothing to the rental and cannot be
+ * taken back; one found paid is recorded on its rental first where that is
+ * offered ("Record this payment" on a payment's own row ticks it off by
+ * itself; a page has no payment of ours to tie an entry to, so its bond is
+ * recorded and then it is ticked off here). Where the rental takes no more
+ * money, it is refunded in Stripe.
  */
 function checkedQuestion(row: DisconnectedPaymentRow): string {
-  const amount = formatCents(row.amountCents);
-  return row.isStripePage
-    ? `This takes the Stripe page of ${amount} off this list and adds nothing to the rental. If it was paid, record the bond received on the rental first.`
-    : `This takes the payment of ${amount} off this list and adds nothing to the rental. If it was paid, press "Record this payment" on the rental instead.`;
+  const what = `${row.isStripePage ? "Stripe page" : "payment"} of ${formatCents(row.amountCents)} for ${row.rego} · ${row.renterName}`;
+  const ifPaid = row.isStripePage
+    ? "If it was paid, record the bond received on the rental first; if the rental is cancelled or closed, refund it in Stripe."
+    : 'If it was paid and is not yet recorded on the rental, use "Record this payment" there instead; if the rental no longer offers that, refund it in Stripe.';
+  return `This takes the ${what} off this list for good and adds nothing to the rental. ${ifPaid}`;
+}
+
+/**
+ * "Checked" for a row, or, for a Stripe page still live at Stripe, when it
+ * can be ticked off: until then the Renter may pay on it, and a tick cannot
+ * be taken back (review of step 6b part 2, finding B2).
+ */
+function CheckedAction(props: { row: DisconnectedPaymentRow; timeZone: string }) {
+  const { row } = props;
+  if (row.payableUntil) {
+    return (
+      <p className="text-muted-foreground text-sm">
+        The Renter may still pay on this page. It can be ticked off after{" "}
+        {formatDateTimeInTimeZone(row.payableUntil, props.timeZone)}.
+      </p>
+    );
+  }
+  return (
+    <ConfirmButton
+      label="Checked"
+      icon={<Check aria-hidden />}
+      variant="outline"
+      title="Checked this in Stripe?"
+      description={checkedQuestion(row)}
+      confirmLabel="Yes, checked"
+      pendingLabel="Saving…"
+      keepLabel="No, keep it listed"
+      action={markPaymentCheckedAction.bind(null, row.isStripePage ? "page" : "payment", row.id)}
+    />
+  );
 }
 
 /**
@@ -149,20 +186,33 @@ function DisconnectedPaymentsCard(props: { listed: DisconnectedPayments; timeZon
     return null;
   }
   return (
-    <Card>
+    <Card id={PAYMENTS_TO_CHECK_ID}>
       <CardHeader>
         <CardTitle>{PAYMENTS_TO_CHECK}</CardTitle>
         <CardDescription>
           These were on their way, or on Stripe&apos;s page, when Stripe was disconnected, so we
-          never heard whether they were paid. Check each in your Stripe account. If one was paid,
-          open its rental and record it: &quot;Record this payment&quot; beside a payment takes it
-          off this list; for a Stripe page, record the bond received, then press
-          &quot;Checked&quot;. If it was not paid, press &quot;Checked&quot;. If the rental is
-          already cancelled or closed, refund a bond from your Stripe account instead. {total} to
-          check.
+          never heard whether they were paid. Check each in your Stripe account.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        {/* Read out when it changes: a row ticked off leaves the list, and its button with it. */}
+        <p role="status" className="text-sm font-medium">
+          {total} to check.
+        </p>
+        <ul className="text-muted-foreground flex list-disc flex-col gap-1 pl-5 text-sm">
+          <li>
+            Not paid: press &quot;Checked&quot;. Whatever it was for stays owing on the rental.
+          </li>
+          <li>
+            Paid: open its rental and record it. &quot;Record this payment&quot; beside a payment
+            takes it off this list by itself; for a Stripe page, record the bond received, then
+            press &quot;Checked&quot;.
+          </li>
+          <li>
+            Paid, but the rental is cancelled or closed: refund it from your Stripe account, then
+            press &quot;Checked&quot;.
+          </li>
+        </ul>
         <RecordList label={PAYMENTS_TO_CHECK}>
           {debits.map((debit) => (
             <RecordItem
@@ -190,23 +240,7 @@ function DisconnectedPaymentsCard(props: { listed: DisconnectedPayments; timeZon
                   ) : null}
                 </>
               }
-              actions={
-                <ConfirmButton
-                  label="Checked"
-                  icon={<Check aria-hidden />}
-                  variant="outline"
-                  title="Checked this in Stripe?"
-                  description={checkedQuestion(debit)}
-                  confirmLabel="Yes, checked"
-                  pendingLabel="Saving…"
-                  keepLabel="No, keep it listed"
-                  action={markPaymentCheckedAction.bind(
-                    null,
-                    debit.isStripePage ? "page" : "payment",
-                    debit.id,
-                  )}
-                />
-              }
+              actions={<CheckedAction row={debit} timeZone={props.timeZone} />}
             />
           ))}
         </RecordList>
@@ -222,11 +256,12 @@ export default async function PaymentSettingsPage(props: {
 }) {
   const user = await requireUser();
   const requestedPage = requestedListPage(await props.searchParams);
+  const now = new Date();
   const [account, settings, isOverLimit, disconnectedPayments] = await Promise.all([
     currentAccount(user.operatorId),
     loadOperatorSettings(appDb, user.operatorId),
-    wasRefusedOverLimitRecently(appDb, user.operatorId, new Date()),
-    loadDisconnectedPayments(appDb, user.operatorId, requestedPage),
+    wasRefusedOverLimitRecently(appDb, user.operatorId, now),
+    loadDisconnectedPayments(appDb, user.operatorId, { requestedPage, now }),
   ]);
   const state = account?.state ?? "not_connected";
   const isConnected = state !== "not_connected";

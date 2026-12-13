@@ -1,14 +1,15 @@
-import { isFailureToCheck } from "@fleetapp/core";
 import { FormDialog } from "@fleetapp/ui/form-dialog";
 import { ReceiptText } from "lucide-react";
 
 import { ManualPaymentForm } from "../../../components/money-forms";
 import { RentalPaymentForm } from "../../../components/rental-payment-form";
+import { tickedOwingCents } from "../../../lib/money/payment-for";
 import {
   bondRecordStart,
   canRecordBondPayment,
   canRecordDebit,
   debitRecordStart,
+  recordNoteFor,
   standingTexts,
   type FailedPaymentRow,
 } from "../../../lib/money/record-this-payment";
@@ -24,14 +25,25 @@ import { recordPaymentAction } from "./money-actions";
  */
 
 const RECORD_THIS_PAYMENT = "Record this payment";
-const TO_CHECK_NOTE =
-  "We never heard how this payment ended. Check it in your Stripe account first, and record it only if it shows as paid there or the money came another way.";
-const REFUSED_NOTE =
-  "This payment did not go through. Record it only once the money has come another way, or if your Stripe account shows it as paid after all.";
 
-/** Said at the top of the form, so nothing is recorded on a guess. */
-function recordNote(payment: FailedPaymentRow): string {
-  return isFailureToCheck(payment.failureCode) ? TO_CHECK_NOTE : REFUSED_NOTE;
+/**
+ * The pop-up both forms open in. Once the payment is recorded its button
+ * goes, but the pop-up is kept (`isOffered` false): saving redraws the
+ * page, and without it a warning the form is still showing ("held twice,
+ * refund one") and "Payment recorded" would vanish with the button (review
+ * of step 6b part 2, finding C1).
+ */
+function RecordDialog(props: { isOffered: boolean; children: React.ReactNode }) {
+  return (
+    <FormDialog
+      triggerLabel={RECORD_THIS_PAYMENT}
+      title={RECORD_THIS_PAYMENT}
+      triggerIcon={<ReceiptText aria-hidden />}
+      isTriggerHidden={!props.isOffered}
+    >
+      {props.children}
+    </FormDialog>
+  );
 }
 
 /** What the page says of a failed payment the business has dealt with; nothing otherwise. */
@@ -51,10 +63,10 @@ export function StandingLines(props: {
 }
 
 /**
- * The button for a failed debit, or nothing when it is not offered (a
- * function, not a piece of the page, so a row with no button has no empty
- * strip for one). The form is the rental's "Record a payment", opened with
- * the debit's amount and its charges still owing ticked.
+ * The button for a failed debit, or nothing when it is neither offered nor
+ * just used (a function, not a piece of the page, so a row with no button
+ * has no empty strip for one). The form is the rental's "Record a
+ * payment", opened with its charges still owing ticked.
  */
 export function recordDebitButton(row: {
   rentalId: string;
@@ -68,29 +80,34 @@ export function recordDebitButton(row: {
   const stillOwingLineIds = choices.owingChoices
     .map((choice) => choice.lineId)
     .filter((lineId) => debitLineIds.has(lineId));
-  if (
-    !canRecordDebit({ isRentalOpen: choices.isRentalOpen, payment, standing, stillOwingLineIds })
-  ) {
+  const isOffered = canRecordDebit({
+    isRentalOpen: choices.isRentalOpen,
+    payment,
+    standing,
+    stillOwingLineIds,
+  });
+  if (!isOffered && !standing?.recorded) {
     return null;
   }
   return (
-    <FormDialog
-      triggerLabel={RECORD_THIS_PAYMENT}
-      title={RECORD_THIS_PAYMENT}
-      triggerIcon={<ReceiptText aria-hidden />}
-    >
+    <RecordDialog isOffered={isOffered}>
       <RentalPaymentForm
         action={recordPaymentAction.bind(null, row.rentalId)}
         today={today}
-        initialValues={debitRecordStart(payment, { today, standing, stillOwingLineIds })}
+        initialValues={debitRecordStart(payment, {
+          today,
+          standing,
+          stillOwingLineIds,
+          stillOwingCents: tickedOwingCents(choices.owingChoices, stillOwingLineIds),
+        })}
         owingChoices={choices.owingChoices}
-        warning={recordNote(payment)}
+        warning={recordNoteFor(payment, stillOwingLineIds.length > 0)}
       />
-    </FormDialog>
+    </RecordDialog>
   );
 }
 
-/** The button for a failed bond payment, or nothing when it is not offered: the form is "Record bond received". */
+/** The button for a failed bond payment, or nothing when it is neither offered nor just used: the form is "Record bond received". */
 export function recordBondPaymentButton(row: {
   rentalId: string;
   payment: FailedPaymentRow;
@@ -101,22 +118,19 @@ export function recordBondPaymentButton(row: {
 }): React.ReactNode {
   const { payment, choices, today, toReceiveByHandCents } = row;
   const standing = choices.standings.get(payment.id) ?? null;
-  if (!canRecordBondPayment({ toReceiveByHandCents, standing })) {
+  const isOffered = canRecordBondPayment({ toReceiveByHandCents, standing });
+  if (!isOffered && !standing?.recorded) {
     return null;
   }
   return (
-    <FormDialog
-      triggerLabel={RECORD_THIS_PAYMENT}
-      title={RECORD_THIS_PAYMENT}
-      triggerIcon={<ReceiptText aria-hidden />}
-    >
+    <RecordDialog isOffered={isOffered}>
       <ManualPaymentForm
         action={recordBondReceivedAction.bind(null, row.rentalId)}
         today={today}
         initialValues={bondRecordStart(payment, { today, standing, toReceiveByHandCents })}
         submitLabel="Record bond"
-        note={recordNote(payment)}
+        note={recordNoteFor(payment)}
       />
-    </FormDialog>
+    </RecordDialog>
   );
 }

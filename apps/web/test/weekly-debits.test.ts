@@ -34,6 +34,7 @@ import { loadRentalDebitState } from "../src/lib/debits/rental-debits";
 import { listChargeTypes } from "../src/lib/ledger/charge-types";
 import { loadRentalLedger } from "../src/lib/ledger/ledger-queries";
 import { addCharge, recordPayment, reverseLine } from "../src/lib/ledger/ledger-records";
+import { PAID_IN_STRIPE } from "../src/lib/money/closed-payment-input";
 import {
   handlePaymentEvent,
   loadPaymentAccount,
@@ -576,6 +577,37 @@ describe("weekly debits", () => {
       expect((await ledgerOf(rentalId)).balanceCents).toBe(RENT_CENTS);
     });
 
+    // Review of step 6b part 2, finding B1: tied to an entry by hand, Stripe's later news of
+    // the same debit would put its money on the ledger a second time.
+    it("never ties an entry by hand to a debit marked not sent, so Stripe's later news is counted once", async () => {
+      const { rentalId } = await rentalOut();
+      const now = new Date();
+      stripe.failNextDebitRequests(1);
+      await runAt(now);
+      await runAt(new Date(now.getTime() + 24 * HOUR_MS));
+      const unsent = await onlyDebit(rentalId);
+      expect(unsent).toMatchObject({ status: "failed", failureCode: "not_sent" });
+
+      expect(
+        await recordPayment(web.db, actor, rentalId, {
+          amountCents: unsent.amountCents,
+          method: PAID_IN_STRIPE,
+          reference: null,
+          occurredOn: todayInTimeZone(now, "Australia/Perth"),
+          forPaymentId: unsent.id,
+        }),
+      ).toEqual({ status: "payment_not_recordable" });
+      const paymentLines = async () =>
+        (await ledgerOf(rentalId)).lines.filter((line) => line.kind === "payment");
+      const before = await paymentLines();
+
+      const paymentIntentId = await makeAtStripeLate(unsent.id);
+      expect(await deliver(stripe.settleDebit(paymentIntentId, true))).toBe("handled");
+      const added = (await paymentLines()).slice(before.length);
+      expect(added).toHaveLength(1);
+      expect(added[0]).toMatchObject({ amountCents: unsent.amountCents, isFromStripe: true });
+    });
+
     it("alerts AGS when a debit Stripe refused later says it succeeded", async () => {
       const { rentalId } = await rentalOut();
       stripe.refuseNextDebits(1, "charge_exceeds_transaction_limit");
@@ -1091,7 +1123,10 @@ describe("weekly debits", () => {
       ];
       expect(await closingsLogged()).toEqual([CLOSED_ONCE, CLOSED_ONCE]);
       // The business sees them in Settings → Payments, by car and Renter, never bank details.
-      const listed = await loadDisconnectedPayments(web.db, business.operatorId);
+      const listed = await loadDisconnectedPayments(web.db, business.operatorId, {
+        requestedPage: 1,
+        now: new Date(),
+      });
       expect(listed.total).toBe(2);
       expect(listed.payments.map((debit) => debit.id).sort()).toEqual(
         after.map((debit) => debit.id).sort(),
@@ -1100,7 +1135,12 @@ describe("weekly debits", () => {
         amountCents: RENT_CENTS,
         purpose: "scheduled_debit",
       });
-      expect(await loadDisconnectedPayments(web.db, otherActor.operatorId)).toEqual({
+      expect(
+        await loadDisconnectedPayments(web.db, otherActor.operatorId, {
+          requestedPage: 1,
+          now: new Date(),
+        }),
+      ).toEqual({
         payments: [],
         total: 0,
         page: 1,
@@ -1297,7 +1337,10 @@ describe("weekly debits", () => {
       });
       // The close-out then closes only the one Stripe did make.
       await closeDisconnectedPayments(depsAt(new Date()), business.operatorId);
-      const listed = await loadDisconnectedPayments(web.db, business.operatorId);
+      const listed = await loadDisconnectedPayments(web.db, business.operatorId, {
+        requestedPage: 1,
+        now: new Date(),
+      });
       expect(listed.payments.map((debit) => debit.id)).toEqual(
         debits.filter((debit) => debit.stripePaymentIntentId !== null).map((debit) => debit.id),
       );

@@ -21,7 +21,7 @@ import {
   vehicles,
 } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, count, desc, eq, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, isNotNull, lte, sql, type SQL } from "drizzle-orm";
 
 import { recordUserChange, type ActingUser } from "../acting-user";
 import { lockPaymentRental } from "../bonds/bond-records";
@@ -177,6 +177,11 @@ export interface DisconnectedPaymentRow {
   startedAt: Date | null;
   /** A Stripe page cut off, not a payment: we don't know that anyone paid on it. */
   isStripePage: boolean;
+  /**
+   * For a Stripe page still live at Stripe: until when the Renter may be
+   * able to pay on it. It cannot be ticked off before then.
+   */
+  payableUntil: Date | null;
 }
 
 /** One page of the payments closed because Stripe was disconnected that the business has still to check, and how many there are in all. */
@@ -256,6 +261,7 @@ function selectCutOffPages(tx: AnyTransaction, operatorId: string, limit: number
       ...RENTER_NAME_COLUMNS,
       amountCents: stripeCheckouts.amountCents,
       startedAt: stripeCheckouts.createdAt,
+      expiresAt: stripeCheckouts.expiresAt,
     })
     .from(stripeCheckouts)
     .innerJoin(
@@ -280,11 +286,19 @@ async function countRows(rows: PromiseLike<{ total: number }[]>): Promise<number
   return row?.total ?? 0;
 }
 
+/** The later ID first, compared as the database orders IDs (plain text order, not the reader's language). */
+function byLaterId(first: DisconnectedPaymentRow, second: DisconnectedPaymentRow): number {
+  if (first.id === second.id) {
+    return 0;
+  }
+  return first.id < second.id ? 1 : -1;
+}
+
 /** Newest first; a row with no time (never the case for one asked for) goes last. The ID settles a tie, so a page never shifts. */
 function byNewest(first: DisconnectedPaymentRow, second: DisconnectedPaymentRow): number {
   return (
     (second.startedAt?.getTime() ?? 0) - (first.startedAt?.getTime() ?? 0) ||
-    second.id.localeCompare(first.id)
+    byLaterId(first, second)
   );
 }
 
@@ -301,8 +315,9 @@ function byNewest(first: DisconnectedPaymentRow, second: DisconnectedPaymentRow)
 export async function loadDisconnectedPayments(
   database: AnyDatabase,
   operatorId: string,
-  requestedPage = 1,
+  asked: { requestedPage: number; now: Date },
 ): Promise<DisconnectedPayments> {
+  const { requestedPage, now } = asked;
   return withTenant(database, operatorId, async (tx) => {
     const paymentTotal = await countRows(
       tx.select({ total: count() }).from(payments).where(isPaymentToCheck(operatorId)),
@@ -316,9 +331,14 @@ export async function loadDisconnectedPayments(
     const closedPayments = await selectClosedPayments(tx, operatorId, end);
     const pages = await selectCutOffPages(tx, operatorId, end);
     const rows = [
-      ...closedPayments.map((payment) => ({ ...payment, isStripePage: false })),
-      ...pages.map((cutOff) => ({
+      ...closedPayments.map((payment) => ({
+        ...payment,
+        isStripePage: false,
+        payableUntil: null,
+      })),
+      ...pages.map(({ expiresAt, ...cutOff }) => ({
         ...cutOff,
+        payableUntil: expiresAt.getTime() > now.getTime() ? expiresAt : null,
         // The database gives every bond page an amount (stripe_checkouts_amount).
         amountCents: cutOff.amountCents ?? 0,
         purpose: "bond" as const,
@@ -350,11 +370,17 @@ interface ToCheck {
   amountCents: number;
 }
 
-/** The business's own thing still on the list; none if it is not, or is another business's (rule 1). */
+/**
+ * The business's own thing still on the list that can be ticked off now;
+ * none if it is not listed, or is another business's (rule 1). Never a
+ * Stripe page still live at Stripe: the Renter may yet pay on it, and a
+ * tick cannot be taken back (review of step 6b part 2, finding B2).
+ */
 async function findToCheck(
   tx: AnyTransaction,
   operatorId: string,
   target: CheckedTarget,
+  now: Date,
 ): Promise<ToCheck | null> {
   if (target.kind === "payment") {
     const [payment] = await tx
@@ -370,7 +396,13 @@ async function findToCheck(
   const [page] = await tx
     .select({ rentalId: stripeCheckouts.rentalId, amountCents: stripeCheckouts.amountCents })
     .from(stripeCheckouts)
-    .where(and(isPageToCheck(tx, operatorId), eq(stripeCheckouts.id, target.id)));
+    .where(
+      and(
+        isPageToCheck(tx, operatorId),
+        eq(stripeCheckouts.id, target.id),
+        lte(stripeCheckouts.expiresAt, now),
+      ),
+    );
   return page ? { ...page, purpose: "bond", amountCents: page.amountCents ?? 0 } : null;
 }
 
@@ -386,20 +418,22 @@ export type MarkCheckedResult = { status: "checked"; rentalId: string } | { stat
  * rental is locked first, as an entry by hand takes it, so the two never
  * cross. Logged against the payment, or the rental for a page (amount and
  * what it was, rule 7). "not_listed" when it is no longer on the list
- * (pressed twice, or recorded meanwhile): nothing is written.
+ * (pressed twice, or recorded meanwhile), or is a Stripe page the Renter
+ * may still pay on at `now`: nothing is written.
  */
 export async function markPaymentChecked(
   database: AnyDatabase,
   actor: ActingUser,
   target: CheckedTarget,
+  now: Date,
 ): Promise<MarkCheckedResult> {
   return withTenant(database, actor.operatorId, async (tx) => {
-    const listed = await findToCheck(tx, actor.operatorId, target);
+    const listed = await findToCheck(tx, actor.operatorId, target, now);
     if (!listed || !(await lockPaymentRental(tx, actor.operatorId, listed.rentalId))) {
       return { status: "not_listed" as const };
     }
     // Read again now the rental is held: an entry by hand may have been made for it meanwhile.
-    const toCheck = await findToCheck(tx, actor.operatorId, target);
+    const toCheck = await findToCheck(tx, actor.operatorId, target, now);
     if (!toCheck) {
       return { status: "not_listed" as const };
     }
@@ -417,7 +451,8 @@ export async function markPaymentChecked(
       valuesAfter: {
         purpose: toCheck.purpose,
         amountCents: toCheck.amountCents,
-        ...(isPayment ? {} : { wasStripePage: true }),
+        // A page has no log of its own: which one it was is kept here (finding B7).
+        ...(isPayment ? {} : { wasStripePage: true, checkoutId: target.id }),
       },
     });
     return { status: "checked" as const, rentalId: toCheck.rentalId };

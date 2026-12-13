@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 
 import { todayInTimeZone } from "@fleetapp/core";
-import { activityLog, paymentChecks, payments } from "@fleetapp/db/schema";
+import { activityLog, ledgerLines, paymentChecks, payments } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { connectAs, type TestConnection } from "@fleetapp/db/testing";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import type { ActingUser } from "../src/lib/acting-user";
+import { recordBondReceived } from "../src/lib/bonds/bond-records";
 import { debitsForOperator } from "../src/lib/debits/debit-run";
 import { loadRentalLedger } from "../src/lib/ledger/ledger-queries";
 import { recordPayment, reverseLine, type RentalPayment } from "../src/lib/ledger/ledger-records";
@@ -104,8 +105,15 @@ describe("recording a failed debit by hand, and ticking it off", () => {
     return made;
   }
 
-  /** A new business with one debit at the bank when its Stripe account is disconnected. */
-  async function businessWithClosedDebits(name: string, count = 1) {
+  /**
+   * A new business with one debit at the bank when its Stripe account is
+   * disconnected; `beforeDisconnect` adds anything else to be cut off.
+   */
+  async function businessWithClosedDebits(
+    name: string,
+    count = 1,
+    beforeDisconnect: (business: ActingUser) => Promise<void> = async () => undefined,
+  ) {
     const business = await seedOperatorWithUser(admin, name);
     await kit.connectStripe(business);
     const rentalIds: string[] = [];
@@ -113,6 +121,7 @@ describe("recording a failed debit by hand, and ticking it off", () => {
       rentalIds.push((await debitKit.rentalOut(business)).rentalId);
     }
     await debitsForOperator(deps(), business.operatorId);
+    await beforeDisconnect(business);
     const account = (await loadPaymentAccount(web.db, business.operatorId))!;
     const disconnect = stripe.signedEvent({
       id: `evt_test_disconnect_${randomUUID()}`,
@@ -200,7 +209,8 @@ describe("recording a failed debit by hand, and ticking it off", () => {
         debit.id,
       );
       expect(standing?.checked).toBeNull();
-      expect(standing?.recorded).toMatchObject({ byName: "Jo Citizen" });
+      // Cash came another way: not money found in Stripe.
+      expect(standing?.recorded).toMatchObject({ byName: "Jo Citizen", wasFoundInStripe: false });
       expect(standing?.recorded?.at).toBeInstanceOf(Date);
       // The debit itself is untouched: still failed, as the bank said.
       expect((await debitsOf(rentalId, actor))[0]).toMatchObject({ status: "failed" });
@@ -234,6 +244,31 @@ describe("recording a failed debit by hand, and ticking it off", () => {
           .status,
       ).toBe("saved");
       expect(await checksOf(actor, rentalId)).toHaveLength(2);
+    });
+
+    // Review of step 6b part 2, finding C10: the rental's lock is the only guard against this.
+    it("is recorded once when two people record the same debit at the same moment", async () => {
+      const { rentalId, debit } = await rentalWithBouncedDebit();
+      const record = () =>
+        recordPayment(web.db, actor, rentalId, handPayment({ forPaymentId: debit.id }));
+
+      const answers = await Promise.all([record(), record()]);
+
+      expect(answers.map((answer) => answer.status).sort()).toEqual([
+        "payment_not_recordable",
+        "saved",
+      ]);
+      expect((await paymentLinesOf(rentalId)).lines).toHaveLength(1);
+      expect(await checksOf(actor, rentalId)).toHaveLength(1);
+    });
+
+    it("is never a bond entry: bond received cannot name a debit", async () => {
+      const { rentalId, debit } = await rentalWithBouncedDebit();
+
+      expect(
+        await recordBondReceived(web.db, actor, rentalId, handPayment({ forPaymentId: debit.id })),
+      ).toEqual(NOT_RECORDABLE);
+      expect(await checksOf(actor, rentalId)).toEqual([]);
     });
 
     it("records money found in Stripe under the debit's own method, for exactly its amount", async () => {
@@ -325,11 +360,55 @@ describe("recording a failed debit by hand, and ticking it off", () => {
       );
       expect(closed).toMatchObject({ isRentalOpen: false, owingChoices: [] });
     });
+
+    // Finding A5: what is owing names a week by its oldest line still owing, here the correction.
+    it("still ticks the debit's week when only a later correction of that week is owing", async () => {
+      const { rentalId, debit } = await rentalWithBouncedDebit();
+      const choicesNow = () =>
+        loadRecordChoices(web.db, actor.operatorId, { id: rentalId, status: "active" }, TODAY);
+      const [weekLineId] = (await choicesNow()).chargeLineIdsByDebit.get(debit.id) ?? [];
+      // The week is re-priced $50 dearer, as the rent job writes it, then its first line is paid.
+      await withTenant(web.db, actor.operatorId, async (tx) => {
+        const [week] = await tx.select().from(ledgerLines).where(eq(ledgerLines.id, weekLineId!));
+        await tx.insert(ledgerLines).values({
+          operatorId: actor.operatorId,
+          rentalId,
+          kind: "charge",
+          chargeTypeId: week!.chargeTypeId,
+          amountCents: 50_00,
+          gstCents: 0,
+          description: "Rent: correction",
+          effectiveOn: TODAY,
+          periodStartsAt: week!.periodStartsAt,
+          periodEndsAt: week!.periodEndsAt,
+          isCorrection: true,
+        });
+      });
+      expect(
+        (await recordPayment(web.db, actor, rentalId, handPayment({ namedLineIds: [weekLineId!] })))
+          .status,
+      ).toBe("saved");
+
+      const choices = await choicesNow();
+      const debitLineIds = choices.chargeLineIdsByDebit.get(debit.id) ?? [];
+      const stillOwing = choices.owingChoices.filter((choice) =>
+        debitLineIds.includes(choice.lineId),
+      );
+      expect(stillOwing).toHaveLength(1);
+      expect(stillOwing[0]).toMatchObject({ owingCents: 50_00 });
+      // The week's own line is paid: it is the correction that stands for the week now.
+      expect(stillOwing[0]!.lineId).not.toBe(weekLineId);
+    });
   });
 
   describe("a debit closed when Stripe was disconnected", () => {
     const listedIds = async (business: ActingUser) =>
-      (await loadDisconnectedPayments(web.db, business.operatorId)).payments.map((row) => row.id);
+      (
+        await loadDisconnectedPayments(web.db, business.operatorId, {
+          requestedPage: 1,
+          now: new Date(),
+        })
+      ).payments.map((row) => row.id);
 
     it("leaves the list once Checked, logged with who, and a second press changes nothing", async () => {
       const { business, rentalIds } = await businessWithClosedDebits("Tick Off Pty Ltd");
@@ -339,16 +418,21 @@ describe("recording a failed debit by hand, and ticking it off", () => {
 
       // Another business cannot tick it off (rule 1).
       expect(
-        await markPaymentChecked(web.db, otherActor, { kind: "payment", id: debit!.id }),
+        await markPaymentChecked(
+          web.db,
+          otherActor,
+          { kind: "payment", id: debit!.id },
+          new Date(),
+        ),
       ).toEqual({ status: "not_listed" });
       expect(await listedIds(business)).toEqual([debit!.id]);
 
       expect(
-        await markPaymentChecked(web.db, business, { kind: "payment", id: debit!.id }),
+        await markPaymentChecked(web.db, business, { kind: "payment", id: debit!.id }, new Date()),
       ).toEqual({ status: "checked", rentalId });
       expect(await listedIds(business)).toEqual([]);
       expect(
-        await markPaymentChecked(web.db, business, { kind: "payment", id: debit!.id }),
+        await markPaymentChecked(web.db, business, { kind: "payment", id: debit!.id }, new Date()),
       ).toEqual({ status: "not_listed" });
       expect(await checksOf(business, rentalId)).toEqual([
         { paymentId: debit!.id, ledgerLineId: null, checkedByUserId: business.userId },
@@ -397,7 +481,7 @@ describe("recording a failed debit by hand, and ticking it off", () => {
       );
       expect(await listedIds(business)).toEqual([debit!.id]);
 
-      await markPaymentChecked(web.db, business, { kind: "payment", id: debit!.id });
+      await markPaymentChecked(web.db, business, { kind: "payment", id: debit!.id }, new Date());
       expect(
         (
           await recordPayment(
@@ -412,15 +496,51 @@ describe("recording a failed debit by hand, and ticking it off", () => {
         debit!.id,
       );
       expect(standing?.checked).not.toBeNull();
-      expect(standing?.recorded).not.toBeNull();
+      expect(standing?.recorded).toMatchObject({ wasFoundInStripe: true });
+
+      // That entry reversed, "Checked" still stands: it does not come back to the list.
+      const { lines } = await paymentLinesOf(rentalId, business);
+      const found = lines.find((line) => line.method === "becs_debit");
+      await reverseLine(
+        web.db,
+        business,
+        { rentalId, lineId: found!.id },
+        { note: "Not paid after all" },
+        TODAY,
+      );
+      expect(await listedIds(business)).toEqual([]);
+      const after = (await loadPaymentStandings(web.db, business.operatorId, rentalId)).get(
+        debit!.id,
+      );
+      expect(after?.checked).not.toBeNull();
+      expect(after?.recorded).toBeNull();
     });
 
-    it("lists 25 to a page, newest first, and a page past the end shows the last", async () => {
-      const { business } = await businessWithClosedDebits("Many To Check Pty Ltd", 27);
-      const first = await loadDisconnectedPayments(web.db, business.operatorId);
+    it("lists 25 to a page, debits and Stripe pages in one order, newest first, and a page past the end shows the last", async () => {
+      // 26 debits and one bond page opened after them (finding C10: both kinds over a page).
+      const { business } = await businessWithClosedDebits(
+        "Many To Check Pty Ltd",
+        26,
+        async (owner) => {
+          const booked = await kit.bookedRental(owner);
+          await kit.visitStripe(await kit.openedPaymentsLink(owner, booked.rentalId), "bond");
+        },
+      );
+      const first = await loadDisconnectedPayments(web.db, business.operatorId, {
+        requestedPage: 1,
+        now: new Date(),
+      });
       expect(first).toMatchObject({ total: 27, page: 1, pageCount: 2 });
       expect(first.payments).toHaveLength(25);
-      const second = await loadDisconnectedPayments(web.db, business.operatorId, 2);
+      // The page was opened last, so it leads; the debits follow it.
+      expect(first.payments.map((row) => row.isStripePage)).toEqual([
+        true,
+        ...Array<boolean>(24).fill(false),
+      ]);
+      const second = await loadDisconnectedPayments(web.db, business.operatorId, {
+        requestedPage: 2,
+        now: new Date(),
+      });
       expect(second).toMatchObject({ total: 27, page: 2, pageCount: 2 });
       expect(second.payments).toHaveLength(2);
       // Every one is on exactly one page.
@@ -430,16 +550,24 @@ describe("recording a failed debit by hand, and ticking it off", () => {
         [...first.payments, ...second.payments].find((row) => row.id === id)!.startedAt!.getTime(),
       );
       expect(times).toEqual([...times].sort((earlier, later) => later - earlier));
-      expect(await loadDisconnectedPayments(web.db, business.operatorId, 9)).toMatchObject({
+      expect(
+        await loadDisconnectedPayments(web.db, business.operatorId, {
+          requestedPage: 9,
+          now: new Date(),
+        }),
+      ).toMatchObject({
         page: 2,
         pageCount: 2,
       });
 
       // Ticking one off the first page brings the next one up: no gap, none shown twice.
-      await markPaymentChecked(web.db, business, { kind: "payment", id: first.payments[0]!.id });
-      const after = await loadDisconnectedPayments(web.db, business.operatorId);
+      await markPaymentChecked(web.db, business, { kind: "payment", id: ids[1]! }, new Date());
+      const after = await loadDisconnectedPayments(web.db, business.operatorId, {
+        requestedPage: 1,
+        now: new Date(),
+      });
       expect(after).toMatchObject({ total: 26, pageCount: 2 });
-      expect(after.payments.map((row) => row.id)).toEqual(ids.slice(1, 26));
+      expect(after.payments.map((row) => row.id)).toEqual([ids[0], ...ids.slice(2, 26)]);
     }, 120_000);
   });
 });

@@ -1,4 +1,4 @@
-import type { PaymentMethod } from "@fleetapp/core";
+import { DEBIT_NOT_SENT_CODE, MANUAL_PAYMENT_METHODS, type PaymentMethod } from "@fleetapp/core";
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
 import { qualified } from "@fleetapp/db/qualified";
 import {
@@ -24,7 +24,11 @@ import { recordUserChange, type ActingUser } from "../acting-user";
  * back, rule 11), so the payment is to deal with again.
  */
 
-/** A check's own entry by hand still stands: none (a plain "Checked"), or one not reversed. */
+/**
+ * A check's own entry by hand still stands: none (a plain "Checked"), or one
+ * not reversed. The look-ups that use it name the rental as well as the
+ * payment, so they are served by the table's rental index.
+ */
 const CHECK_STANDS = sql`(
   (checked.ledger_line_id is null and checked.bond_movement_id is null)
   or exists (
@@ -53,6 +57,7 @@ const CHECK_STANDS = sql`(
 export const IS_PAYMENT_DEALT_WITH: SQL = sql`exists (
   select 1 from ${paymentChecks} as checked
   where checked.operator_id = ${qualified(payments.operatorId)}
+    and checked.rental_id = ${qualified(payments.rentalId)}
     and checked.payment_id = ${qualified(payments.id)}
     and ${CHECK_STANDS}
 )`;
@@ -61,6 +66,7 @@ export const IS_PAYMENT_DEALT_WITH: SQL = sql`exists (
 const IS_PAYMENT_RECORDED: SQL = sql`exists (
   select 1 from ${paymentChecks} as checked
   where checked.operator_id = ${qualified(payments.operatorId)}
+    and checked.rental_id = ${qualified(payments.rentalId)}
     and checked.payment_id = ${qualified(payments.id)}
     and (checked.ledger_line_id is not null or checked.bond_movement_id is not null)
     and ${CHECK_STANDS}
@@ -77,8 +83,17 @@ export const IS_PAGE_CHECKED: SQL = sql`exists (
 export interface PaymentStanding {
   /** Said "Checked": when, and by whom. */
   checked: { at: Date; byName: string } | null;
-  /** Recorded by hand in an entry that still stands: when, and by whom. */
-  recorded: { at: Date; byName: string } | null;
+  /**
+   * Recorded by hand in an entry that still stands: when, by whom, and
+   * whether the entry says the money was found in Stripe (it keeps the
+   * payment's own method) and not that it came another way.
+   */
+  recorded: { at: Date; byName: string; wasFoundInStripe: boolean } | null;
+}
+
+/** Whether an entry's method is one money comes by outside Stripe. */
+function isByHandMethod(method: PaymentMethod | null): boolean {
+  return method !== null && (MANUAL_PAYMENT_METHODS as readonly PaymentMethod[]).includes(method);
 }
 
 /** Where each of a rental's payments stands with the business; only those anything was said of. */
@@ -93,6 +108,14 @@ export async function selectPaymentStandings(
       at: paymentChecks.createdAt,
       byName: users.fullName,
       isEntry: sql<boolean>`(${paymentChecks.ledgerLineId} is not null or ${paymentChecks.bondMovementId} is not null)`,
+      entryMethod: sql<PaymentMethod | null>`coalesce(
+        (select entry.method from ${ledgerLines} as entry
+          where entry.operator_id = ${qualified(paymentChecks.operatorId)}
+            and entry.id = ${qualified(paymentChecks.ledgerLineId)}),
+        (select entry.method from ${bondMovements} as entry
+          where entry.operator_id = ${qualified(paymentChecks.operatorId)}
+            and entry.id = ${qualified(paymentChecks.bondMovementId)})
+      )`,
       doesStand: sql<boolean>`(
         (${paymentChecks.ledgerLineId} is null or not exists (
           select 1 from ${ledgerLines} as undone
@@ -125,7 +148,9 @@ export async function selectPaymentStandings(
     const said = { at: row.at, byName: row.byName };
     standings.set(
       row.paymentId,
-      row.isEntry ? { ...before, recorded: said } : { ...before, checked: said },
+      row.isEntry
+        ? { ...before, recorded: { ...said, wasFoundInStripe: !isByHandMethod(row.entryMethod) } }
+        : { ...before, checked: said },
     );
   }
   return standings;
@@ -153,7 +178,11 @@ export interface PaymentToRecord {
  * read under the rental's lock (the caller holds it): this business's own,
  * of this rental (rule 1), of the kind the entry is for (a bond payment
  * for a bond entry, a debit for a payment line), and not already recorded
- * by an entry that still stands. None otherwise: the ID came from a form.
+ * by an entry that still stands. Never a debit we have no record of
+ * sending: it is the one failed payment Stripe's news can still turn into
+ * a paid one, which is then recorded by itself, so an entry by hand tied
+ * to it would count the money twice (review of step 6b part 2, finding
+ * B1). None otherwise: the ID came from a form.
  */
 export async function findPaymentToRecord(
   tx: AnyTransaction,
@@ -174,6 +203,8 @@ export async function findPaymentToRecord(
         eq(payments.rentalId, target.rentalId),
         eq(payments.id, target.paymentId),
         eq(payments.status, "failed"),
+        // "Distinct from", not "not equal": a failure with no code is still one to record.
+        sql`${payments.failureCode} is distinct from ${DEBIT_NOT_SENT_CODE}`,
         target.isBond ? eq(payments.purpose, "bond") : ne(payments.purpose, "bond"),
         sql`not ${IS_PAYMENT_RECORDED}`,
       ),

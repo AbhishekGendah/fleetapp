@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { DebitProblem } from "@fleetapp/core";
+import { CHECKOUT_LIFETIME_MS, type DebitProblem } from "@fleetapp/core";
 import { activityLog, bondMovements, payments, stripeCheckouts } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { connectAs, type TestConnection } from "@fleetapp/db/testing";
@@ -11,6 +11,7 @@ import type { ActingUser } from "../src/lib/acting-user";
 import { loadBondAccount } from "../src/lib/bonds/bond-account";
 import { recordBondReceived, reverseBondMovement } from "../src/lib/bonds/bond-records";
 import { followUpForOperator } from "../src/lib/debits/debit-run";
+import { recordPayment } from "../src/lib/ledger/ledger-records";
 import { PAID_IN_STRIPE } from "../src/lib/money/closed-payment-input";
 import {
   closeDisconnectedPayments,
@@ -41,6 +42,8 @@ const DISCONNECTED_CODE = "stripe_disconnected";
  * the page: the database refuses a change to a page's own times.
  */
 const LONG_AFTER_THE_PAGE = sql`interval '4 days'`;
+/** What "Checked" answers of something it does not tick off. */
+const NOT_LISTED = { status: "not_listed" };
 
 /**
  * A bond payment under way when the business's Stripe account is
@@ -341,7 +344,14 @@ describe("a bond payment under way when Stripe is disconnected", () => {
         heldCents: BOND_CENTS,
         unconfirmedCents: 0,
       });
-      expect((await loadDisconnectedPayments(web.db, business.operatorId)).total).toBe(0);
+      expect(
+        (
+          await loadDisconnectedPayments(web.db, business.operatorId, {
+            requestedPage: 1,
+            now: new Date(),
+          })
+        ).total,
+      ).toBe(0);
     });
   });
 
@@ -423,7 +433,14 @@ describe("a bond payment under way when Stripe is disconnected", () => {
         unconfirmedCents: BOND_CENTS,
         unconfirmedPageCents: BOND_CENTS,
       });
-      expect((await loadDisconnectedPayments(web.db, business.operatorId)).total).toBe(1);
+      expect(
+        (
+          await loadDisconnectedPayments(web.db, business.operatorId, {
+            requestedPage: 1,
+            now: new Date(),
+          })
+        ).total,
+      ).toBe(1);
     });
 
     it("closes a page the Renter finished long ago with nothing recorded, never leaving it on its way", async () => {
@@ -469,7 +486,10 @@ describe("a bond payment under way when Stripe is disconnected", () => {
 
       await disconnect(clearing.business);
 
-      const listed = await loadDisconnectedPayments(web.db, clearing.business.operatorId);
+      const listed = await loadDisconnectedPayments(web.db, clearing.business.operatorId, {
+        requestedPage: 1,
+        now: new Date(),
+      });
       expect(listed.total).toBe(2);
       expect(listed.payments.map((row) => row.rentalId).sort()).toEqual(
         [clearing.rentalId, second.rentalId].sort(),
@@ -485,7 +505,12 @@ describe("a bond payment under way when Stripe is disconnected", () => {
         onItsWayCents: BOND_CENTS,
         unconfirmedCents: 0,
       });
-      expect(await loadDisconnectedPayments(web.db, other.business.operatorId)).toEqual({
+      expect(
+        await loadDisconnectedPayments(web.db, other.business.operatorId, {
+          requestedPage: 1,
+          now: new Date(),
+        }),
+      ).toEqual({
         payments: [],
         total: 0,
         page: 1,
@@ -512,7 +537,12 @@ describe("a bond payment under way when Stripe is disconnected", () => {
   describe("once the business has dealt with it", () => {
     const TODAY = "2026-12-10";
     const listedIds = async (business: ActingUser) =>
-      (await loadDisconnectedPayments(web.db, business.operatorId)).payments.map((row) => row.id);
+      (
+        await loadDisconnectedPayments(web.db, business.operatorId, {
+          requestedPage: 1,
+          now: new Date(),
+        })
+      ).payments.map((row) => row.id);
     const recordedFor = (
       business: ActingUser,
       rentalId: string,
@@ -600,7 +630,7 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       expect((await bondShown()).unconfirmedCents).toBe(BOND_CENTS);
 
       expect(
-        await markPaymentChecked(web.db, business, { kind: "payment", id: paymentId }),
+        await markPaymentChecked(web.db, business, { kind: "payment", id: paymentId }, new Date()),
       ).toEqual({ status: "checked", rentalId });
       // Still to pay, and no longer "never confirmed": the Renter is offered to pay as usual.
       expect(await bondShown()).toMatchObject({ unconfirmedCents: 0, toCollectCents: BOND_CENTS });
@@ -622,17 +652,36 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       expect(await listedIds(business)).toEqual([page.id]);
       expect((await bondOf(business, rentalId)).unconfirmedPageCents).toBe(BOND_CENTS);
 
-      // Named as a payment it is not found: a page is ticked off as a page.
-      expect(await markPaymentChecked(web.db, business, { kind: "payment", id: page.id })).toEqual({
-        status: "not_listed",
+      // Review of step 6b part 2, finding B2: Stripe's page lasts an hour, and the Renter may
+      // still pay on it, so it is listed with that time and cannot be ticked off before it.
+      const cutOffAt = new Date();
+      const listed = await loadDisconnectedPayments(web.db, business.operatorId, {
+        requestedPage: 1,
+        now: cutOffAt,
       });
-      expect(await markPaymentChecked(web.db, business, { kind: "page", id: page.id })).toEqual({
+      expect(listed.payments[0]?.payableUntil?.getTime()).toBeGreaterThan(cutOffAt.getTime());
+      const tick = { kind: "page", id: page.id } as const;
+      expect(await markPaymentChecked(web.db, business, tick, cutOffAt)).toEqual(NOT_LISTED);
+      expect(await listedIds(business)).toEqual([page.id]);
+
+      const afterItsTime = new Date(cutOffAt.getTime() + 2 * CHECKOUT_LIFETIME_MS);
+      const listedLater = await loadDisconnectedPayments(web.db, business.operatorId, {
+        requestedPage: 1,
+        now: afterItsTime,
+      });
+      expect(listedLater.payments[0]?.payableUntil).toBeNull();
+      // Named as a payment it is not found: a page is ticked off as a page.
+      expect(
+        await markPaymentChecked(web.db, business, { kind: "payment", id: page.id }, afterItsTime),
+      ).toEqual(NOT_LISTED);
+      // Another business's page is not its to tick (rule 1).
+      const other = await seedOperatorWithUser(admin, "Bond Page Other Pty Ltd");
+      expect(await markPaymentChecked(web.db, other, tick, afterItsTime)).toEqual(NOT_LISTED);
+      expect(await markPaymentChecked(web.db, business, tick, afterItsTime)).toEqual({
         status: "checked",
         rentalId,
       });
-      expect(await markPaymentChecked(web.db, business, { kind: "page", id: page.id })).toEqual({
-        status: "not_listed",
-      });
+      expect(await markPaymentChecked(web.db, business, tick, afterItsTime)).toEqual(NOT_LISTED);
       expect(await listedIds(business)).toEqual([]);
       expect(await bondOf(business, rentalId)).toMatchObject({
         unconfirmedCents: 0,
@@ -642,7 +691,12 @@ describe("a bond payment under way when Stripe is disconnected", () => {
         {
           actorType: "user",
           valuesBefore: null,
-          valuesAfter: { purpose: "bond", amountCents: BOND_CENTS, wasStripePage: true },
+          valuesAfter: {
+            purpose: "bond",
+            amountCents: BOND_CENTS,
+            wasStripePage: true,
+            checkoutId: page.id,
+          },
         },
       ]);
     });
@@ -662,10 +716,25 @@ describe("a bond payment under way when Stripe is disconnected", () => {
         await recordedFor(closed.business, closed.rentalId, { forPaymentId: other.paymentId }),
       ).toEqual(refused);
       expect(
-        await markPaymentChecked(web.db, closed.business, { kind: "payment", id: other.paymentId }),
+        await markPaymentChecked(
+          web.db,
+          closed.business,
+          { kind: "payment", id: other.paymentId },
+          new Date(),
+        ),
       ).toEqual({ status: "not_listed" });
       // Found in Stripe with no payment named.
       expect(await recordedFor(closed.business, closed.rentalId, {})).toEqual(refused);
+      // A bond payment is never recorded as a payment on the ledger (finding C10).
+      expect(
+        await recordPayment(web.db, closed.business, closed.rentalId, {
+          amountCents: BOND_CENTS,
+          method: "cash",
+          reference: null,
+          occurredOn: TODAY,
+          forPaymentId: closed.paymentId,
+        }),
+      ).toEqual(refused);
       expect(await bondEntriesOf(closed.business, closed.rentalId)).toEqual([]);
       expect(await bondEntriesOf(closed.business, second.rentalId)).toEqual([]);
       expect(await listedIds(other.business)).toEqual([other.paymentId]);

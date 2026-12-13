@@ -61,6 +61,7 @@ export async function markPaymentCheckedAction(
     appDb,
     { userId: user.id, operatorId: user.operatorId },
     { kind, id },
+    new Date(),
   );
   revalidatePath(PAYMENT_SETTINGS_PATH);
   if (result.status === "checked") {

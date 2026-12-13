@@ -29,7 +29,9 @@ describeDownloadBudgets({
   "/settings/invoices": 445,
   // Raised 7 Nov 2026 from 200 (318 KB measured): the grace days box is the shared number
   // setting form (form checks as typed), as on /settings; plus about 10%.
-  "/settings/payments": 350,
+  // Raised 13 Dec 2026 from 350 (358 KB measured): "Payments to check" now ticks each row off
+  // with the shared confirm box and pages its list (slice 6, step 6b part 2); plus about 10%.
+  "/settings/payments": 395,
   // Added 2 Nov 2026 with the test site's demo data button.
   "/settings/demo-data": 190,
 });

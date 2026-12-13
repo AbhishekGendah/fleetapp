@@ -3,7 +3,7 @@ import { debitItems, payments } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, eq } from "drizzle-orm";
 
-import { selectRentalOwingLines } from "../debits/debit-standing";
+import { selectRentalOwing } from "../debits/debit-standing";
 import { selectRentalLedger } from "../ledger/ledger-queries";
 import { OPEN_FOR_MONEY } from "../ledger/ledger-records";
 import { owingChoicesOf } from "../money/owing-choices";
@@ -18,7 +18,13 @@ import { selectPaymentStandings, type PaymentStanding } from "./payment-checks";
  */
 export interface RecordChoices {
   standings: ReadonlyMap<string, PaymentStanding>;
-  /** The ledger lines each failed debit was for, by the debit's ID. */
+  /**
+   * The ledger lines each failed debit was for, by the debit's ID: each
+   * charge with every line it stands with (a rent week's corrections), as
+   * what is owing names a week by the oldest of its lines still owing,
+   * which need not be the line the debit was made for (review of step 6b
+   * part 2, finding A5). Only on a rental a payment can be added to.
+   */
   chargeLineIdsByDebit: ReadonlyMap<string, readonly string[]>;
   /** Everything owing on the rental; none when no payment can be added to it. */
   owingChoices: readonly OwingChoice[];
@@ -34,6 +40,9 @@ export async function loadRecordChoices(
   const isRentalOpen = (OPEN_FOR_MONEY as ReadonlySet<string>).has(rental.status);
   return withTenant(database, operatorId, async (tx) => {
     const standings = await selectPaymentStandings(tx, operatorId, rental.id);
+    if (!isRentalOpen) {
+      return { standings, chargeLineIdsByDebit: new Map(), owingChoices: [], isRentalOpen };
+    }
     const parts = await tx
       .select({ paymentId: payments.id, ledgerLineId: debitItems.ledgerLineId })
       .from(debitItems)
@@ -49,19 +58,18 @@ export async function loadRecordChoices(
         ),
       )
       .orderBy(debitItems.createdAt, debitItems.id);
+    const owing = await selectRentalOwing(tx, operatorId, rental.id, today);
     const chargeLineIdsByDebit = new Map<string, string[]>();
     for (const part of parts) {
       chargeLineIdsByDebit.set(part.paymentId, [
         ...(chargeLineIdsByDebit.get(part.paymentId) ?? []),
-        part.ledgerLineId,
+        ...owing.chargeIdsOf(part.ledgerLineId),
       ]);
     }
-    const owingChoices = isRentalOpen
-      ? owingChoicesOf(
-          await selectRentalOwingLines(tx, operatorId, rental.id, today),
-          await selectRentalLedger(tx, operatorId, rental.id),
-        )
-      : [];
+    const owingChoices = owingChoicesOf(
+      owing.lines,
+      await selectRentalLedger(tx, operatorId, rental.id),
+    );
     return { standings, chargeLineIdsByDebit, owingChoices, isRentalOpen };
   });
 }
