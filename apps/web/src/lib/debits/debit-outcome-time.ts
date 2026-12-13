@@ -1,6 +1,20 @@
-import { DEBIT_LOOKUP_CLOCK_MARGIN_MS, describeErrorForLog } from "@fleetapp/core";
+import {
+  DEBIT_CANCELLED_CODE,
+  DEBIT_LOOKUP_CLOCK_MARGIN_MS,
+  describeErrorForLog,
+} from "@fleetapp/core";
 
 import type { DebitRead, PaymentsProvider } from "../payments/payments-provider";
+
+/**
+ * Stripe's own time for a debit that ended by being cancelled: it carries
+ * the time, and no failure event exists to look for. None for a debit the
+ * bank refused first and that was cancelled afterwards: its outcome is the
+ * bank's, on the bank's day, not the later cancelling.
+ */
+export function cancelOutcomeTimeOf(read: DebitRead): Date | null {
+  return read.failureCode === DEBIT_CANCELLED_CODE ? read.cancelledAt : null;
+}
 
 /**
  * Stripe's own time for the outcome a read shows, asked of Stripe (money
@@ -24,9 +38,9 @@ export async function stripeOutcomeTimeOf(
   if (read.status === "processing") {
     return null;
   }
-  // A cancelled debit carries Stripe's own time; no failure event exists to look for.
-  if (read.cancelledAt) {
-    return read.cancelledAt;
+  const cancelledAt = cancelOutcomeTimeOf(read);
+  if (cancelledAt) {
+    return cancelledAt;
   }
   try {
     return await provider.findDebitOutcomeTime(accountId, {

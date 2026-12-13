@@ -21,7 +21,7 @@ import { loadBusinessDetails } from "../settings/business-details";
 import { detachReplacedMandates } from "./stripe-tidy-up";
 import { closeDisconnectedPayments } from "./disconnected-payments";
 import { applyDebitRead, type DebitReadResult } from "../debits/debit-outcome";
-import { stripeOutcomeTimeOf } from "../debits/debit-outcome-time";
+import { cancelOutcomeTimeOf, stripeOutcomeTimeOf } from "../debits/debit-outcome-time";
 import { isDebitAwaited } from "../debits/debit-queries";
 import { applyMoneyTakenBack, stripePaymentOf } from "./stripe-money-back";
 import type {
@@ -226,11 +226,12 @@ const MANDATE_EVENT = "v1.mandate.updated";
  * Stripe account (step 6b): without that one it read "on its way" until
  * the 7-day re-read, holding back other charges.
  */
+const DEBIT_CANCELLED_EVENT = "v1.payment_intent.canceled";
 const DEBIT_EVENTS: ReadonlySet<string> = new Set([
   "v1.payment_intent.processing",
   "v1.payment_intent.succeeded",
   "v1.payment_intent.payment_failed",
-  "v1.payment_intent.canceled",
+  DEBIT_CANCELLED_EVENT,
 ]);
 /** A refund the business made in Stripe was made, moved on or failed (review A5-4). */
 const REFUND_EVENTS: ReadonlySet<string> = new Set([
@@ -269,8 +270,20 @@ const DEBIT_EVENT_STATUSES: Readonly<Record<string, DebitRead["status"]>> = {
   "v1.payment_intent.processing": "processing",
   "v1.payment_intent.succeeded": "succeeded",
   "v1.payment_intent.payment_failed": "failed",
-  "v1.payment_intent.canceled": "failed",
+  [DEBIT_CANCELLED_EVENT]: "failed",
 };
+
+/**
+ * Whether an event is the one that tells of the debit's outcome, so its
+ * time is the outcome's. Never the cancelling of a debit the bank had
+ * refused first: that outcome is the bank's, on an earlier day.
+ */
+function isEventOfOutcome(notice: PaymentEventNotice, debit: DebitRead): boolean {
+  if (DEBIT_EVENT_STATUSES[notice.type] !== debit.status) {
+    return false;
+  }
+  return notice.type !== DEBIT_CANCELLED_EVENT || cancelOutcomeTimeOf(debit) !== null;
+}
 
 /**
  * Stripe's own time for the outcome a debit's read shows (money review
@@ -288,7 +301,7 @@ async function debitOutcomeTime(
   if (debit.status === "processing") {
     return null;
   }
-  return DEBIT_EVENT_STATUSES[notice.type] === debit.status
+  return isEventOfOutcome(notice, debit)
     ? notice.occurredAt
     : stripeOutcomeTimeOf(payments, accountId, debit, notice.occurredAt);
 }
