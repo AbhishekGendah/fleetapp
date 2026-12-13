@@ -15,7 +15,7 @@ To be written when the steps below are done.
 - [x] C3. Failure reasons, from Stripe's own documentation
 - [x] C4. The design, attacked (with numbers)
 - [ ] C5. Law and fairness
-- [ ] C6. Slices 7 and 8 checked against it
+- [x] C6. Slices 7 and 8 checked against it
 - [x] C7. The holiday library decision
 - [ ] C8. The plan rewritten and reviewed
 - [ ] C9. Decisions for Abhi, one at a time
@@ -591,3 +591,19 @@ Added after reading Stripe's pages (C3):
 - One rule sizes every debit: the shared room for each charge, and the
   cap on the whole rental.
 
+
+
+### C6. Slices 7 and 8 checked against it
+
+Both plans were written on 5 Nov against the old slice 6. Neither was
+rewritten: each now opens with a section "Checked against slice 6
+(13 Dec 2026)" listing where it no longer fits, for its own refresh
+before it is built.
+
+| Plan | What no longer fits |
+| --- | --- |
+| Slice 7, closing a rental | Migration numbers (0054 is long gone; next free after slice 6). Closing must wait for a second try that is booked or on its way. No late fee after closing, and closing lets the late-fee check run first. A deduction names its charge now (its "counted oldest-first" note is out of date). A payment on a closed rental is refused today; slice 6's "record this payment" needs it too, so whichever is built first opens it. Ending the direct debit at closing must not raise slice 6's "cancelled" alert |
+| Slice 8, profit and the dashboard | Migration numbers. "Debits failed this week" must count a week once even when both tries failed ($350, not $700) and leave out failures that were not the Renter's bank. Late fees are income when charged. Stripe's A$2.50 fee for a failed or disputed debit is a running cost that the app does not read yet (needs sandbox) |
+
+Nothing in either plan stops slice 6 being built first, and nothing in
+slice 6 needs either of them.

@@ -10,6 +10,36 @@ and docs/plans/phase-2-step-2.md (costs recorded for this report; "a fleet
 premium is split evenly across its cars"). Builds on slices 5 to 7
 (migrations 0052 to 0054). Rules 9, 10, 11 and 15 apply throughout.
 
+## Checked against slice 6 (13 Dec 2026)
+
+This plan was written on 5 Nov against an older slice 6. The points
+below are where it no longer fits; they are notes for this plan's own
+refresh, which happens before it is built. Workings:
+docs/reviews/2026-12-slice-6-stress-test.md (C6).
+
+- **Migration numbers are out of date.** The latest migration is 0071
+  and slice 6 starts at 0072. This slice takes the next free number
+  after slice 7's, not 0055.
+- **"Debits failed this week"** must count each charge once. With a
+  second try, a $350 week can fail twice: that is $350 not collected,
+  not $700. Count charges whose latest try failed, and leave out
+  failures that were not the Renter's bank (ours, or Stripe refusing
+  the business's limit), which slice 6 shows apart.
+- **"Opens the Needs attention group for failed debits"**: slice 6
+  names that group; use its name when this is built.
+- **"Debits pending … shows pending apart"** stands. The Owing list
+  shows three things apart: on its way, booked for a day to come, and a
+  second try still to come.
+- **"Total owing"** stands: slice 6 puts "Owing: N Renters, $X" on
+  Home and this card takes it over. Both read the same per-charge list
+  as Overdue.
+- **Late fees are income** when charged (decision 1 below), and a
+  reversed late fee takes itself back out. Say so in "Words used here".
+- **Stripe's fees for a failed or disputed debit** (A$2.50 each, paid
+  by the business) are running costs like Stripe's other fees. How
+  they reach us is not known yet (needs sandbox): today the app reads
+  Stripe's fee only from a payment that cleared.
+
 ## What it delivers
 
 - **Income and profit on each car's Costs tab**, for any date range

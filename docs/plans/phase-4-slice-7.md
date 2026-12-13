@@ -10,6 +10,44 @@ balance settled and bond refunded or deducted"). Builds on slices 5 and 6
 (docs/plans/phase-4-slice-5.md and -6.md, migrations 0052 and 0053), which
 must be built first. Rules 9, 11, 12, 13, 14, 19 and 20 apply throughout.
 
+## Checked against slice 6 (13 Dec 2026)
+
+This plan was written on 5 Nov against an older slice 6. The points
+below are where it no longer fits; they are notes for this plan's own
+refresh, which happens before it is built. Workings:
+docs/reviews/2026-12-slice-6-stress-test.md (C6).
+
+- **Migration numbers are out of date.** The latest migration is 0071
+  and slice 6 starts at 0072. This slice takes the next free number
+  after slice 6's last one, not 0054. "Slices 5 and 6 (migrations 0052
+  and 0053)" above is wrong for the same reason.
+- **"Refused while a debit … is still clearing"** must also cover a
+  second try that is booked or on its way, and a debit booked for a day
+  to come. Slice 6 makes a second try for a rental that is back but not
+  closed, so closing has to wait for it or the business cancels it
+  first.
+- **The late fee.** Slice 6's late fee is added by the system, not from
+  a screen. "Not allowed after closing: new charges" has to say so for
+  the system too: no late fee is added to a closed rental, and closing
+  first lets the late-fee check run (as it does the rent run), so
+  nothing is added after the closing statement.
+- **A deduction names its charge.** "Not checked yet: a deduction … is
+  counted oldest-first" is out of date. Since 13 Dec a payment entered
+  by hand, and a "From bond" payment, can say which charge it is for
+  (docs/plans/hand-payment-names-its-charge.md). A deduction at closing
+  uses that, so the Owing list ages the right charge.
+- **Payments after closing** still stand as written: `OPEN_FOR_MONEY`
+  (`apps/web/src/lib/ledger/ledger-records.ts:36`) refuses a closed
+  rental today, and slice 6's "record this payment" from a failed debit
+  must work on a closed rental as well. Whichever of the two slices is
+  built first opens it; the other relies on it.
+- **The Owing list** still lists a closed rental that owes money, as
+  this plan assumes. Each of its charges reads "Not being collected",
+  because nothing debits a closed rental.
+- **The direct debit at closing.** If closing ends the Renter's direct
+  debit, slice 6's "direct debit cancelled" alert must not fire: it is
+  for a cancellation by the Renter or their bank only.
+
 ## What it delivers
 
 - **Close rental**, on a returned rental's page once the bond hold days
