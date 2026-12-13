@@ -1821,7 +1821,16 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     disclose.
   - Test checklist: new rows O-604 to O-607; O-556, O-557, O-566,
     O-568, O-579 and O-586 changed and set back to "Not tested".
-  - Pushed to the working branch `ccr-46704b59-jjyhfo`, not main.
+  - Put on main 13 Dec on Abhi's say-so. The first check run on
+    GitHub failed on an older test (ledger: "the daily run visits every
+    business…"): it counted what a second rent run added across every
+    business in the shared test database, so rentals other test files
+    added in between failed it. Proven a fault in the test, not the
+    app (with every test finished, a second run adds nothing). The
+    test now reads a business only it writes to, and proves the run
+    added that business's second week. Code smell flagged: test files
+    share one database and run side by side, so any test that reads
+    across businesses can be tripped the same way.
 
 ## Next
 
@@ -1829,9 +1838,8 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
 slice 5 (weekly debits) is live; next slice 6 (failed payments and
 money owing), approved 13 Dec and built in six steps
 (docs/plans/phase-4-slice-6.md): **step 6a (foundations) is built and on
-the working branch; it goes to main, and so to the dev site, on Abhi's
-say-so. Step 6b (telling people) starts once 6a is live on the dev
-site.**
+main (13 Dec). Step 6b (telling people) is next, on Abhi's go-ahead,
+once he has tried 6a on the dev site.**
 Then 7 (closing a rental: bond refund, closing statement) and 8
 (profit per car, money on the dashboard), whose plans (5 Nov) still
 need refreshing and his approval; each now lists where it no longer
@@ -1946,9 +1954,8 @@ generator needs Abhi's say-so.
 ## Open items
 
 - **Slice 6 (approved 13 Dec; step 6a built 13 Dec).** The plan
-  (docs/plans/phase-4-slice-6.md) and step 6a are on the working branch
-  `ccr-46704b59-jjyhfo`, not yet on main: **for Abhi to say** whether to
-  put them on main (not while the nightly jobs run). Then try O-556,
+  (docs/plans/phase-4-slice-6.md) and step 6a are on main (13 Dec).
+  **For Abhi:** try O-556,
   O-557, O-566, O-568, O-586 and O-604 to O-607 in the test checklist on
   the dev site. Wording changed from the plan's examples, to tell Abhi:
   the usual bank refusal now reads "(for example not enough money, or
