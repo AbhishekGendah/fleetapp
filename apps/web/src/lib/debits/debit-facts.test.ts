@@ -4,8 +4,12 @@ import { describe, expect, it } from "vitest";
 import {
   chargeRoomOf,
   directedMoneyOf,
+  failedChargeIdsOf,
   MOST_RENTALS_READ_BY_ID,
   onItsWayShares,
+  owingByCharge,
+  partsDealtWithOf,
+  pendingCentsByCharge,
   rentalScopeOf,
   standingDirectedMoneyOf,
   type DebitLedgerLine,
@@ -13,6 +17,8 @@ import {
 } from "./debit-facts";
 
 const RENT = 350_00;
+/** A part's first try at its whole charge. */
+const FIRST_TRY = { instalment: 1, tryNumber: 1 } as const;
 
 function line(
   id: string,
@@ -57,7 +63,7 @@ describe("which rentals a read names", () => {
  */
 describe("money on its way, when a debit settles between two reads", () => {
   const week = line("week", "charge", RENT, "2026-12-04");
-  const part = { paymentId: "debit", ledgerLineId: "week", amountCents: RENT };
+  const part = { ...FIRST_TRY, paymentId: "debit", ledgerLineId: "week", amountCents: RENT };
   const cleared = {
     paymentId: "debit",
     paymentLineId: "paid",
@@ -166,7 +172,7 @@ describe("the room for a debit on a charge", () => {
     chargeRoomOf(read)(lineId).owingCents;
 
   it("is what is owing on the charge, with what is on its way for it, while no debit was taken back", () => {
-    const part = { paymentId: "debit-2", ledgerLineId: "toll", amountCents: 30_00 };
+    const part = { ...FIRST_TRY, paymentId: "debit-2", ledgerLineId: "toll", amountCents: 30_00 };
     const read = facts({
       lines: [...debited, toll, line("cash", "payment", 20_00, "2026-12-11")],
       clearedParts,
@@ -234,5 +240,163 @@ describe("the room for a debit on a charge", () => {
 
     expect(roomCents(won, "toll")).toBe(TOLL);
     expect(roomCents(won, "week")).toBe(0);
+  });
+});
+
+/**
+ * A part can be tried again (docs/plans/phase-4-slice-6.md, step 6a): each
+ * try is its own row, and everything that reads the parts reads a part
+ * once, by its latest try.
+ */
+describe("a part of a debit that was tried again", () => {
+  const WEEK_STARTS_AT = new Date("2026-12-04T00:00:00Z");
+  const week = { ...line("week", "charge", RENT, "2026-12-04"), periodStartsAt: WEEK_STARTS_AT };
+  const more = {
+    ...line("more", "charge", 20_00, "2026-12-06"),
+    periodStartsAt: WEEK_STARTS_AT,
+    isCorrection: true,
+  };
+  const split = line("split", "charge", 300_00, "2026-12-05");
+  const tryOf = (
+    tryNumber: number,
+    status: "pending" | "succeeded" | "failed",
+    changes: Partial<RentalDebitFacts["parts"][number]> = {},
+  ): RentalDebitFacts["parts"][number] => ({
+    paymentId: `debit-${tryNumber}`,
+    ledgerLineId: "week",
+    instalment: 1,
+    tryNumber,
+    amountCents: RENT,
+    status,
+    ...changes,
+  });
+  const leftOut = { ...tryOf(1, "failed"), paymentId: null, amountCents: 0, status: null };
+
+  it("counts parts dealt with, not rows: a second and third try add nothing", () => {
+    const once = [tryOf(1, "failed")];
+    const thrice = [tryOf(1, "failed"), tryOf(2, "failed"), tryOf(3, "pending")];
+
+    expect(partsDealtWithOf(thrice)).toEqual(partsDealtWithOf(once));
+    expect(partsDealtWithOf(thrice)).toEqual(new Map([["week", 1]]));
+  });
+
+  it("counts each instalment of a split once, however often each was tried", () => {
+    const ofSplit = { ledgerLineId: "split", amountCents: 100_00 };
+    const parts = [
+      tryOf(1, "failed", { ...ofSplit, instalment: 1 }),
+      tryOf(2, "succeeded", { ...ofSplit, instalment: 1 }),
+      tryOf(1, "succeeded", { ...ofSplit, instalment: 2 }),
+      { ...leftOut, ledgerLineId: "split", instalment: 3 },
+      tryOf(1, "pending"),
+    ];
+
+    expect(partsDealtWithOf(parts)).toEqual(
+      new Map([
+        ["split", 3],
+        ["week", 1],
+      ]),
+    );
+  });
+
+  it("reads a failure from the latest try only, whatever order the rows come in", () => {
+    const failedOf = (...parts: RentalDebitFacts["parts"]): string[] =>
+      [...failedChargeIdsOf(facts({ lines: [week, more, split], parts }))].sort();
+
+    expect(failedOf(tryOf(1, "failed"))).toEqual(["more", "week"]);
+    expect(failedOf(tryOf(1, "failed"), tryOf(2, "pending"))).toEqual([]);
+    expect(failedOf(tryOf(2, "succeeded"), tryOf(1, "failed"))).toEqual([]);
+    expect(failedOf(tryOf(2, "failed"), tryOf(1, "failed"))).toEqual(["more", "week"]);
+    expect(failedOf(tryOf(3, "failed"), tryOf(1, "failed"), tryOf(2, "failed"))).toEqual([
+      "more",
+      "week",
+    ]);
+    // Each instalment of a split by its own latest try.
+    const ofSplit = { ledgerLineId: "split", amountCents: 100_00 };
+    expect(
+      failedOf(
+        tryOf(1, "failed", { ...ofSplit, instalment: 1 }),
+        tryOf(2, "succeeded", { ...ofSplit, instalment: 1 }),
+        tryOf(1, "failed", { ...ofSplit, instalment: 2 }),
+      ),
+    ).toEqual(["split"]);
+  });
+
+  it("counts only the try at the bank as on its way, never the failed one before it", () => {
+    const parts = [tryOf(1, "failed"), tryOf(2, "pending", { amountCents: 200_00 })];
+
+    expect(pendingCentsByCharge(parts)).toEqual(new Map([["week", 200_00]]));
+    expect(onItsWayShares(facts({ lines: [week], parts }))).toEqual([
+      { chargeIds: ["week"], amountCents: 200_00 },
+    ]);
+  });
+});
+
+/**
+ * One week paid by two debits (a second try, or a debit the business asks
+ * for): the money that came in first counts first, whatever order the
+ * database returns the rows in.
+ */
+describe("a fixed order when one charge is paid by two debits", () => {
+  const week = line("week", "charge", RENT, "2026-12-04");
+  const toll = line("toll", "charge", 60_00, "2026-12-05");
+  const first = line("paid-1", "payment", 200_00, "2026-12-08");
+  const second = line("paid-2", "payment", 210_00, "2026-12-12");
+  const lostFirst = line("lost-1", "refund", 200_00, "2026-12-14");
+  const lostSecond = line("lost-2", "refund", 210_00, "2026-12-15");
+  const clearedParts = [
+    { paymentId: "debit-1", paymentLineId: "paid-1", chargeId: "week", amountCents: 200_00 },
+    { paymentId: "debit-2", paymentLineId: "paid-2", chargeId: "week", amountCents: 150_00 },
+    { paymentId: "debit-2", paymentLineId: "paid-2", chargeId: "toll", amountCents: 60_00 },
+  ];
+  const disputes = [
+    { lostLineId: "lost-2", paymentLineId: "paid-2", wonLineId: null },
+    { lostLineId: "lost-1", paymentLineId: "paid-1", wonLineId: null },
+  ];
+  const lines = [week, toll, first, second, lostFirst, lostSecond];
+  const reversed = <Row>(rows: readonly Row[]): Row[] => [...rows].reverse();
+  const readingsOf = (read: RentalDebitFacts) => ({
+    directed: directedMoneyOf(read),
+    standingDirected: standingDirectedMoneyOf(read),
+    run: owingByCharge(read),
+    standing: owingChargesWith(read.lines, standingDirectedMoneyOf(read)),
+    room: read.lines.map((each) => chargeRoomOf(read)(each.id)),
+  });
+
+  it("lists the debits' money in the ledger's order, each one's charges oldest first", () => {
+    const read = facts({ lines, clearedParts: reversed(clearedParts) });
+
+    expect(directedMoneyOf(read)).toEqual([
+      { lineId: "paid-1", shares: [{ chargeIds: ["week"], amountCents: 200_00 }] },
+      {
+        lineId: "paid-2",
+        shares: [
+          { chargeIds: ["week"], amountCents: 150_00 },
+          { chargeIds: ["toll"], amountCents: 60_00 },
+        ],
+      },
+    ]);
+  });
+
+  it("reads the same whichever order the rows come in, also after both debits were taken back", () => {
+    const inOrder = facts({ lines, clearedParts, disputes });
+    const shuffled = facts({
+      lines,
+      clearedParts: reversed(clearedParts),
+      disputes: reversed(disputes),
+    });
+
+    expect(readingsOf(shuffled)).toEqual(readingsOf(inOrder));
+  });
+
+  it("keeps a fixed order for money whose line is not among the lines held yet", () => {
+    const notHeldYet = [
+      { paymentId: "debit-b", paymentLineId: "line-b", chargeId: "week", amountCents: 100_00 },
+      { paymentId: "debit-a", paymentLineId: "line-a", chargeId: "week", amountCents: 100_00 },
+    ];
+    const read = (parts: typeof notHeldYet) =>
+      directedMoneyOf(facts({ lines: [week], clearedParts: parts })).map((money) => money.lineId);
+
+    expect(read(notHeldYet)).toEqual(["line-a", "line-b"]);
+    expect(read(reversed(notHeldYet))).toEqual(["line-a", "line-b"]);
   });
 });

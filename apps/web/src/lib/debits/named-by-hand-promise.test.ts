@@ -1,13 +1,22 @@
-import { debitPartOutcomes, owingChargesWith, type OwingCharge } from "@fleetapp/core";
+import {
+  debitPartOutcomes,
+  ledgerBalanceCents,
+  owingChargesWith,
+  type OwingCharge,
+} from "@fleetapp/core";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
   chargeGroupsOf,
   chargeRoomOf,
+  directedMoneyOf,
+  failedChargeIdsOf,
   owingByCharge,
+  partsDealtWithOf,
   standingDirectedMoneyOf,
   type DebitLedgerLine,
+  type DebitPartRow,
   type RentalDebitFacts,
 } from "./debit-facts";
 import { owingLinesOf, paidPartsOf } from "./owing-lines";
@@ -27,6 +36,15 @@ import { standingDisputesOf } from "./standing-disputes";
  * never takes more for a charge than that list shows as owing on it, also
  * through reversals, charges dated earlier, re-priced weeks and disputes
  * lost and won.
+ *
+ * And with a debit's whole life in it (slice 6, step 6a): debits asked for
+ * one or two charges that wait at the bank, clear or fail; a failed part
+ * tried again; a debit marked failed that the bank took after all, so one
+ * charge is paid by two debits; and refunds made in Stripe. A debit then
+ * never takes more for a charge than the list shows less what is already on
+ * its way for it, a part tried again is still one part, "a debit failed" is
+ * read from its latest try, and no reading depends on the order the
+ * database happens to give a rental's parts in.
  */
 
 const DAYS = ["2026-11-20", "2026-11-24", "2026-11-27", "2026-12-01", "2026-12-04"] as const;
@@ -34,10 +52,12 @@ const WEEKS = [new Date("2026-11-20T00:00:00Z"), new Date("2026-11-27T00:00:00Z"
 const TEN_DOLLARS = 10_00;
 const MOST_LINES = 7;
 const MOST_STEPS = 6;
-const MOST_STEPS_OF_EVERY_KIND = 10;
+const MOST_STEPS_OF_EVERY_KIND = 12;
 /** Steps are dated one a day from here, after every line the ledger starts with. */
 const FIRST_STEP_DAY = 11;
 const LOST_LINE_PREFIX = "taken-back";
+const REFUNDED_LINE_PREFIX = "refunded-in-stripe";
+const FIRST_TRY = 1;
 
 /** One made-up line: what it is, the day it counts from, and its size in tens of dollars. */
 type LineKind = "one_off" | "week" | "week_more" | "week_less" | "cash" | "credit";
@@ -71,8 +91,20 @@ interface MadeUpDispute {
  */
 type LaterChange = "earlier_charge" | "week_credit" | "reversal" | "won";
 
+/**
+ * A debit's own life, one step at a time. `asked`: a debit is made for one
+ * or two owing charges, sized as the debit run sizes it, and waits at the
+ * bank. `clears` and `fails`: the oldest debit waiting does. `second_try`:
+ * a part whose latest try failed is tried again. `found_after_all`: a debit
+ * recorded as failed turns out to have been taken by the bank (a debit
+ * "not sent" that Stripe had all along). `stripe_refund`: the business
+ * gives a cleared debit's money back, in part or whole, in Stripe.
+ */
+type DebitChange =
+  "asked" | "clears" | "fails" | "second_try" | "found_after_all" | "stripe_refund";
+
 interface MadeUpStep {
-  what: "ticked" | "cash" | "charge" | "correction" | "debit" | "lost" | LaterChange;
+  what: "ticked" | "cash" | "charge" | "correction" | "debit" | "lost" | LaterChange | DebitChange;
   ticks: boolean[];
   pays: "exactly" | "less" | "more";
   pick: number;
@@ -135,10 +167,63 @@ const STEPS_OF_EVERY_KIND: fc.Arbitrary<MadeUpStep[]> = fc.array(
       "week_credit",
       "reversal",
       "won",
+      "asked",
+      "asked",
+      "clears",
+      "fails",
+      "second_try",
+      "found_after_all",
+      "stripe_refund",
     ),
   ),
   { minLength: 1, maxLength: MOST_STEPS_OF_EVERY_KIND },
 );
+/** Mostly a debit's own life, so a part is often asked for, failed, tried again and cleared in one ledger. */
+const LATER_STEPS_OF_A_DEBITS_LIFE: fc.Arbitrary<MadeUpStep[]> = fc.array(
+  madeUpStepOf(
+    kindsOf<MadeUpStep["what"]>(
+      "asked",
+      "asked",
+      "asked",
+      "fails",
+      "fails",
+      "second_try",
+      "second_try",
+      "clears",
+      "clears",
+      "found_after_all",
+      "stripe_refund",
+      "lost",
+      "ticked",
+      "cash",
+      "charge",
+      "correction",
+    ),
+  ),
+  { minLength: 1, maxLength: MOST_STEPS_OF_EVERY_KIND },
+);
+/**
+ * A debit's life from its start: one is asked for, ends, and something
+ * follows from how it ended, before anything else is entered. Left to
+ * chance alone, few ledgers get as far as a second try.
+ */
+const STEPS_OF_A_DEBITS_LIFE: fc.Arbitrary<MadeUpStep[]> = fc
+  .tuple(
+    madeUpStepOf(kindsOf<MadeUpStep["what"]>("asked")),
+    madeUpStepOf(kindsOf<MadeUpStep["what"]>("fails", "fails", "clears")),
+    madeUpStepOf(
+      kindsOf<MadeUpStep["what"]>("second_try", "second_try", "found_after_all", "stripe_refund"),
+    ),
+    madeUpStepOf(kindsOf<MadeUpStep["what"]>("fails", "clears", "clears", "found_after_all")),
+    LATER_STEPS_OF_A_DEBITS_LIFE,
+  )
+  .map(([asked, ended, followed, endedAgain, later]) => [
+    asked,
+    ended,
+    followed,
+    endedAgain,
+    ...later,
+  ]);
 
 function ledgerLine(
   id: string,
@@ -232,6 +317,14 @@ function withDisputedDebit(facts: RentalDebitFacts, made: MadeUpDispute): Rental
   const debitCents = clearedParts.reduce((total, part) => total + part.amountCents, 0);
   const debited = {
     ...entered(facts, ledgerLine("paid", "payment", debitCents, "2026-12-09")),
+    parts: clearedParts.map((part): DebitPartRow => ({
+      paymentId: part.paymentId,
+      ledgerLineId: part.chargeId,
+      instalment: 1,
+      tryNumber: FIRST_TRY,
+      amountCents: part.amountCents,
+      status: "succeeded",
+    })),
     clearedParts,
   };
   return withDebitLost(debited, "paid", "2026-12-10");
@@ -280,7 +373,15 @@ interface Entered {
   paidInStanding: Set<string>;
   paidInRun: Set<string>;
   latestDebitLineId: string | null;
+  /** The parts whose latest try failed, each as its charge and which part of it. */
+  failedParts: Set<string>;
 }
+
+const partKeyOf = (part: Pick<DebitPartRow, "ledgerLineId" | "instalment">): string =>
+  `${part.ledgerLineId}:${part.instalment}`;
+const isPending = (part: DebitPartRow): boolean => part.status === "pending";
+const pendingCentsOf = (facts: RentalDebitFacts): number =>
+  facts.parts.filter(isPending).reduce((total, part) => total + part.amountCents, 0);
 
 /** The payment as the form would send it: the ticked lines of the list, and what it pays. */
 function tickedPaymentOf(
@@ -392,21 +493,264 @@ function enterDebit(state: Entered, made: MadeUpStep, day: string): Entered {
   );
   const isWeekDebited =
     charge?.periodStartsAt != null &&
-    facts.clearedParts.some((part) => memberIds.includes(part.chargeId));
+    facts.parts.some((part) => memberIds.includes(part.ledgerLineId));
   if (!charge || isWeekDebited) {
     return state;
   }
-  const roomCents = chargeRoomOf(facts)(charge.id).owingCents;
-  const amountCents = made.pays === "less" ? roomCents / 2 : roomCents;
+  const room = chargeRoomOf(facts)(charge.id);
+  const amountCents = made.pays === "less" ? room.owingCents / 2 : room.owingCents;
+  // As the run does: nothing while a debit for this charge waits at the bank, and never
+  // more than the rental owes beyond everything on its way.
+  const isHeld =
+    room.pendingCents > 0 || amountCents > ledgerBalanceCents(facts.lines) - pendingCentsOf(facts);
+  if (isHeld) {
+    return state;
+  }
+  const paymentId = `debit-${day}`;
   const paymentLineId = `debit-line-${day}`;
-  const part = { paymentId: `debit-${day}`, paymentLineId, chargeId: charge.id, amountCents };
+  const row: DebitPartRow = {
+    paymentId,
+    ledgerLineId: charge.id,
+    instalment: (partsDealtWithOf(facts.parts).get(charge.id) ?? 0) + 1,
+    tryNumber: FIRST_TRY,
+    amountCents,
+    status: "succeeded",
+  };
   return {
     ...state,
     facts: {
       ...entered(facts, ledgerLine(paymentLineId, "payment", amountCents, day)),
-      clearedParts: [...facts.clearedParts, part],
+      parts: [...facts.parts, row],
+      clearedParts: [
+        ...facts.clearedParts,
+        { paymentId, paymentLineId, chargeId: charge.id, amountCents },
+      ],
     },
     latestDebitLineId: paymentLineId,
+  };
+}
+
+/** What would come of these parts in one debit made now, sized as the debit run sizes it (`debitRoomOf`). */
+function sizedAsTheRunDoes(
+  facts: RentalDebitFacts,
+  planned: readonly { ledgerLineId: string; plannedCents: number }[],
+): number[] {
+  const roomOf = chargeRoomOf(facts);
+  return debitPartOutcomes({
+    parts: planned.map((part) => ({
+      plannedCents: part.plannedCents,
+      ...roomOf(part.ledgerLineId),
+    })),
+    owingCents: ledgerBalanceCents(facts.lines),
+    pendingCents: pendingCentsOf(facts),
+  }).map((outcome) => (outcome.kind === "taken" ? outcome.cents : 0));
+}
+
+/**
+ * A debit is made for one or two charges the run reads as owing, sized as
+ * the run sizes it, and waits at the bank: a rent week once, a one-off
+ * charge in parts, each a first try.
+ */
+function enterAsked(state: Entered, made: MadeUpStep, day: string): Entered {
+  const { facts } = state;
+  const membersOf = chargeGroupsOf(facts.lines);
+  const reversedIds = reversedIdsOf(facts);
+  const owing = owingByCharge(facts).filter((charge) => !isLostLine(charge.id));
+  const picks = [owing[made.pick % Math.max(owing.length, 1)], owing[made.tens % owing.length]];
+  const charges = new Set(
+    picks.flatMap((picked) => {
+      const memberIds = picked ? membersOf(picked.id) : [];
+      const charge = facts.lines.find(
+        (line) => memberIds.includes(line.id) && isMainCharge(line) && !reversedIds.has(line.id),
+      );
+      const isWeekDebited =
+        charge?.periodStartsAt != null &&
+        facts.parts.some((part) => memberIds.includes(part.ledgerLineId));
+      return charge && !isWeekDebited ? [charge] : [];
+    }),
+  );
+  const planned = [...charges].map((charge) => ({
+    ledgerLineId: charge.id,
+    plannedCents: made.pays === "less" ? Math.ceil(charge.amountCents / 2) : charge.amountCents,
+  }));
+  const dealtWith = partsDealtWithOf(facts.parts);
+  const rows = sizedAsTheRunDoes(facts, planned).flatMap((cents, index): DebitPartRow[] => {
+    const ledgerLineId = planned[index]?.ledgerLineId;
+    return cents > 0 && ledgerLineId
+      ? [
+          {
+            paymentId: `asked-${day}`,
+            ledgerLineId,
+            instalment: (dealtWith.get(ledgerLineId) ?? 0) + 1,
+            tryNumber: FIRST_TRY,
+            amountCents: cents,
+            status: "pending",
+          },
+        ]
+      : [];
+  });
+  return { ...state, facts: { ...facts, parts: [...facts.parts, ...rows] } };
+}
+
+/** The rental once this debit is recorded as ended this way, each of its parts with it. */
+function withDebitEnded(
+  facts: RentalDebitFacts,
+  paymentId: string,
+  status: "succeeded" | "failed",
+): RentalDebitFacts {
+  return {
+    ...facts,
+    parts: facts.parts.map((part) => (part.paymentId === paymentId ? { ...part, status } : part)),
+  };
+}
+
+/** The rental once this debit's money has come in: its payment line, and each part against its charge. */
+function withDebitCleared(
+  facts: RentalDebitFacts,
+  paymentId: string,
+  day: string,
+): Entered["facts"] {
+  const rows = facts.parts.filter((part) => part.paymentId === paymentId);
+  const paymentLineId = `cleared-line-${day}`;
+  const debitCents = rows.reduce((total, part) => total + part.amountCents, 0);
+  return {
+    ...entered(
+      withDebitEnded(facts, paymentId, "succeeded"),
+      ledgerLine(paymentLineId, "payment", debitCents, day),
+    ),
+    clearedParts: [
+      ...facts.clearedParts,
+      ...rows.map((part) => ({
+        paymentId,
+        paymentLineId,
+        chargeId: part.ledgerLineId,
+        amountCents: part.amountCents,
+      })),
+    ],
+  };
+}
+
+/** The parts whose latest try failed, once these parts' tries have ended this way. */
+function failedPartsAfter(
+  state: Entered,
+  rows: readonly DebitPartRow[],
+  status: "succeeded" | "failed",
+): Set<string> {
+  const failedParts = new Set(state.failedParts);
+  for (const row of rows) {
+    const isLatestTry = !state.facts.parts.some(
+      (part) => partKeyOf(part) === partKeyOf(row) && part.tryNumber > row.tryNumber,
+    );
+    if (isLatestTry && status === "failed") {
+      failedParts.add(partKeyOf(row));
+    } else if (isLatestTry) {
+      failedParts.delete(partKeyOf(row));
+    }
+  }
+  return failedParts;
+}
+
+/** The oldest debit waiting at the bank clears, or fails. */
+function enterDebitEnded(state: Entered, status: "succeeded" | "failed", day: string): Entered {
+  const paymentId = state.facts.parts.find(isPending)?.paymentId;
+  if (!paymentId) {
+    return state;
+  }
+  const rows = state.facts.parts.filter((part) => part.paymentId === paymentId);
+  const failedParts = failedPartsAfter(state, rows, status);
+  if (status === "failed") {
+    return { ...state, facts: withDebitEnded(state.facts, paymentId, "failed"), failedParts };
+  }
+  return {
+    ...state,
+    facts: withDebitCleared(state.facts, paymentId, day),
+    latestDebitLineId: `cleared-line-${day}`,
+    failedParts,
+  };
+}
+
+/**
+ * A part whose latest try failed is tried again, for no more than failed
+ * and no more than the run would take for its charge now. The part is the
+ * same part: how many parts of its charge are dealt with does not change.
+ */
+function enterSecondTry(state: Entered, made: MadeUpStep, day: string): Entered {
+  const { facts } = state;
+  const failed = facts.parts.filter(
+    (part) => part.status === "failed" && state.failedParts.has(partKeyOf(part)),
+  );
+  const latest = failed
+    .filter(
+      (part) =>
+        !failed.some(
+          (other) => partKeyOf(other) === partKeyOf(part) && other.tryNumber > part.tryNumber,
+        ),
+    )
+    .at(made.pick % Math.max(failed.length, 1));
+  const [cents] = latest
+    ? sizedAsTheRunDoes(facts, [
+        { ledgerLineId: latest.ledgerLineId, plannedCents: latest.amountCents },
+      ])
+    : [];
+  if (!latest || !cents) {
+    return state;
+  }
+  const again: DebitPartRow = {
+    ...latest,
+    paymentId: `second-try-${day}`,
+    tryNumber: latest.tryNumber + 1,
+    amountCents: cents,
+    status: "pending",
+  };
+  const after = { ...facts, parts: [...facts.parts, again] };
+
+  expect([...partsDealtWithOf(after.parts)]).toEqual([...partsDealtWithOf(facts.parts)]);
+  const failedParts = new Set(state.failedParts);
+  failedParts.delete(partKeyOf(latest));
+  return { ...state, facts: after, failedParts };
+}
+
+/** A debit recorded as failed was taken by the bank after all: its money comes in, whatever was tried since. */
+function enterFoundAfterAll(state: Entered, made: MadeUpStep, day: string): Entered {
+  const failed = state.facts.parts.filter((part) => part.status === "failed");
+  const paymentId = failed[made.pick % Math.max(failed.length, 1)]?.paymentId;
+  if (!paymentId) {
+    return state;
+  }
+  const rows = state.facts.parts.filter((part) => part.paymentId === paymentId);
+  return {
+    ...state,
+    facts: withDebitCleared(state.facts, paymentId, day),
+    // What a ticked payment paid is still paid, but money has now come in twice for a
+    // charge: the leftover pays the oldest charge, as money that named nothing does.
+    hasOldestFirstMoney: true,
+    latestDebitLineId: `cleared-line-${day}`,
+    failedParts: failedPartsAfter(state, rows, "succeeded"),
+  };
+}
+
+/** The business gives a cleared debit's money back in Stripe, in part or whole: owed again from that day. */
+function enterStripeRefund(state: Entered, made: MadeUpStep, day: string): Entered {
+  const { facts } = state;
+  const disputed = new Set(facts.disputes.map((dispute) => dispute.paymentLineId));
+  const heldIds = new Set(facts.lines.map((line) => line.id));
+  const refundable = [...new Set(facts.clearedParts.map((part) => part.paymentLineId))].filter(
+    (lineId) => !disputed.has(lineId) && !heldIds.has(`${REFUNDED_LINE_PREFIX}-${lineId}`),
+  );
+  const paymentLineId = refundable[made.pick % Math.max(refundable.length, 1)];
+  const debitCents = facts.lines.find((line) => line.id === paymentLineId)?.amountCents ?? 0;
+  if (!paymentLineId || debitCents === 0) {
+    return state;
+  }
+  const refundCents = made.pays === "less" ? Math.ceil(debitCents / 2) : debitCents;
+  const refund = ledgerLine(`${REFUNDED_LINE_PREFIX}-${paymentLineId}`, "refund", refundCents, day);
+  return {
+    ...state,
+    facts: entered(facts, refund),
+    // Money a ticked payment's line counted on has gone back: what it paid may be owing again.
+    paidInStanding: new Set(),
+    paidInRun: new Set(),
+    latestDebitLineId: state.latestDebitLineId === paymentLineId ? null : state.latestDebitLineId,
   };
 }
 
@@ -472,12 +816,24 @@ function enterStep(state: Entered, made: MadeUpStep, day: string): Entered {
       return enterDebit(state, made, day);
     case "lost":
       return enterLost(state, day);
+    case "asked":
+      return enterAsked(state, made, day);
+    case "clears":
+      return enterDebitEnded(state, "succeeded", day);
+    case "fails":
+      return enterDebitEnded(state, "failed", day);
+    case "second_try":
+      return enterSecondTry(state, made, day);
+    case "found_after_all":
+      return enterFoundAfterAll(state, made, day);
+    case "stripe_refund":
+      return enterStripeRefund(state, made, day);
     default:
       return { ...state, facts: withLaterChange(state.facts, { ...made, what: made.what }, day) };
   }
 }
 
-/** The rental once a line the business can still reverse is reversed: never a debit's own line, or one the bank's dispute made. */
+/** The rental once a line the business can still reverse is reversed: never a debit's own line, or one the bank's dispute or a refund in Stripe made. */
 function withReversal(facts: RentalDebitFacts, pick: number, day: string): RentalDebitFacts {
   const reversedIds = reversedIdsOf(facts);
   const fromTheBank = new Set([
@@ -485,7 +841,11 @@ function withReversal(facts: RentalDebitFacts, pick: number, day: string): Renta
     ...facts.disputes.flatMap((dispute) => [dispute.lostLineId, dispute.wonLineId ?? ""]),
   ]);
   const canBeReversed = facts.lines.filter(
-    (line) => line.kind !== "reversal" && !reversedIds.has(line.id) && !fromTheBank.has(line.id),
+    (line) =>
+      line.kind !== "reversal" &&
+      !reversedIds.has(line.id) &&
+      !fromTheBank.has(line.id) &&
+      !line.id.startsWith(REFUNDED_LINE_PREFIX),
   );
   const target = canBeReversed[pick % Math.max(canBeReversed.length, 1)];
   if (!target) {
@@ -620,6 +980,72 @@ function checkDebitRoom(facts: RentalDebitFacts): void {
     });
     expect(outcome?.kind === "taken" ? outcome.cents : 0).toBeLessThanOrEqual(shownCents);
   }
+  checkRoomBesideDebitsOnTheirWay(facts);
+}
+
+/**
+ * With debits waiting at the bank: what a debit made now would take for a
+ * charge, added to what is already on its way for it, is never more than
+ * the list shows as owing on it; and with everything on its way, never more
+ * than the rental owes.
+ */
+function checkRoomBesideDebitsOnTheirWay(facts: RentalDebitFacts): void {
+  const membersOf = chargeGroupsOf(facts.lines);
+  const listed = owingLinesOf(facts);
+  for (const line of facts.lines.filter(isMainCharge)) {
+    const [takenCents = 0] = sizedAsTheRunDoes(facts, [
+      { ledgerLineId: line.id, plannedCents: line.amountCents },
+    ]);
+    if (takenCents === 0) {
+      continue;
+    }
+    const row = listed.find((owing) => membersOf(line.id).includes(owing.lineId));
+    expect(takenCents + (row?.onItsWayCents ?? 0)).toBeLessThanOrEqual(row?.owingCents ?? 0);
+    expect(takenCents + pendingCentsOf(facts)).toBeLessThanOrEqual(ledgerBalanceCents(facts.lines));
+  }
+}
+
+/** The same rental with its parts, cleared parts, disputes and named lines in another order, as the database may give them. */
+function reordered(facts: RentalDebitFacts): RentalDebitFacts {
+  return {
+    ...facts,
+    parts: [...facts.parts].reverse(),
+    clearedParts: [...facts.clearedParts].reverse(),
+    disputes: [...facts.disputes].reverse(),
+    namedByHand: [...facts.namedByHand].reverse(),
+  };
+}
+
+/** Everything read from a rental's facts that sizes a debit or is shown to the business. */
+function everyReadingOf(facts: RentalDebitFacts): unknown {
+  const roomOf = chargeRoomOf(facts);
+  return {
+    directed: directedMoneyOf(facts),
+    standingDirected: standingDirectedMoneyOf(facts),
+    run: owingByCharge(facts),
+    standing: standingOf(facts),
+    listed: owingLinesOf(facts),
+    rooms: facts.lines.map((line) => roomOf(line.id)),
+    failed: [...failedChargeIdsOf(facts)].sort(),
+    dealtWith: [...partsDealtWithOf(facts.parts)].sort(),
+  };
+}
+
+/**
+ * A part's tries, read as the app reads them: "a debit failed" for exactly
+ * the charges whose part's latest try failed (with the lines each stands
+ * for), and every reading the same in whatever order the rental's parts
+ * come.
+ */
+function checkTries(state: Entered): void {
+  const membersOf = chargeGroupsOf(state.facts.lines);
+  const failedLineIds = [...state.failedParts].flatMap((key) =>
+    state.facts.parts
+      .filter((part) => partKeyOf(part) === key)
+      .flatMap((part) => membersOf(part.ledgerLineId)),
+  );
+  expect([...failedChargeIdsOf(state.facts)].sort()).toEqual([...new Set(failedLineIds)].sort());
+  expect(everyReadingOf(reordered(state.facts))).toEqual(everyReadingOf(state.facts));
 }
 
 const dayOfStep = (index: number): string => `2026-12-${FIRST_STEP_DAY + index}`;
@@ -630,6 +1056,7 @@ const startingFrom = (facts: RentalDebitFacts, hasOldestFirstMoney: boolean): En
   paidInStanding: new Set(),
   paidInRun: new Set(),
   latestDebitLineId: null,
+  failedParts: new Set(),
 });
 
 /**
@@ -645,6 +1072,7 @@ function checkDebitRoomOverSteps(start: RentalDebitFacts, steps: readonly MadeUp
     state = enterStep(state, made, dayOfStep(index));
     readingsOf(state.facts);
     checkDebitRoom(state.facts);
+    checkTries(state);
   });
 }
 
@@ -662,6 +1090,7 @@ function checkSteps(
     const after = readingsOf(state.facts);
     checkStillPaid(state, after);
     checkDebitRoom(state.facts);
+    checkTries(state);
     if (made.what !== "ticked") {
       checkStep?.(before, after, stepChangeOf(factsBefore, state.facts));
     }
@@ -733,6 +1162,43 @@ describe("what the tick list promises, over many made-up ledgers", () => {
     fc.assert(
       fc.property(lines, fc.option(madeUpDispute), STEPS_OF_EVERY_KIND, (made, dispute, steps) => {
         checkDebitRoomOverSteps(ledgerOf(made, dispute), steps);
+      }),
+      RUNS,
+    );
+  });
+
+  it("holds through a debit's whole life: asked, waiting, failed, tried again, cleared, refunded", () => {
+    const charges = fc.array(chargeLine, { minLength: 2, maxLength: MOST_LINES });
+
+    fc.assert(
+      fc.property(
+        fc.oneof(lines, charges),
+        fc.option(madeUpDispute),
+        STEPS_OF_A_DEBITS_LIFE,
+        (made, dispute, steps) => {
+          checkDebitRoomOverSteps(ledgerOf(made, dispute), steps);
+        },
+      ),
+      RUNS,
+    );
+  });
+
+  it("keeps what a ticked payment paid while debits wait, fail and are tried again around it", () => {
+    const steps = stepsOf(
+      "ticked",
+      "ticked",
+      "cash",
+      "charge",
+      "asked",
+      "asked",
+      "fails",
+      "second_try",
+      "clears",
+    );
+
+    fc.assert(
+      fc.property(lines, steps, (made, madeSteps) => {
+        checkSteps(ledgerOf(made, null), madeSteps);
       }),
       RUNS,
     );

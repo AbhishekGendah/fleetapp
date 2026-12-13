@@ -17,6 +17,7 @@ import {
 import { and, asc, eq, gt, inArray, type SQL } from "drizzle-orm";
 import { alias, type PgColumn } from "drizzle-orm/pg-core";
 
+import { lineOrderOf } from "./line-order";
 import { handDirectedMoneyOf } from "./named-by-hand";
 import { standingDisputesOf } from "./standing-disputes";
 
@@ -57,11 +58,20 @@ export interface DebitLedgerLine extends DatedLedgerLine {
   isCorrection: boolean;
 }
 
-/** One part of a debit: the charge it is recorded against, what was asked for it, and what came of the debit. */
+/**
+ * One try at a part of a debit: the charge it is recorded against, which
+ * part of the charge and which try at it, what was asked for it, and what
+ * came of the debit. A part tried again has one row for each try
+ * (docs/plans/phase-4-slice-6.md, step 6a).
+ */
 export interface DebitPartRow {
   /** The debit it is part of; none for a part left out of its debit. */
   paymentId: string | null;
   ledgerLineId: string;
+  /** Which part of the charge: 1 for rent and a whole charge, 1 to N for a split. */
+  instalment: number;
+  /** Which try at the part: 1 for its first. */
+  tryNumber: number;
   amountCents: number;
   /** The debit's state; none for a part left out of its debit (nothing was asked). */
   status: PaymentStatus | null;
@@ -144,6 +154,8 @@ export async function selectDebitParts(
       rentalId: debitItems.rentalId,
       paymentId: debitItems.paymentId,
       ledgerLineId: debitItems.ledgerLineId,
+      instalment: debitItems.instalment,
+      tryNumber: debitItems.tryNumber,
       amountCents: debitItems.amountCents,
       status: payments.status,
     })
@@ -326,25 +338,27 @@ export function chargeGroupsOf(lines: readonly DebitLedgerLine[]): (chargeId: st
   };
 }
 
-/** The shares of each payment line, in the order the payment lines first appear. */
+/**
+ * The shares of each payment line: the payment lines in the lines' own
+ * order (`lineOrderOf`), each one's charges oldest first.
+ */
 function sharesByPaymentLine(
   facts: RentalDebitFacts,
   chargeIdsOf: (chargeId: string) => string[],
 ): DirectedMoney[] {
-  const position = new Map(facts.lines.map((line, index) => [line.id, index]));
+  const inOrder = lineOrderOf(facts.lines);
   const partsByLine = new Map<string, ClearedPart[]>();
   for (const part of facts.clearedParts) {
     partsByLine.set(part.paymentLineId, [...(partsByLine.get(part.paymentLineId) ?? []), part]);
   }
-  return [...partsByLine].map(([lineId, parts]) => ({
-    lineId,
-    shares: [...parts]
-      .sort(
-        (first, second) =>
-          (position.get(first.chargeId) ?? 0) - (position.get(second.chargeId) ?? 0),
-      )
-      .map((part) => ({ chargeIds: chargeIdsOf(part.chargeId), amountCents: part.amountCents })),
-  }));
+  return [...partsByLine]
+    .sort(([firstLineId], [secondLineId]) => inOrder(firstLineId, secondLineId))
+    .map(([lineId, parts]) => ({
+      lineId,
+      shares: [...parts]
+        .sort((first, second) => inOrder(first.chargeId, second.chargeId))
+        .map((part) => ({ chargeIds: chargeIdsOf(part.chargeId), amountCents: part.amountCents })),
+    }));
 }
 
 /**
@@ -360,16 +374,19 @@ function sharesByPaymentLine(
 export function directedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
   const chargeIdsOf = chargeGroupsOf(facts.lines);
   const amountOf = new Map(facts.lines.map((line) => [line.id, line.amountCents]));
-  const givenBack = facts.disputes.flatMap(({ wonLineId, lostLineId }) =>
-    wonLineId === null
-      ? []
-      : [
-          {
-            lineId: wonLineId,
-            shares: [{ chargeIds: [lostLineId], amountCents: amountOf.get(wonLineId) ?? 0 }],
-          },
-        ],
-  );
+  const inOrder = lineOrderOf(facts.lines);
+  const givenBack = facts.disputes
+    .flatMap(({ wonLineId, lostLineId }) =>
+      wonLineId === null
+        ? []
+        : [
+            {
+              lineId: wonLineId,
+              shares: [{ chargeIds: [lostLineId], amountCents: amountOf.get(wonLineId) ?? 0 }],
+            },
+          ],
+    )
+    .sort((first, second) => inOrder(first.lineId, second.lineId));
   const weekCredits = facts.lines
     .filter((line) => line.kind === "credit" && line.periodStartsAt !== null)
     .map((line) => ({
@@ -437,9 +454,16 @@ export function chargeRoomOf(facts: RentalDebitFacts): (ledgerLineId: string) =>
     standingDisputesOf(facts).length === 0
       ? runOwingOf
       : owingOfChargeIn(owingChargesWith(facts.lines, standingDirectedMoneyOf(facts)), chargeIdsOf);
+  // On its way for the charge with the lines it stands for, as what is owing is: a part
+  // recorded against any of them is money coming for all of them.
+  const pendingOf = (ledgerLineId: string): number =>
+    chargeIdsOf(ledgerLineId).reduce(
+      (total, lineId) => total + (pendingByCharge.get(lineId) ?? 0),
+      0,
+    );
   return (ledgerLineId) => ({
     owingCents: Math.min(runOwingOf(ledgerLineId), shownOwingOf(ledgerLineId)),
-    pendingCents: pendingByCharge.get(ledgerLineId) ?? 0,
+    pendingCents: pendingOf(ledgerLineId),
   });
 }
 
@@ -455,7 +479,11 @@ export function chargeRoomOf(facts: RentalDebitFacts): (ledgerLineId: string) =>
 export function standingDirectedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
   const amountOf = new Map(facts.lines.map((line) => [line.id, line.amountCents]));
   const takenBackFrom = new Map<string, ChargeShare[]>();
-  for (const { paymentLineId, lostLineId } of standingDisputesOf(facts)) {
+  const inOrder = lineOrderOf(facts.lines);
+  const standing = [...standingDisputesOf(facts)].sort((first, second) =>
+    inOrder(first.lostLineId, second.lostLineId),
+  );
+  for (const { paymentLineId, lostLineId } of standing) {
     takenBackFrom.set(paymentLineId, [
       ...(takenBackFrom.get(paymentLineId) ?? []),
       { chargeIds: [lostLineId], amountCents: amountOf.get(lostLineId) ?? 0 },
@@ -491,14 +519,29 @@ export function pendingCentsByCharge(parts: readonly DebitPartRow[]): Map<string
 
 /**
  * How many parts of each charge are dealt with: in a debit, or left out of
- * one for good (nothing was left to take for it).
+ * one for good (nothing was left to take for it). Parts, not rows: a part
+ * tried again is still one part.
  */
 export function partsDealtWithOf(parts: readonly DebitPartRow[]): Map<string, number> {
-  const dealtWith = new Map<string, number>();
+  const instalmentsOf = new Map<string, Set<number>>();
   for (const part of parts) {
-    dealtWith.set(part.ledgerLineId, (dealtWith.get(part.ledgerLineId) ?? 0) + 1);
+    const instalments = instalmentsOf.get(part.ledgerLineId) ?? new Set<number>();
+    instalmentsOf.set(part.ledgerLineId, instalments.add(part.instalment));
   }
-  return dealtWith;
+  return new Map([...instalmentsOf].map(([lineId, instalments]) => [lineId, instalments.size]));
+}
+
+/** Each part's latest try: the one that says how the part stands now. */
+export function latestTries(parts: readonly DebitPartRow[]): DebitPartRow[] {
+  const latest = new Map<string, DebitPartRow>();
+  for (const part of parts) {
+    const key = `${part.ledgerLineId}:${part.instalment}`;
+    const known = latest.get(key);
+    if (!known || part.tryNumber > known.tryNumber) {
+      latest.set(key, part);
+    }
+  }
+  return [...latest.values()];
 }
 
 /**
@@ -527,11 +570,15 @@ export function onItsWayShares(facts: RentalDebitFacts): ChargeShare[] {
   }));
 }
 
-/** The charges a debit failed for: each with the lines it stands for. */
+/**
+ * The charges a debit failed for: each with the lines it stands for. Read
+ * from each part's latest try, so a part whose second try is on its way or
+ * cleared no longer reads as failed.
+ */
 export function failedChargeIdsOf(facts: RentalDebitFacts): Set<string> {
   const chargeIdsOf = chargeGroupsOf(facts.lines);
   return new Set(
-    facts.parts
+    latestTries(facts.parts)
       .filter((part) => part.status === "failed")
       .flatMap((part) => chargeIdsOf(part.ledgerLineId)),
   );

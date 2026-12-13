@@ -89,7 +89,7 @@ export function noticeTestKit(current: () => { superuser: TestConnection }) {
       await tx.execute(sql`
         with plan as (
           select id, rental_id, plan, weeks,
-            (select count(*) from debit_items where ledger_line_id = ${ledgerLineId})::integer as parts
+            (select count(distinct instalment) from debit_items where ledger_line_id = ${ledgerLineId})::integer as parts
           from debit_plans where ledger_line_id = ${ledgerLineId} and operator_id = ${owner.operatorId}
         ), given as (
           insert into debit_notices (operator_id, rental_id, debit_plan_id, plan, weeks, notice_date,

@@ -54,9 +54,11 @@ export async function selectPlansWithNotices(
 /**
  * How many parts of a plan's charge are dealt with (in a debit, or left out
  * of one with nothing left to take), for a query that selects from the
- * plans: within the plan's own business (rule 1).
+ * plans: within the plan's own business (rule 1). Parts, not rows: a part
+ * tried again has a row for each try and is still one part.
  */
-export const PARTS_DEALT_WITH = sql<number>`(select count(*) from ${debitItems}
+export const PARTS_DEALT_WITH =
+  sql<number>`(select count(distinct ${qualified(debitItems.instalment)}) from ${debitItems}
   where ${qualified(debitItems.ledgerLineId)} = ${qualified(debitPlans.ledgerLineId)}
     and ${qualified(debitItems.operatorId)} = ${qualified(debitPlans.operatorId)})`.mapWith(Number);
 

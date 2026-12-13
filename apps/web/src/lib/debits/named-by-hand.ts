@@ -1,6 +1,7 @@
 import type { ChargeShare, DirectedMoney } from "@fleetapp/core";
 
 import type { RentalDebitFacts } from "./debit-facts";
+import { lineOrderOf } from "./line-order";
 import { standingDisputesOf } from "./standing-disputes";
 
 /**
@@ -29,15 +30,13 @@ interface TakenBack {
 function takenBackByCharge(
   facts: RentalDebitFacts,
   chargeIdsOf: (chargeId: string) => string[],
-  placeOf: (lineId: string) => number,
+  inOrder: LineOrder,
 ): Map<string, TakenBack[]> {
   const lostByPaymentLine = new Map<string, string[]>();
   for (const { paymentLineId, lostLineId } of standingDisputesOf(facts)) {
     lostByPaymentLine.set(
       paymentLineId,
-      [...(lostByPaymentLine.get(paymentLineId) ?? []), lostLineId].sort(
-        (first, second) => placeOf(first) - placeOf(second),
-      ),
+      [...(lostByPaymentLine.get(paymentLineId) ?? []), lostLineId].sort(inOrder),
     );
   }
   const takenBack = new Map<string, TakenBack[]>();
@@ -46,7 +45,7 @@ function takenBackByCharge(
       const lostLineIds = lostByPaymentLine.get(part.paymentLineId);
       return lostLineIds ? [{ ...part, lostLineIds }] : [];
     }),
-    placeOf,
+    inOrder,
   )) {
     const key = chargeIdsOf(chargeId)[0] ?? chargeId;
     takenBack.set(key, [...(takenBack.get(key) ?? []), { cents: amountCents, lostLineIds }]);
@@ -54,6 +53,7 @@ function takenBackByCharge(
   return takenBack;
 }
 
+type LineOrder = ReturnType<typeof lineOrderOf>;
 type TakenBackPart = RentalDebitFacts["clearedParts"][number] & { lostLineIds: string[] };
 
 /**
@@ -67,16 +67,13 @@ type TakenBackPart = RentalDebitFacts["clearedParts"][number] & { lostLineIds: s
  * with Overdue in the plain case and no less often than the other way
  * round in the rest.
  */
-function lastTakenBackFirst(
-  parts: readonly TakenBackPart[],
-  placeOf: (lineId: string) => number,
-): TakenBackPart[] {
-  const takenBackAt = (part: TakenBackPart): number => placeOf(part.lostLineIds[0] ?? "");
+function lastTakenBackFirst(parts: readonly TakenBackPart[], inOrder: LineOrder): TakenBackPart[] {
+  const takenBackBy = (part: TakenBackPart): string => part.lostLineIds[0] ?? "";
   return [...parts].sort(
     (first, second) =>
-      takenBackAt(second) - takenBackAt(first) ||
-      placeOf(second.paymentLineId) - placeOf(first.paymentLineId) ||
-      placeOf(first.chargeId) - placeOf(second.chargeId),
+      inOrder(takenBackBy(second), takenBackBy(first)) ||
+      inOrder(second.paymentLineId, first.paymentLineId) ||
+      inOrder(first.chargeId, second.chargeId),
   );
 }
 
@@ -123,9 +120,8 @@ export function handDirectedMoneyOf(
   if (facts.namedByHand.length === 0) {
     return [];
   }
-  const position = new Map(facts.lines.map((line, index) => [line.id, index]));
-  const placeOf = (lineId: string): number => position.get(lineId) ?? facts.lines.length;
-  const takenBack = takenBackByCharge(facts, chargeIdsOf, placeOf);
+  const inOrder = lineOrderOf(facts.lines);
+  const takenBack = takenBackByCharge(facts, chargeIdsOf, inOrder);
   const partsByPayment = new Map<string, RentalDebitFacts["namedByHand"]>();
   for (const part of facts.namedByHand) {
     partsByPayment.set(part.paymentLineId, [
@@ -134,11 +130,11 @@ export function handDirectedMoneyOf(
     ]);
   }
   return [...partsByPayment]
-    .sort(([first], [second]) => placeOf(first) - placeOf(second))
+    .sort(([first], [second]) => inOrder(first, second))
     .map(([lineId, parts]) => ({
       lineId,
       shares: [...parts]
-        .sort((first, second) => placeOf(first.namedLineId) - placeOf(second.namedLineId))
+        .sort((first, second) => inOrder(first.namedLineId, second.namedLineId))
         .flatMap((part) => {
           const memberIds = chargeIdsOf(part.namedLineId);
           return sharesOfPart(part, memberIds, takenBack.get(memberIds[0] ?? "") ?? []);

@@ -139,7 +139,14 @@ describe("the plan's examples", () => {
         line("toll", "charge", TOLL, "2026-12-04"),
       ],
       parts: [
-        { paymentId: "debit", ledgerLineId: "week", amountCents: RENT, status: "pending" as const },
+        {
+          paymentId: "debit",
+          ledgerLineId: "week",
+          instalment: 1,
+          tryNumber: 1,
+          amountCents: RENT,
+          status: "pending" as const,
+        },
       ],
     });
     const payment = cash("cash", TOLL, "2026-12-04");

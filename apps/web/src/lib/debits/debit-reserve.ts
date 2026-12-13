@@ -1,4 +1,5 @@
 import {
+  FIRST_TRY_NUMBER,
   instalmentShares,
   isCheckViolation,
   isRentalOpenForDebit,
@@ -15,7 +16,7 @@ import {
   payments,
   rentals,
 } from "@fleetapp/db/schema";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { partsDealtWithOf, selectDebitParts, type DebitLedgerLine } from "./debit-facts";
 import { currentNoticeOf, selectPlansWithNotices } from "./plan-notices";
@@ -158,11 +159,14 @@ async function reserveParts(
   if (amountCents > 0 && !reserved) {
     return null;
   }
+  // Always a part's first try here: a later try is made by its own code, never by the nightly reserve.
   const partOf = (part: DebitPart) => ({
     operatorId,
     rentalId: debit.rentalId,
     ledgerLineId: part.ledgerLineId,
     instalment: part.instalment,
+    tryNumber: FIRST_TRY_NUMBER,
+    tryKind: "first" as const,
   });
   const rows = [
     ...taken.map((part) => ({
@@ -188,7 +192,11 @@ async function reserveParts(
   return reserved;
 }
 
-/** The debit's own row, logged; none when the one-per-week rule refuses it. */
+/**
+ * The debit's own row, logged; none when the one-per-week rule refuses it.
+ * That rule is named, so only "this week's first try is already there" is
+ * quiet: a clash with any other rule is an error, never silence.
+ */
 async function insertDebit(
   tx: AnyTransaction,
   operatorId: string,
@@ -196,8 +204,18 @@ async function insertDebit(
 ): Promise<ReservedDebit | null> {
   const [reserved] = await tx
     .insert(payments)
-    .values({ ...debit, operatorId, method: "becs_debit", status: "pending" })
-    .onConflictDoNothing()
+    .values({
+      ...debit,
+      operatorId,
+      method: "becs_debit",
+      status: "pending",
+      attempt: FIRST_TRY_NUMBER,
+    })
+    .onConflictDoNothing({
+      target: [payments.operatorId, payments.rentalId, payments.periodStartsAt, payments.attempt],
+      // The partial unique index payments_one_debit_per_week.
+      where: sql`${payments.periodStartsAt} is not null`,
+    })
     .returning({ id: payments.id, rentalId: payments.rentalId });
   if (!reserved) {
     return null;
@@ -217,8 +235,18 @@ async function insertDebit(
   return reserved;
 }
 
-/** The rental as the weekly debit reads it, under the lock the caller already holds. */
-async function debitableRental(tx: AnyTransaction, operatorId: string, rentalId: string) {
+/**
+ * The rental as a debit of this kind reads it, under the lock the caller
+ * already holds: none when it is not open for that debit, or its automatic
+ * debits are paused. Read here, at the moment the debit is put together,
+ * so a rental closed since the night's list was made gets no debit.
+ */
+async function debitableRental(
+  tx: AnyTransaction,
+  operatorId: string,
+  rentalId: string,
+  kind: "scheduled_debit" | "one_off_debit",
+) {
   const [rental] = await tx
     .select({
       renterId: rentals.renterId,
@@ -231,12 +259,8 @@ async function debitableRental(tx: AnyTransaction, operatorId: string, rentalId:
     .from(rentals)
     .where(and(eq(rentals.id, rentalId), eq(rentals.operatorId, operatorId)));
   const isDebitable =
-    rental !== undefined &&
-    isRentalOpenForDebit("scheduled_debit", rental) &&
-    rental.debitsPausedAt === null;
-  return isDebitable && rental.handedOverAt
-    ? { renterId: rental.renterId, handedOverAt: rental.handedOverAt }
-    : null;
+    rental !== undefined && isRentalOpenForDebit(kind, rental) && rental.debitsPausedAt === null;
+  return isDebitable ? { renterId: rental.renterId, handedOverAt: rental.handedOverAt } : null;
 }
 
 /**
@@ -277,15 +301,16 @@ export async function reserveWeeklyDebit(
   rentalId: string,
   clock: DebitClock,
 ): Promise<ReservedDebit | null> {
-  const rental = await debitableRental(tx, operatorId, rentalId);
+  const rental = await debitableRental(tx, operatorId, rentalId, "scheduled_debit");
   const mandate = rental ? await debitableMandateOf(tx, operatorId, rental.renterId) : null;
-  if (!rental || !mandate) {
+  const handedOverAt = rental?.handedOverAt;
+  if (!rental || !mandate || !handedOverAt) {
     return null;
   }
   const room = await debitRoomOf(tx, operatorId, rentalId);
   const dealtWith = await partsDealtWith(tx, operatorId, rentalId);
   const week = rentWeekDue(room.lines, dealtWith, {
-    handedOverAt: rental.handedOverAt,
+    handedOverAt,
     now: clock.now,
     resumedAt: await debitsResumedAt(tx, operatorId, rentalId),
   });
@@ -370,8 +395,9 @@ async function unlessRefused<Result>(
  * with the rental already locked by the caller: what is left to take for
  * the charge itself. None when the Renter has no usable direct debit; a
  * charge reversed or already dealt with is left, and one with nothing left
- * to take is closed without a debit. The rental must not be paused (the
- * caller checks).
+ * to take is closed without a debit. None when the rental is no longer
+ * open for a debit of its own, or is paused: read again here, under the
+ * lock (it was open when the night's list was made).
  */
 export async function reserveNoticedOwnDebits(
   tx: AnyTransaction,
@@ -379,6 +405,9 @@ export async function reserveNoticedOwnDebits(
   rental: { id: string; renterId: string },
   clock: DebitClock,
 ): Promise<ReservedDebit[]> {
+  if (!(await debitableRental(tx, operatorId, rental.id, "one_off_debit"))) {
+    return [];
+  }
   const dealtWith = await partsDealtWith(tx, operatorId, rental.id);
   const plans = (await noticedPlans(tx, operatorId, rental.id, clock.today, dealtWith)).filter(
     (plan) => plan.plan === "own_debit" && !dealtWith.has(plan.lineId),
