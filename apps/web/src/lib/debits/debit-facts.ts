@@ -583,3 +583,19 @@ export function failedChargeIdsOf(facts: RentalDebitFacts): Set<string> {
       .flatMap((part) => chargeIdsOf(part.ledgerLineId)),
   );
 }
+
+/**
+ * Whether a failed debit still has something to ask its Renter for: a part
+ * whose latest try is this debit, with money still owing on its charge. So
+ * a debit tried again since, or whose charges were paid another way, has
+ * not. A debit with no parts recorded says nothing either way, so it stands.
+ */
+export function hasFailedDebitStillOwing(facts: RentalDebitFacts, paymentId: string): boolean {
+  if (!facts.parts.some((part) => part.paymentId === paymentId)) {
+    return true;
+  }
+  const roomOf = chargeRoomOf(facts);
+  return latestTries(facts.parts).some(
+    (part) => part.paymentId === paymentId && roomOf(part.ledgerLineId).owingCents > 0,
+  );
+}

@@ -5,7 +5,14 @@ import { appDb } from "../../../../../lib/app-db";
 import { collectingDebitProblems } from "../../../../../lib/debits/debit-problem-reports";
 import { runDebitFollowUp } from "../../../../../lib/debits/debit-run";
 import { debitWorkLeftNow } from "../../../../../lib/jobs/job-runs";
-import { recordedRun, refusedRun, runPart } from "../../../../../lib/jobs/nightly-run";
+import {
+  recordedRun,
+  refusedRun,
+  runPart,
+  withoutHandOn,
+} from "../../../../../lib/jobs/nightly-run";
+import { appNoticeDependencies } from "../../../../../lib/notices/app-notices";
+import { runFailureNotices } from "../../../../../lib/notices/send-failure-notices";
 import { appPaymentDependencies } from "../../../../../lib/payments/app-payments";
 
 export const runtime = "nodejs";
@@ -27,7 +34,9 @@ const slotSchema = z.string().regex(/^([01]?\d|2[0-3])$/);
  * and 3), called by Vercel's scheduler (vercel.json) several times between
  * the nightly debit runs: asks Stripe again for each debit saved but not
  * answered, while that is still the same request, and finishes the
- * businesses the recorded debit runs say were left unfinished. Safe to
+ * businesses the recorded debit runs say were left unfinished. Then sends
+ * the emails waiting about payments not paid and direct debits ended
+ * (docs/plans/phase-4-slice-6.md, step 6b). Safe to
  * call at any time and again: nothing is debited twice (rule 20). The run
  * is written down from start to finish; it answers 500 and emails AGS when
  * anything did not finish or a debit needs a person to know. Nothing to do
@@ -56,6 +65,16 @@ export async function GET(
     const followUp = await runPart("debit follow-up", async () =>
       runDebitFollowUp(deps, isOutOfTime, await debitWorkLeftNow(appDb, now)),
     );
-    return { body: { followUp: followUp.result }, outcomes: [followUp], debitProblems: problems };
+    // After the follow-up, so a failure it has just recorded is told in this run.
+    const notices = withoutHandOn(
+      await runPart("failure notices", () =>
+        runFailureNotices(appNoticeDependencies(), isOutOfTime),
+      ),
+    );
+    return {
+      body: { followUp: followUp.result, notices: notices.result },
+      outcomes: [followUp, notices],
+      debitProblems: problems,
+    };
   });
 }

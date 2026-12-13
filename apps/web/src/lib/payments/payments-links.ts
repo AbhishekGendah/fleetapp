@@ -93,6 +93,46 @@ async function issuePaymentsLink(
   return { linkId: added.id, token, expiresAt };
 }
 
+/**
+ * A payments link the app makes itself, to go in its own email about a
+ * payment that was not paid (docs/plans/phase-4-slice-6.md, step 6b): for a
+ * new direct debit, or to pay the bond again. Under the rental's lock its
+ * caller holds, then the Renter's ("Lock order"). None when the rental is no
+ * longer open to payments, or its Renter is archived or has no email. The
+ * address it gives back is the one read under the lock: the email carrying
+ * the link goes there and nowhere else.
+ */
+export async function issuePaymentsLinkBySystem(
+  tx: AnyTransaction,
+  operatorId: string,
+  link: { rentalId: string; createdByUserId: string; now: Date },
+): Promise<{ token: string; expiresAt: Date; email: string } | null> {
+  const rental = await findPaymentsRental(tx, {
+    operatorId,
+    rentalId: link.rentalId,
+    renterId: null,
+  });
+  if (!rental) {
+    return null;
+  }
+  const recipient = await lockLinkRecipient(tx, operatorId, rental.renterId);
+  if (recipient.status !== "found") {
+    return null;
+  }
+  const issued = await issuePaymentsLink(
+    tx,
+    { operatorId, type: "system", id: null },
+    {
+      renterId: rental.renterId,
+      rentalId: rental.id,
+      email: recipient.email,
+      createdByUserId: link.createdByUserId,
+      now: link.now,
+    },
+  );
+  return { token: issued.token, expiresAt: issued.expiresAt, email: recipient.email };
+}
+
 /** The rental a payments email is for, named the way the Renter knows it (review KL-6). */
 interface PaymentsEmailTo {
   operatorId: string;

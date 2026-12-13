@@ -70,6 +70,18 @@ export async function runPart(
   }
 }
 
+/**
+ * A part's outcome with no businesses handed on to a later run: for a part
+ * that finds its own work afresh each run. Its unreached businesses are
+ * still counted for the alert; naming them in the run's record would have
+ * the debit follow-up redo their debits (`debitWorkLeft`).
+ */
+export function withoutHandOn(outcome: PartOutcome): PartOutcome {
+  return "run" in outcome.result
+    ? { ...outcome, result: { run: { ...outcome.result.run, unfinishedOperatorIds: [] } } }
+    : outcome;
+}
+
 function problemOf(outcome: PartOutcome): NightlyRunProblem | null {
   if ("error" in outcome.result) {
     return { part: outcome.part, failedBusinesses: 0, unreachedBusinesses: 0, didStop: true };
