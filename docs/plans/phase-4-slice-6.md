@@ -447,6 +447,90 @@ after a wrong-BSB failure the Renter's email carries no link for a new
 direct debit, though the business is told to ask for one (what Stripe
 does to the direct debit then is a sandbox check).
 
+#### What 6b built, part 2: recording and ticking off (13 Dec 2026)
+
+Migration `0074_payment_checks`. The three leftovers under "Also in this
+step".
+
+The choices made while building, each the cautious one:
+
+- **A small table, not two columns.** `payment_checks` holds what the
+  business said of a failed payment or a cut-off Stripe page: a plain
+  "Checked" (who, when), or the entry it made by hand for the payment.
+  The plan had "checked at and by whom" on `payments`; a Stripe page cut
+  off by the disconnect is not a payment yet needs the tick, and the tie
+  between a hand entry and its payment needs a home. Added to, never
+  changed.
+- **"Record this payment"** sits on the failed payment's own row on the
+  rental. For a debit it opens the rental's "Record a payment" with the
+  charges of that debit still owing already ticked; for a bond payment,
+  "Record bond received". The entry is tied to the payment under the
+  rental's lock, so a payment is recorded once. A reversed entry no
+  longer stands for it, so it can be recorded again (and comes back to
+  the list).
+- **"In Stripe: it shows as paid in my Stripe account"** is a third
+  choice of "How". The entry then keeps the payment's own method (direct
+  debit or card) and must be for exactly the payment's amount. It stays
+  the business's own entry: it can be reversed here, and nothing reads
+  it as money Stripe told us of.
+- **"Checked"** on Settings → Payments → Payments to check takes a row
+  off the list, off the rental's Bond card note and off the Renter's
+  page ("we could not confirm your bond payment"). It adds nothing to
+  the rental and has no un-tick. A payment recorded from its own row
+  leaves the list by itself. A plain "Record a payment" or "Record bond
+  received" that names no payment ticks nothing off.
+- **A cut-off Stripe page gets "Checked" only.** It has no payment of
+  ours to tie an entry to: the bond is recorded as bond received, then
+  the page is ticked off.
+- **25 to a page**, as every other list (the plan said "pages past
+  50"), with the shared Pager (new in packages/ui; the shared list uses
+  it too).
+- **"Taken back by the bank"**: a part left out because its charge's
+  earlier debit was lost in a dispute now says "An earlier debit for
+  this was taken back by the bank, so it is not debited again. If it is
+  still owing, collect it another way", never "Already paid".
+
+**Review (13 Dec 2026).** Deep review by three separate reviewers, each
+finding then checked by two independent checkers. No way for one
+business to reach another's records was found. Fixed, each with a test:
+
+- A debit we have no record of sending ("Not sent to Stripe") could be
+  recorded as found in Stripe, and Stripe's later news of the same debit
+  would then have counted its money twice. Such a debit is the one
+  failed payment that can still become a paid one, so it is never tied
+  to a hand entry: no button, refused by the app and by the database.
+- "Checked" could be pressed on a Stripe page the Renter could still pay
+  on (it lasts an hour). The row now says when it can be ticked off, and
+  the app refuses it until then.
+- A debit cancelled in Stripe ("nothing was taken") opened as "In
+  Stripe: it shows as paid", and its button never went away. Only a
+  payment cut off by the disconnect and not yet checked opens that way
+  or keeps its button with nothing owing.
+- "Payment recorded", and warnings such as "held twice, refund one",
+  vanished with the button as the page redrew. The pop-up and what it
+  said are now kept when the button goes.
+- The form opened at the whole debit even when part of its charge was
+  already paid; it opens at what is still owing. A bond form no longer
+  opens as "In Stripe" for an amount that is always refused.
+- A rent week with a later correction lost its button once the week's
+  first line was paid: the match is now by whole charge.
+- The database now ties an entry only in the transaction that writes
+  it, and the migration takes its locks at once, first.
+- Wording: what "Checked" asks (naming the car and Renter, and what to
+  do if it was paid); the list's instructions; the Bond card note points
+  to the payment's own row; the refund note shows only for money found
+  in Stripe; lines that were stale once a payment was recorded.
+
+Judged not defects by both checkers and left: the unique rules without
+the business's ID (IDs are unique by themselves), and filtering the
+database rule's look-ups by business (the links already do).
+
+Known limits, written in the launch checklist: "Checked" has no un-tick;
+a failure that needs checking but was not cut off by a disconnect (not
+matched, or cancelled in Stripe) is not on the Settings list; after a
+tick the keyboard's place falls to the top of the page (the new count is
+read out).
+
 ### 6c. The second try
 
 - **Which failures:** only `refer_to_customer` on a weekly or one-off
@@ -650,8 +734,10 @@ table lock, and is not merged while the nightly jobs run.
   functions and views that count "parts dealt with" count parts.
 - **6b.** `debit_failure_notices` (debit, reader, state, tries, sent
   at, wording version; unique per debit and reader).
-  `mandate_end_notices` (one per direct debit). `payments`: checked at
-  and by whom.
+  `mandate_end_notices` (one per direct debit). `payment_checks`
+  (migration 0074): what the business said of a failed payment or a
+  cut-off Stripe page, in place of "checked at and by whom" on
+  `payments` (see "What 6b built, part 2").
 - **6c.** `debit_retries` (the failed debit, kind, due day, what became
   of it, the debit it made; unique per failed debit and kind). The
   one-off notice rule accepts the failure email as a fresh notice. The

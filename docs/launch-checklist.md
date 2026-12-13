@@ -357,19 +357,19 @@ Left over from the fixes (10 Dec 2026):
 - [ ] A "not sent" debit is still not sent again automatically: slice 6 designs the "second attempt" rule once, for this and for bounced debits (leftover W3). Until then AGS is emailed and the business collects by hand.
 - [ ] A business whose nightly run broke with an error is not tried again that day (only one the run did not reach or finish is, including one that both failed in part and ran out of time). It is in the alert email and the next night's run does it. Decide with slice 6 whether the follow-up should also retry these.
 - [ ] The run does the businesses in the same order every night; rotate the order so the same ones are not always last when a run is cut short (from A-02).
-- [ ] A refused debit that Stripe later says was paid (W11) is an alert email only: the business records the payment by hand. Slice 6 should offer "record this payment" from the alert's debit.
+- [x] A refused debit that Stripe later says was paid (W11) is an alert email only: the business records the payment by hand. Slice 6 should offer "record this payment" from the alert's debit. Done 13 Dec 2026 (slice 6 step 6b part 2): "Record this payment" on the failed debit's own row, while a charge of it is still owing, with "In Stripe" for money found there. It is not offered from the alert email itself, which goes to AGS.
 - [ ] A week closed as "already paid" stays closed if that payment is later reversed (Abhi's choice, 10 Dec): the week is then collected by hand. Slice 6's arrears list must show it.
-- [ ] Settings → Payments "Payments to check" (debits and bond payments closed when Stripe was disconnected) has no way to tick an item off once the business has checked it, and shows the newest 50 only. Add a "Checked" tick (logged) with slice 6's failed-debit screens. Until then the rental's Bond card note and the line on the Renter's link page stay while bond is still to pay, and come back if the hand entry is reversed or the bond is raised: the tick must end both (review B-3 of docs/plans/bond-at-stripe-disconnect.md).
-- [ ] A bond payment closed when Stripe was disconnected that the business finds was paid is recorded as a plain hand entry (bank transfer or cash), not linked to the Stripe payment and not under its own method (card or bank debit). Slice 6's "record this payment" must cover bond payments as well as debits, link the entry to the closed payment, and take the item off "Payments to check".
+- [x] Settings → Payments "Payments to check" (debits and bond payments closed when Stripe was disconnected) has no way to tick an item off once the business has checked it, and shows the newest 50 only. Add a "Checked" tick (logged) with slice 6's failed-debit screens. Until then the rental's Bond card note and the line on the Renter's link page stay while bond is still to pay, and come back if the hand entry is reversed or the bond is raised: the tick must end both (review B-3 of docs/plans/bond-at-stripe-disconnect.md). Done 13 Dec 2026 (slice 6 step 6b part 2): "Checked" (who and when, logged) ends both, and the list is paged 25 at a time.
+- [x] A bond payment closed when Stripe was disconnected that the business finds was paid is recorded as a plain hand entry (bank transfer or cash), not linked to the Stripe payment and not under its own method (card or bank debit). Slice 6's "record this payment" must cover bond payments as well as debits, link the entry to the closed payment, and take the item off "Payments to check". Done 13 Dec 2026 (slice 6 step 6b part 2): "Record this payment" on the bond payment's own row, with "In Stripe" keeping its method.
 - [ ] The Operator help text and terms must say that after a Stripe disconnect the business checks each listed debit and bond payment in Stripe (docs/legal-notes.md).
 - [ ] A bond never confirmed after a Stripe disconnect on a booking that is then cancelled or closed shows only on that rental and in Settings → Payments. Slice 6's dashboard and arrears lists should show it as something to check (and refund in Stripe if it was paid).
 - [ ] When "connect a different Stripe account" is built: a rental with a bond never confirmed after the disconnect must not be offered Stripe's bond page again until the business has cleared it ("Checked", or recorded), or the Renter could pay the bond twice.
-- [ ] A bond the business found paid at Stripe and recorded by hand, then refunds in Stripe: after a disconnect Stripe tells us nothing, so the hand entry must be corrected by hand. Slice 6's "record this payment" link should say so on the entry.
+- [x] A bond the business found paid at Stripe and recorded by hand, then refunds in Stripe: after a disconnect Stripe tells us nothing, so the hand entry must be corrected by hand. Slice 6's "record this payment" link should say so on the entry. Done 13 Dec 2026 (slice 6 step 6b part 2): the payment's row says so once it is recorded as found in Stripe.
 - [ ] The job runs table is never cleaned up (a few rows a day, no personal information). Add it to the retention job with a period agreed for the other system records.
 - [ ] The file clean-up job sends no email of its own when one of its steps fails (the run is left "not finished", so the next morning's check tells AGS); it also has its own copy of the "run one step inside the time budget" code. Move it onto the shared run helper so it alerts at once like the others.
 - [ ] A debit's parts ("taken", "not debited", why) are written with the debit's own activity log entry, not one entry each. Decide in the A-07 logging slice whether each part needs its own.
 - [x] **Bond on its way when Stripe is disconnected (Medium; found in the review of part 4, there before it).** Fixed 11 Dec 2026 (docs/plans/bond-at-stripe-disconnect.md, approved by Abhi): bond payments and bond pages still unfinished at the disconnect are closed, the business is told to check each in Stripe, and the bond can be recorded by hand.
-- [ ] Stripe's "paid" news for a debit landing in the same moment as the disconnect: the debit is closed as "to check" and AGS is emailed, but no payment line is written (alert only, as W11). Slice 6's "record this payment" from the debit should cover both and link the hand record to the debit, so nothing is counted twice once a business can connect a different account. Also save Stripe's ID on a debit closed in that moment, so it can be found in Stripe.
+- [ ] Stripe's "paid" news for a debit landing in the same moment as the disconnect: the debit is closed as "to check" and AGS is emailed, but no payment line is written (alert only, as W11). "Record this payment" from the debit now covers it and ties the hand record to the debit (13 Dec 2026, slice 6 step 6b part 2). Still to do: save Stripe's ID on a debit closed in that moment, so it can be found in Stripe; and when a business can connect a different account, make sure news from the new account can never be matched to a debit of the old one that was recorded by hand.
 - [ ] Slice 6 must never send again, chase or add a fee for a debit closed as "Stripe was disconnected" or "Needs checking in Stripe": the bank may have paid it. Only "not sent" is safe to send again.
 - [ ] If the run records cannot be read, the follow-up looks at every business (safe) but only a log line says so, and the daily check itself has no one checking it. The outside heartbeat monitor (below) covers both.
 - [ ] Closing a disconnected account's debits does not watch the run's clock, and runs inside the answer to Stripe's message. For a very large business, check it fits the time limit; debits closed before a cut-off would miss their alert email.
@@ -633,6 +633,49 @@ Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
       email the business's failure email falls back to, and who a link
       the app makes itself is recorded as made by (today the first User
       made who is not archived).
+
+## Slice 6 step 6b, part 2: recording and ticking off (13 Dec 2026)
+
+Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
+6b built, part 2"; docs/legal-notes.md, "Slice 6 step 6b, part 2").
+
+- [ ] The Operator terms and help text say that "Checked" and "In
+      Stripe: it shows as paid" are the business's own statements, made
+      after looking in its Stripe account, which the app cannot verify
+      once Stripe is disconnected.
+- [ ] To decide: "Checked" has no un-tick. A row ticked by mistake is
+      put right on the rental (record the payment there); it does not
+      come back to the list.
+- [ ] A plain "Record a payment" or "Record bond received" that names no
+      payment ticks nothing off "Payments to check": the business
+      presses "Checked" as well. Said on the list; say it in the help
+      text too.
+- [ ] A failure that needs checking in Stripe but was not cut off by a
+      disconnect (not matched to our record, or cancelled in Stripe) is
+      shown on its rental and in Needs attention, not on Settings →
+      Payments, and has no "Checked". Decide with step 6e whether the
+      Owing list should carry them.
+- [ ] A debit marked "Not sent to Stripe" has no "Record this payment"
+      (Stripe may still report it paid, and that is recorded by
+      itself). Money for its charge that came another way is entered
+      with the plain "Record a payment".
+- [ ] After "Checked" the keyboard's place falls to the top of the page
+      (the row and its button have gone); the new count is read out.
+      Same after "Record this payment": the place moves to what the
+      form said. Look at a better landing place with the accessibility
+      pass before launch.
+- [ ] The same loss of a pop-up's closing message as its button goes
+      was there before this part and is not fixed for: a bond entry's
+      "Correct", "Record bond received" once the bond is full (which
+      can lose a "held twice" warning), "Reverse" on a money line, and
+      "Pause automatic debits". Give them the same keep-the-pop-up
+      treatment (`isTriggerHidden` on the shared pop-up form).
+- [ ] Settings → Payments' JavaScript download limit was raised from
+      350 KB to 395 KB (358 KB measured) for the confirm box and pager.
+- [ ] Database update 0074 takes brief locks on the payments, ledger,
+      bond, rentals and Stripe pages tables while it adds its links
+      (10-second limit, then it gives up and is run again). Not merged
+      while the nightly jobs run.
 
 ## Documents
 

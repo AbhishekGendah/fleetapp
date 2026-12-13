@@ -1873,6 +1873,45 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     badge "Cancelled by the bank" shows even when Stripe or a failed
     set-up check ended the direct debit; `attention-row.tsx` keys line
     parts by their text.
+- **Slice 6 step 6b, part 2: recording and ticking off a failed payment
+  (13 Dec; Abhi's go-ahead 13 Dec).** On the working branch
+  `ccr-46704b59-jjyhfo`, not main yet.
+  - Plan and what was built: docs/plans/phase-4-slice-6.md ("What 6b
+    built, part 2"). Database update `0074_payment_checks` (not applied
+    anywhere until merged to main).
+  - "Record this payment" beside a failed or closed debit or bond
+    payment on the rental's Money tab: opens the usual form with that
+    debit's charges still owing already ticked, ties the entry to the
+    payment (recorded once), and offers "In Stripe: it shows as paid in
+    my Stripe account", which keeps the payment's own method and
+    amount. The row then says who recorded it and when.
+  - Settings → Payments → "Payments to check": each row has "Checked"
+    (asks first; who and when are kept; no un-tick), the list is paged
+    25 at a time, and a row recorded from its rental leaves by itself. A
+    Stripe page the Renter can still pay on says when it can be ticked
+    off.
+  - A part left out because its charge's earlier debit was taken back
+    by the bank says so, not "Already paid".
+  - Changed from the plan, to tell Abhi: a small table instead of two
+    columns on payments; 25 to a page, not 50; a cut-off Stripe page
+    gets "Checked" only (its bond is recorded as bond received first);
+    a debit "Not sent to Stripe" has no "Record this payment".
+  - Review: three reviewers, every finding checked by two independent
+    checkers. No way between businesses found. The findings confirmed
+    are fixed with tests (the list is in the plan): chiefly a "not
+    sent" debit that could have been counted twice, "Checked" on a
+    Stripe page still payable, and the saved message vanishing.
+  - Legal: docs/legal-notes.md ("Slice 6 step 6b, part 2"): "Checked"
+    and "In Stripe" are the business's own statements the app cannot
+    verify; for the Operator terms and help text.
+  - Test checklist: new rows O-617 to O-626; O-578, O-580, O-581, O-584
+    and O-585 changed and set back to "Not tested".
+  - Settings → Payments' JavaScript download limit raised from 350 KB
+    to 395 KB on purpose (358 KB measured).
+  - Code smells flagged, not fixed: other pop-ups lose their closing
+    message when their button goes (a bond entry's "Correct", "Record
+    bond received" once the bond is full, "Reverse", "Pause automatic
+    debits"); on docs/launch-checklist.md.
 
 ## Next
 
@@ -1880,11 +1919,10 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
 slice 5 (weekly debits) is live; next slice 6 (failed payments and
 money owing), approved 13 Dec and built in six steps
 (docs/plans/phase-4-slice-6.md): **step 6a (foundations) is built and on
-main (13 Dec). Step 6b part 1 (telling people) is built and reviewed on
-the working branch (13 Dec), waiting for Abhi's say-so to merge. Next:
-step 6b part 2 (database update 0074): "Record this payment" from a
-failed or closed debit, the "Checked" tick and paging on Payments to
-check, and "Taken back by the bank".**
+main (13 Dec). Step 6b (telling people; recording and ticking off) is
+built and reviewed on the working branch (13 Dec), waiting for Abhi's
+say-so to merge (database updates 0073 and 0074). Next: step 6c (the
+second try).**
 Then 7 (closing a rental: bond refund, closing statement) and 8
 (profit per car, money on the dashboard), whose plans (5 Nov) still
 need refreshing and his approval; each now lists where it no longer
@@ -1998,9 +2036,15 @@ generator needs Abhi's say-so.
 
 ## Open items
 
+- **Slice 6 step 6b, part 2 (built 13 Dec, on the working branch).**
+  **For Abhi:** after the merge, try O-617 to O-626 and the changed rows
+  O-578, O-580, O-581, O-584 and O-585. Decide later (launch checklist): whether "Checked" needs an
+  un-tick; whether failures that need checking but were not cut off by
+  a disconnect belong on a list.
+
 - **Slice 6 step 6b, part 1 (built 13 Dec, on the working branch).**
-  **For Abhi:** (1) say whether to merge it into main (that applies
-  database update 0073 to the dev database). (2) In the dev Stripe
+  **For Abhi:** (1) say whether to merge the working branch into main
+  (that applies database updates 0073 and 0074 to the dev database). (2) In the dev Stripe
   account, add `payment_intent.canceled` to the events the app is sent
   (one step at a time, when he is ready; again for live at launch).
   (3) Try O-608 to O-616 and the changed rows O-557 and O-591; the

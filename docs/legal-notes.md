@@ -1853,3 +1853,45 @@ until Postmark is switched on at launch (docs/launch-checklist.md).
 - **Renters who share an email address** (a couple, a family business)
   each get their own email at that address; nothing in one names the
   other.
+
+## Slice 6 step 6b, part 2: recording and ticking off a failed payment (13 Dec 2026, built)
+
+Plan and choices: docs/plans/phase-4-slice-6.md ("What 6b built, part
+2"). Nothing here sends anything to a Renter.
+
+- **"Checked" is the business's own statement (Australian Consumer Law
+  s 18; APP 10).** After a disconnect the app cannot see the business's
+  Stripe account, so it cannot verify a tick. A wrong tick ends the
+  Renter's "we could not confirm your bond payment" line and leaves the
+  charge showing as owing, so a Renter who did pay could be chased. The
+  question asked before the tick says it takes the row off for good,
+  adds nothing to the rental, and what to do if it was paid. There is no
+  un-tick (launch checklist). The Operator terms and help text must say
+  the tick is the business's statement that it looked in Stripe.
+- **A Stripe page the Renter can still pay on** cannot be ticked off
+  until its hour at Stripe is over, so a tick is never said of a page
+  that may yet be paid.
+- **"In Stripe" is also the business's statement.** The entry keeps the
+  payment's own method, so the Renter's receipt and statement say
+  "Direct debit" or "Card" for money the business says it found in
+  Stripe. It is recorded for exactly the payment's amount, by a named
+  person, logged, and can be reversed. Where Stripe is disconnected, a
+  refund made in Stripe later will not show in the app; the row says so
+  and tells the business to correct the entry by hand.
+- **Counted once (accuracy of the Renter's account).** A payment is
+  tied to one standing entry, under the rental's lock and by the
+  database. A debit that Stripe may still report as paid ("Not sent to
+  Stripe") can never be tied to a hand entry, so its money is never on
+  the ledger twice.
+- **What is kept (APP 11, rule 7).** `payment_checks` keeps which
+  payment or Stripe page, which rental, which entry, who and when. The
+  activity log keeps our own record IDs, the amount and what it was for.
+  No bank details, no names. The rental's page shows the User's name
+  beside "Checked" and "Recorded by hand" to the same business only
+  (row-level security; the admin app has no access).
+- **Records.** Rows are added to, never changed or removed, and are
+  kept with the ledger (7 years).
+- **Sent overseas (APP 8).** Nothing new: no new recipient and nothing
+  new sent to an existing one.
+- **Spam Act, a third party's terms.** No message is sent; nothing new
+  is asked of Stripe.
