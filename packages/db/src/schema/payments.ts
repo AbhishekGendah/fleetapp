@@ -299,6 +299,8 @@ export const stripeCheckouts = pgTable(
       .on(table.operatorId, table.rentalId)
       .where(sql`${table.status} = 'open' and ${table.purpose} = 'bond'`),
     index("stripe_checkouts_rental_idx").on(table.operatorId, table.rentalId),
+    // Lets what the business said of a cut-off page name the page and its rental together.
+    unique("stripe_checkouts_id_rental_unique").on(table.id, table.operatorId, table.rentalId),
     check(
       "stripe_checkouts_amount",
       sql`(${table.purpose} = 'bond') = (${table.amountCents} is not null)

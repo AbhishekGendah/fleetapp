@@ -124,6 +124,8 @@ const ACTIVITY_ACTION_LABELS = {
   [ACTIVITY_ACTIONS.debitsResumed]: "automatic debits resumed",
   [ACTIVITY_ACTIONS.leftOutOfDebit]: "left out of its debit: nothing left to take for it",
   [ACTIVITY_ACTIONS.noticeGiven]: "invoice emailed: debit date set",
+  [ACTIVITY_ACTIONS.recordedByHand]: "recorded by hand",
+  [ACTIVITY_ACTIONS.markedChecked]: "marked as checked in Stripe",
   [ACTIVITY_ACTIONS.codeSent]: "code emailed",
   [ACTIVITY_ACTIONS.phoneVerified]: "opened on a new phone",
   [ACTIVITY_ACTIONS.locked]: "locked after too many wrong codes",

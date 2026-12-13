@@ -157,6 +157,12 @@ export const ACTIVITY_ACTIONS = {
    * set (docs/plans/one-off-charge-notice.md).
    */
   noticeGiven: "notice_given",
+  /**
+   * A failed payment the business recorded by hand, or said it had checked
+   * in Stripe (docs/plans/phase-4-slice-6.md, step 6b part 2).
+   */
+  recordedByHand: "recorded_by_hand",
+  markedChecked: "marked_checked",
   /** A one-time code emailed for a Renter link. */
   codeSent: "code_sent",
   /** A right code typed on a phone the link had not seen, which is now remembered. */

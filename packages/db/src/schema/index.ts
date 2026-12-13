@@ -33,4 +33,5 @@ export * from "./ledger";
 export * from "./payments";
 export * from "./debits";
 export * from "./failure-notices";
+export * from "./payment-checks";
 export * from "./job-runs";
