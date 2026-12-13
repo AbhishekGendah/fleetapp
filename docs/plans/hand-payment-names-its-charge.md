@@ -768,9 +768,13 @@ run and Overdue's "booked debits" read it from). No database update.
 
 - With no lost dispute standing, the two readings are the same sums, so
   nothing changes for any rental that has never lost a dispute.
-- After a lost dispute it can only make a debit smaller, never larger,
-  and never makes one where there was none. The disputed charge itself
-  is still not debited again (as before).
+- After a lost dispute the rule can only make a debit smaller than the
+  debit run's own reading would have made it, never larger, and never
+  makes one where that reading made none. The disputed charge itself is
+  still not debited again (as before). (A dispute itself can still lead
+  to a debit that would not otherwise be made: cash with nothing ticked
+  goes to the taken-back debt first in both readings, so a later charge
+  stays owing and is debited. That is the list and the debit agreeing.)
 - It closes the case above and the other "Known and left" cases where
   the debit run reads more on a charge than the screens do, for ticked
   and unticked money alike. The promise is simple: **a debit never
@@ -779,10 +783,18 @@ run and Overdue's "booked debits" read it from). No database update.
   wrong charge's name is not collected automatically. It stays owing on
   the line the screens show it on (the taken-back week), in Overdue,
   collected by hand until slice 6's arrears list, exactly as taken-back
-  money is. A debit recorded but not yet sent is dropped if the lesser
-  reading no longer covers it. A part left out because nothing showed
-  as owing on its charge is left out for good, as any part is today.
-  All on docs/launch-checklist.md for slice 6.
+  money is. A debit recorded that never reached the bank is dropped if
+  the lesser reading no longer covers it (its amount cannot be changed):
+  nothing is then debited for that charge, what the list still shows on
+  it is collected by hand, and it reads as overdue at once. A debit the
+  bank already has is kept, as any debit on its way is, even if the
+  list has since fallen below it, so the promise holds at the moment a
+  debit is made. A part left out because nothing showed as owing on its
+  charge is left out for good, as any part is today; so is a part of a
+  charge whose earlier debit was taken back, which the debit run's own
+  reading alone has as nothing owing while the list shows the charge
+  owing (older than this change). All on docs/launch-checklist.md for
+  slice 6.
 - Tests: the three pinned cases now check that nothing is taken; five
   plain cases of the rule (no dispute, the disputed charge, each reading
   the lesser in turn, a dispute won); the round-three case end to end

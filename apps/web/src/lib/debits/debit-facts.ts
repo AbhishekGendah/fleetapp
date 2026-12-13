@@ -423,9 +423,10 @@ function owingOfChargeIn(
  * sums. After one they can differ: the run's reading keeps a taken-back
  * charge from being debited again, and the standing one keeps any other
  * charge from being debited for more than the business is shown as owing
- * on it (docs/plans/hand-payment-names-its-charge.md, "Proposed after round
- * three"; approved 13 Dec 2026). So a dispute can only ever make a debit
- * smaller.
+ * on it (docs/plans/hand-payment-names-its-charge.md, "The debit run takes
+ * no more than the list shows"; approved 13 Dec 2026). So the standing
+ * reading can only make a debit smaller than the run's own reading would,
+ * never larger.
  */
 export function chargeRoomOf(facts: RentalDebitFacts): (ledgerLineId: string) => ChargeRoom {
   const pendingByCharge = pendingCentsByCharge(facts.parts);

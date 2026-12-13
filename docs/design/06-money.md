@@ -104,10 +104,14 @@ badge on a Renter, "days late"), built 11 Dec 2026
   owing again from their own dates (so usually overdue at once, counted
   from the charge's date, not from the day the bank took the money), for
   Overdue and "Owing since". Winning the dispute undoes this. The debit
-  run is not changed by a dispute: it never asks again for a week or a
-  part it has already dealt with. A refund the business itself makes in
-  Stripe is different: it is owed from the day of the refund, like money
-  handed back.
+  run never asks again for a week or a part it has already dealt with.
+  What a dispute can change is the size of a later debit: for every
+  charge a debit takes the lesser of the two readings (see "A debit
+  never takes more for a charge" below), so after a dispute a debit can
+  be smaller than it would have been, or be made where cash with nothing
+  ticked went to the taken-back debt first. A refund the business
+  itself makes in Stripe is different: it is owed from the day of the
+  refund, like money handed back.
 - Money paid by hand with nothing ticked pays the oldest charge first,
   even when that charge is being paid off by booked debits. So a new
   invoice paid in cash while an older split is still running pays down
@@ -180,7 +184,8 @@ business says otherwise.
   for no more than that debit had collected for that charge: a ticked
   toll takes none of what is owed for the week the same debit had paid.
 - **A debit never takes more for a charge than the business is shown
-  as owing on it** (approved by Abhi and built 13 Dec 2026). After a
+  as owing on it, at the moment the debit is made** (approved by Abhi
+  and built 13 Dec 2026). After a
   lost dispute the two readings can still count cash with nothing
   ticked against different lines of the same debt (the taken-back week
   re-priced afterwards, a charge entered later with an earlier date or
@@ -194,9 +199,18 @@ business says otherwise.
   debit taken back the two are the same sums, so nothing changes. What
   is so left undebited stays owing on the line the business is shown,
   in Overdue, and is collected by hand until slice 6's arrears list. A
-  debit recorded but not yet sent is dropped if the lesser reading no
-  longer covers it. Overdue's "booked" money reads the same room, so it
-  never counts on a debit for more than will be taken.
+  debit recorded that never reached the bank is dropped if the lesser
+  reading no longer covers it: its amount cannot be changed, so nothing
+  is taken for that charge by debit, the part the list still shows is
+  collected by hand, and the charge reads as overdue at once (a debit
+  of ours that was not sent counts as failed). A debit the bank already
+  has is kept, like any debit on its way, even if the list has since
+  fallen below it; the list shows it as on its way. A part of a charge
+  whose earlier debit was taken back is still left out as "nothing
+  owing" in the debit run's own reading while the list shows the charge
+  owing (the taken-back part is not debited again). Overdue's "booked"
+  money reads the same room, so it never counts on a debit for more
+  than will be taken.
 - The reader relies on a rent week being debited once (it is:
   `reserveWeeklyDebit`). A second debit on a week whose first was taken
   back would need the order of the rule above looked at again.
