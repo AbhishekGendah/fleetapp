@@ -1,8 +1,13 @@
 import type { RenterNoticeStanding } from "@fleetapp/core";
 import type { AnyDatabase } from "@fleetapp/db/client";
-import { debitFailureNotices, mandateEndNotices, renters } from "@fleetapp/db/schema";
+import {
+  debitFailureNotices,
+  mandateEndNotices,
+  paymentMandates,
+  renters,
+} from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 
 /**
  * What a rental's Renter has been told about payments not paid, for the
@@ -12,7 +17,7 @@ import { and, desc, eq } from "drizzle-orm";
 export interface RenterTold {
   /** By failed payment (a debit or a bond payment); none for one the Renter is not told of. */
   byPayment: ReadonlyMap<string, RenterNoticeStanding>;
-  /** About their direct debit ending, the latest time it did; none if they were not to be told. */
+  /** About the end of their latest direct debit; none if they were not to be told of that one. */
   directDebitEnd: RenterNoticeStanding | null;
   /** The Renter's phone (a business's contact's), for the business to call them. */
   phone: string | null;
@@ -37,19 +42,33 @@ export async function loadRenterTold(
           eq(debitFailureNotices.rentalId, rental.id),
           eq(debitFailureNotices.reader, "renter"),
         ),
-      );
-    const [directDebitEnd] = await tx
-      .select({ state: mandateEndNotices.state, sentAt: mandateEndNotices.sentAt })
-      .from(mandateEndNotices)
+      )
+      // A payment's latest notice wins, should it ever have two.
+      .orderBy(asc(debitFailureNotices.createdAt), asc(debitFailureNotices.id));
+    // The direct debit the page shows as ended is the Renter's latest: an older one's notice says nothing of it.
+    const [latestMandate] = await tx
+      .select({ id: paymentMandates.id })
+      .from(paymentMandates)
       .where(
         and(
-          eq(mandateEndNotices.operatorId, operatorId),
-          eq(mandateEndNotices.renterId, rental.renterId),
-          eq(mandateEndNotices.reader, "renter"),
+          eq(paymentMandates.operatorId, operatorId),
+          eq(paymentMandates.renterId, rental.renterId),
         ),
       )
-      .orderBy(desc(mandateEndNotices.createdAt), desc(mandateEndNotices.id))
+      .orderBy(desc(paymentMandates.createdAt), desc(paymentMandates.id))
       .limit(1);
+    const [directDebitEnd] = latestMandate
+      ? await tx
+          .select({ state: mandateEndNotices.state, sentAt: mandateEndNotices.sentAt })
+          .from(mandateEndNotices)
+          .where(
+            and(
+              eq(mandateEndNotices.operatorId, operatorId),
+              eq(mandateEndNotices.mandateId, latestMandate.id),
+              eq(mandateEndNotices.reader, "renter"),
+            ),
+          )
+      : [];
     const [renter] = await tx
       .select({ phone: renters.phone })
       .from(renters)

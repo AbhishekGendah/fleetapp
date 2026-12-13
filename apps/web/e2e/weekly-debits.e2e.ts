@@ -75,7 +75,7 @@ test.describe.serial("weekly debits on the rental page", () => {
       .getByRole("listitem")
       .filter({ hasText: "The Renter's bank did not pay it" });
     await expect(bounced).toContainText("No automatic second try");
-    await expect(bounced).toContainText(/The Renter was emailed on \w{3} \d{1,2} \w{3}/);
+    await expect(bounced).toContainText(/An email was sent to the Renter on \w{3} \d{1,2} \w{3}/);
     const overLimit = debits.getByRole("listitem").filter({ hasText: "Over your Stripe" });
     await expect(overLimit).toContainText("The Renter is not emailed about this one");
     // SMS waits for a provider, so the Renter's phone is here to call.

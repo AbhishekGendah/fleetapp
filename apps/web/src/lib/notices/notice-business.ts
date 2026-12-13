@@ -2,7 +2,7 @@ import { operatorDisplayName, todayInTimeZone } from "@fleetapp/core";
 import { operators, users } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import type { EmailSender } from "@fleetapp/email";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 
 import {
   isStripeOfferedToRenters,
@@ -46,7 +46,8 @@ export interface NoticeBusiness {
 
 /**
  * The business as its failure emails need it; null for one that is gone
- * (archived), whose notices are left to lapse.
+ * (archived), whose notices are left as they stand: the job no longer
+ * visits it (`app.operators_with_notices_waiting`).
  */
 export async function loadNoticeBusiness(
   deps: NoticeDependencies,
@@ -64,11 +65,11 @@ export async function loadNoticeBusiness(
       })
       .from(operators)
       .where(eq(operators.id, operatorId));
-    // One User per business today; the first made is the owner if more are added later.
+    // One User per business today; the first made still with it is the owner if more are added later.
     const [user] = await tx
       .select({ id: users.id, email: users.email })
       .from(users)
-      .where(eq(users.operatorId, operatorId))
+      .where(and(eq(users.operatorId, operatorId), isNull(users.archivedAt)))
       .orderBy(asc(users.createdAt), asc(users.id))
       .limit(1);
     return operator ? { operator, user } : null;

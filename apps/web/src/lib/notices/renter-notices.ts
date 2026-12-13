@@ -1,8 +1,9 @@
 import {
-  debitFailureRule,
   describeErrorForLog,
+  directDebitState,
   formatCents,
   formatLinkExpiryInTimeZone,
+  hasFailureEndedDirectDebit,
   HELD_STATE_OF_LIMIT,
   isDirectDebitInHand,
   isMandateEndSettled,
@@ -19,8 +20,12 @@ import { renderPaymentNotPaidEmail, type EmailMessage } from "@fleetapp/email";
 
 import { lockPaymentRental } from "../bonds/bond-records";
 import { hasFailedDebitStillOwing, selectRentalDebitFacts } from "../debits/debit-facts";
-import { issuePaymentsLinkBySystem } from "../payments/payments-links";
-import { rentalPaymentsIn } from "../payments/renter-payment-records";
+import {
+  cancelPaymentsLinkBySystem,
+  issuePaymentsLinkBySystem,
+  type SystemPaymentsLink,
+} from "../payments/payments-links";
+import { rentalPaymentsIn, selectMandates } from "../payments/renter-payment-records";
 import { renterLinkUrl } from "../renter-links/details-links";
 import type { NoticeBusiness, NoticeDependencies, NoticeSendCount } from "./notice-business";
 import {
@@ -53,10 +58,14 @@ export interface RenterNoticeFacts {
   failures: readonly RenterFailureNotice[];
   mandateEnds: readonly WaitingMandateEndNotice[];
   party: Pick<NoticeParty, "renterEmail" | "isRenterArchived" | "isPaused">;
-  /** The Renter has a direct debit working, or a new one being checked. */
-  hasDirectDebitNow: boolean;
+  /** The Renter's direct debits working, or new and being checked. */
+  directDebitsInHand: readonly string[];
   /** When this rental's Renter was already emailed about a failure. */
   sentAts: readonly Date[];
+  /** A Renter may be emailed at this moment (`isRenterEmailHour`). */
+  isEmailHour: boolean;
+  /** The business has a phone or an email on file for a Renter to answer to. */
+  canBusinessBeReached: boolean;
 }
 
 /** What becomes of a rental's waiting Renter notices this run; any not named stay waiting. */
@@ -67,31 +76,8 @@ export interface RenterNoticePlan {
 
 type Verdict = SettledState | "send" | "wait";
 
-/** What the notice itself says: nothing left to tell, or already told elsewhere. */
-function ownVerdict(
-  notice: RenterFailureNotice | WaitingMandateEndNotice,
-  facts: RenterNoticeFacts,
-): SettledState | null {
-  if (notice.kind === "failure") {
-    return notice.payment.status === "failed" && notice.isStillOwing ? null : "withdrawn";
-  }
-  if (facts.hasDirectDebitNow) {
-    return "withdrawn";
-  }
-  return notice.isCovered ? "covered" : null;
-}
-
-function verdictOf(
-  notice: RenterFailureNotice | WaitingMandateEndNotice,
-  facts: RenterNoticeFacts,
-): Verdict {
-  if (isNoticeBeingSent(notice.lastTriedAt, facts.now)) {
-    return "wait";
-  }
-  const own = ownVerdict(notice, facts);
-  if (own !== null) {
-    return own;
-  }
+/** Whether the rental's Renter can be emailed at all, whatever the notice says. */
+function reachVerdict(notice: { createdAt: Date }, facts: RenterNoticeFacts): Verdict {
   if (isNoticeGivenUp(notice.createdAt, facts.now)) {
     return "gave_up";
   }
@@ -104,26 +90,102 @@ function verdictOf(
   if (!facts.party.renterEmail) {
     return "no_address";
   }
-  return notice.kind === "mandate_end" && !isMandateEndSettled(notice.createdAt, facts.now)
-    ? "wait"
-    : "send";
+  return facts.canBusinessBeReached ? "send" : "no_contact";
+}
+
+/**
+ * A failed payment's notice: withdrawn once it no longer tells the truth
+ * (the payment is no longer failed, failed again for another reason that
+ * has a notice of its own, or nothing is owing for it any more).
+ */
+function failureVerdict(notice: RenterFailureNotice, facts: RenterNoticeFacts): Verdict {
+  if (isNoticeBeingSent(notice.lastTriedAt, facts.now)) {
+    return "wait";
+  }
+  const { payment } = notice;
+  const isStillTrue =
+    payment.status === "failed" &&
+    payment.failureCode === notice.failureCode &&
+    notice.isStillOwing;
+  return isStillTrue ? reachVerdict(notice, facts) : "withdrawn";
+}
+
+/**
+ * A direct debit's own "ended" notice. Withdrawn when the Renter already
+ * has another, or it ended with a failure about the account holder.
+ * Covered only by a failed debit's notice that was sent; with one going in
+ * this email it goes too, and while one is still to be decided it waits,
+ * so the Renter is never left untold because that notice came to nothing.
+ */
+function mandateEndVerdict(
+  notice: WaitingMandateEndNotice,
+  facts: RenterNoticeFacts,
+  failureVerdicts: ReadonlyMap<string, Verdict>,
+): Verdict {
+  if (isNoticeBeingSent(notice.lastTriedAt, facts.now)) {
+    return "wait";
+  }
+  if (facts.directDebitsInHand.length > 0 || notice.isAboutAccountHolder) {
+    return "withdrawn";
+  }
+  if (notice.covering === "sent") {
+    return "covered";
+  }
+  const ofThisRental = facts.failures
+    .filter(
+      (failure) =>
+        failure.payment.mandateId === notice.mandateId &&
+        hasFailureEndedDirectDebit(failure.payment),
+    )
+    .map((failure) => failureVerdicts.get(failure.id));
+  if (ofThisRental.includes("send")) {
+    return "send";
+  }
+  // One of another rental's is decided when that rental is: the next run sees how it ended.
+  if (
+    ofThisRental.includes("wait") ||
+    (ofThisRental.length === 0 && notice.covering === "waiting")
+  ) {
+    return "wait";
+  }
+  const reach = reachVerdict(notice, facts);
+  return reach === "send" && !isMandateEndSettled(notice.createdAt, facts.now) ? "wait" : reach;
 }
 
 /**
  * Decides each of a rental's waiting Renter notices (step 6b, "The
- * Renter"): withdrawn when nothing is left to tell, covered when a failed
- * debit's notice already says the direct debit ended, given up after three
- * days, held while debits are paused or once the Renter has had the most
- * emails allowed, and otherwise sent together as one email.
+ * Renter"): withdrawn when no longer needed, covered when a failed debit's
+ * email already said the direct debit ended, given up after three days,
+ * held while debits are paused, when there is nobody to email or to answer
+ * to, or once the Renter has had the most emails allowed, and otherwise
+ * sent together as one email. All of that at any hour, so the business is
+ * never told "will be emailed" of one that never will be; the email itself
+ * and the limits wait for the hours a Renter may be emailed.
  */
 export function planRenterNotices(facts: RenterNoticeFacts): RenterNoticePlan {
-  const verdicts = [...facts.failures, ...facts.mandateEnds].map((notice) => ({
-    notice,
-    verdict: verdictOf(notice, facts),
-  }));
+  const failureVerdicts = new Map(
+    facts.failures.map((notice) => [notice.id, failureVerdict(notice, facts)]),
+  );
+  const verdicts = [
+    ...facts.failures.map((notice) => ({
+      notice,
+      verdict: failureVerdicts.get(notice.id) ?? "wait",
+    })),
+    ...facts.mandateEnds.map((notice) => ({
+      notice,
+      verdict: mandateEndVerdict(notice, facts, failureVerdicts),
+    })),
+  ];
   const limit = renterEmailLimitReached(facts.sentAts, facts.now);
-  const stateOf = (verdict: Verdict): Verdict =>
-    verdict === "send" && limit !== null ? HELD_STATE_OF_LIMIT[limit] : verdict;
+  const stateOf = (verdict: Verdict): Verdict => {
+    if (verdict !== "send") {
+      return verdict;
+    }
+    if (!facts.isEmailHour) {
+      return "wait";
+    }
+    return limit === null ? "send" : HELD_STATE_OF_LIMIT[limit];
+  };
   const settled = new Map<SettledState, NoticeRef[]>();
   const toSend: RenterNoticePlan["toSend"] = { failures: [], mandateEnds: [] };
   for (const { notice, verdict } of verdicts) {
@@ -142,19 +204,22 @@ export function planRenterNotices(facts: RenterNoticeFacts): RenterNoticePlan {
   return { settled: [...settled].map(([state, notices]) => ({ state, notices })), toSend };
 }
 
-/** An email made and its notices claimed, ready to send once its step is saved. */
+/** An email made and its notices taken, ready to send once its step is saved. */
 interface PreparedRenterEmail {
   message: EmailMessage;
   notices: NoticeRef[];
+  /** The payments link made to go in it, to cancel if the email does not go. */
+  link: SystemPaymentsLink | null;
 }
 
 /** The rental's waiting notices and what decides them, read under its lock. */
 async function readRenterNoticeFacts(
   tx: AnyTransaction,
-  operatorId: string,
+  business: NoticeBusiness,
   rental: { id: string; renterId: string; bondCents: number },
   now: Date,
 ): Promise<(RenterNoticeFacts & { party: NoticeParty }) | null> {
+  const { operatorId } = business;
   const scope = { rentalId: rental.id };
   const failures = await selectWaitingFailureNotices(tx, operatorId, "renter", scope);
   const mandateEnds = await selectWaitingMandateEndNotices(tx, operatorId, "renter", scope);
@@ -164,6 +229,7 @@ async function readRenterNoticeFacts(
   }
   const due = await rentalPaymentsIn(tx, operatorId, rental);
   const debitFacts = await selectRentalDebitFacts(tx, operatorId, rental.id);
+  const mandates = await selectMandates(tx, operatorId, rental.renterId);
   return {
     now,
     failures: failures.map((notice) => ({
@@ -175,9 +241,38 @@ async function readRenterNoticeFacts(
     })),
     mandateEnds,
     party,
-    hasDirectDebitNow: isDirectDebitInHand(due.directDebit),
+    directDebitsInHand: mandates
+      .filter((mandate) => isDirectDebitInHand(directDebitState([mandate])))
+      .map((mandate) => mandate.id),
     sentAts: await selectRenterEmailTimes(tx, operatorId, rental.id, now),
+    isEmailHour: isRenterEmailHour(now, business.timeZone),
+    canBusinessBeReached: business.contactWays !== "",
   };
+}
+
+/**
+ * Whether the email says the Renter's direct debit has ended: a notice of
+ * its end is in it, or a debit that failed with a reason that ends one,
+ * and the Renter has no other in hand. Read from the failure's own reason
+ * and the direct debit it was taken under, never from whether Stripe's
+ * word of the end has reached us yet: the two arrive apart, in either
+ * order. Never for a bond, which is paid under no direct debit.
+ */
+function hasDirectDebitEndedIn(
+  facts: RenterNoticeFacts,
+  toSend: RenterNoticePlan["toSend"],
+): boolean {
+  const endingFailures = toSend.failures.filter((notice) =>
+    hasFailureEndedDirectDebit(notice.payment),
+  );
+  if (toSend.mandateEnds.length + endingFailures.length === 0) {
+    return false;
+  }
+  const ended = new Set([
+    ...toSend.mandateEnds.map((notice) => notice.mandateId),
+    ...endingFailures.map((notice) => notice.payment.mandateId),
+  ]);
+  return facts.directDebitsInHand.every((mandateId) => ended.has(mandateId));
 }
 
 /**
@@ -191,13 +286,8 @@ async function renterEmailOf(
   business: NoticeBusiness,
   facts: RenterNoticeFacts & { party: NoticeParty },
   toSend: RenterNoticePlan["toSend"],
-): Promise<EmailMessage | null> {
-  const hasDirectDebitEnded =
-    !facts.hasDirectDebitNow &&
-    (toSend.mandateEnds.length > 0 ||
-      toSend.failures.some(
-        (notice) => debitFailureRule(notice.payment.failureCode).hasDirectDebitEnded,
-      ));
+): Promise<Omit<PreparedRenterEmail, "notices"> | null> {
+  const hasDirectDebitEnded = hasDirectDebitEndedIn(facts, toSend);
   const debits = toSend.failures.filter((notice) => notice.payment.purpose !== "bond");
   const wantsLink = hasDirectDebitEnded || debits.length < toSend.failures.length;
   const link =
@@ -218,7 +308,7 @@ async function renterEmailOf(
     business.operatorId,
     debits.map((notice) => notice.payment.id),
   );
-  return renderPaymentNotPaidEmail({
+  const message = await renderPaymentNotPaidEmail({
     to,
     replyTo: business.replyTo,
     renterName: facts.party.greetingName,
@@ -241,14 +331,15 @@ async function renterEmailOf(
     howToPayLines: business.howToPayLines,
     contactWays: business.contactWays,
   });
+  return { message, link };
 }
 
 /**
  * One rental's step before its email goes: under the rental's lock, each
  * waiting notice is decided from the records as they stand now, the ones
- * that will never be sent are ended, and the rest are claimed and put in
+ * that will never be sent are ended, and the rest are taken and put in
  * one email. Saved before the email is sent, so a link is never emailed
- * unless it was saved.
+ * unless it was saved (review KS-5).
  */
 async function prepareRenterEmail(
   deps: NoticeDependencies,
@@ -259,7 +350,7 @@ async function prepareRenterEmail(
   const { operatorId } = business;
   return withTenant(deps.database, operatorId, async (tx) => {
     const rental = await lockPaymentRental(tx, operatorId, rentalId);
-    const facts = rental ? await readRenterNoticeFacts(tx, operatorId, rental, now) : null;
+    const facts = rental ? await readRenterNoticeFacts(tx, business, rental, now) : null;
     if (!facts) {
       return null;
     }
@@ -271,46 +362,88 @@ async function prepareRenterEmail(
     if (notices.length === 0) {
       return null;
     }
-    const message = await renterEmailOf(deps, tx, business, facts, plan.toSend);
-    if (!message) {
+    const email = await renterEmailOf(deps, tx, business, facts, plan.toSend);
+    if (!email) {
       return null;
     }
-    await claimNotices(tx, operatorId, notices, now);
-    return { message, notices };
+    // Under the rental's lock nobody else can have taken one: if they did, nothing here is saved.
+    if ((await claimNotices(tx, operatorId, notices, now)).length !== notices.length) {
+      throw new Error("A Renter's notice was taken by another run under its rental's lock.");
+    }
+    return { ...email, notices };
   });
 }
 
 /**
- * Emails each Renter of this business with a notice waiting (step 6b):
- * one email per rental, only between 7:30am and 9pm on the business's
- * clock. A send that fails leaves its notices waiting for the next run
- * (three days, then given up). Sent at least once: an email that went but
- * could not be marked sent goes again next run, which is rare and safer
- * than a Renter never told.
+ * After an email that did not go: its payments link is cancelled, so the
+ * rental's page never shows a link the Renter does not hold. The next run
+ * makes a new one. Best effort: a failure here is logged and changes
+ * nothing else.
+ */
+async function cancelUnsentLink(
+  deps: NoticeDependencies,
+  operatorId: string,
+  link: SystemPaymentsLink | null,
+): Promise<void> {
+  if (!link) {
+    return;
+  }
+  try {
+    await withTenant(deps.database, operatorId, (tx) =>
+      cancelPaymentsLinkBySystem(tx, operatorId, link, deps.now()),
+    );
+  } catch (error) {
+    console.error("Cancelling a payments link whose email did not go failed", {
+      operatorId,
+      ...describeErrorForLog(error),
+    });
+  }
+}
+
+/** One rental's notices: decided, and what is left emailed and marked sent. Whether an email went. */
+async function sendRentalNotices(
+  deps: NoticeDependencies,
+  business: NoticeBusiness,
+  rentalId: string,
+): Promise<boolean> {
+  const { operatorId } = business;
+  const prepared = await prepareRenterEmail(deps, business, rentalId, deps.now());
+  if (!prepared) {
+    return false;
+  }
+  try {
+    await deps.emailSender.send(prepared.message);
+  } catch (error) {
+    await cancelUnsentLink(deps, operatorId, prepared.link);
+    throw error;
+  }
+  await withTenant(deps.database, operatorId, (tx) =>
+    markNoticesSent(tx, operatorId, prepared.notices, deps.now()),
+  );
+  return true;
+}
+
+/**
+ * Works each rental of this business with a notice waiting for its Renter
+ * (step 6b): every notice is decided at any hour, and one email per rental
+ * goes only in the hours a Renter may be emailed on the business's clock.
+ * A send that fails leaves its notices waiting for the next run (three
+ * days, then given up). Sent at least once: an email that went but could
+ * not be marked sent goes again next run, which is rare and safer than a
+ * Renter never told.
  */
 export async function sendRenterNotices(
   deps: NoticeDependencies,
   business: NoticeBusiness,
 ): Promise<NoticeSendCount> {
   const count = { sent: 0, failed: 0 };
-  if (!isRenterEmailHour(deps.now(), business.timeZone)) {
-    return count;
-  }
   const { operatorId } = business;
   const rentalIds = await withTenant(deps.database, operatorId, (tx) =>
     selectRentalsWithRenterNotices(tx, operatorId),
   );
   for (const rentalId of rentalIds) {
     try {
-      const prepared = await prepareRenterEmail(deps, business, rentalId, deps.now());
-      if (!prepared) {
-        continue;
-      }
-      await deps.emailSender.send(prepared.message);
-      await withTenant(deps.database, operatorId, (tx) =>
-        markNoticesSent(tx, operatorId, prepared.notices, deps.now()),
-      );
-      count.sent += 1;
+      count.sent += (await sendRentalNotices(deps, business, rentalId)) ? 1 : 0;
     } catch (error) {
       count.failed += 1;
       // Never the error's details: they could hold the Renter's address or their link (rule 7).

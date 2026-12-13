@@ -46,8 +46,13 @@ export interface StandInPayments extends PaymentsProvider {
     method?: StripePaymentMethod,
     directDebit?: { setUpAt?: Date; mandateStatus?: string },
   ): SignedEvent;
-  /** A bank debit clears or bounces, days later (at Stripe, at `occurredAt`). */
-  settlePayment(sessionId: string, isPaid: boolean, occurredAt?: Date): SignedEvent;
+  /** A bank debit clears or bounces, days later (at Stripe, at `occurredAt`), for the bank's reason given. */
+  settlePayment(
+    sessionId: string,
+    isPaid: boolean,
+    occurredAt?: Date,
+    failureCode?: string,
+  ): SignedEvent;
   /** The Renter's bank cancels a direct debit. */
   cancelMandate(sessionId: string): SignedEvent;
   /** Stripe moves a direct debit on (checked and active, or cancelled), with its message. */
@@ -601,7 +606,7 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
       });
       return eventFor(finished, "v1.checkout.session.completed", sessionId);
     },
-    settlePayment(sessionId, isPaid, occurredAt) {
+    settlePayment(sessionId, isPaid, occurredAt, failureCode = STAND_IN_BOUNCE_CODE) {
       const settled = update(sessionId, (checkout) => {
         const { payment } = checkout.outcome;
         if (!payment) {
@@ -614,7 +619,7 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
             payment: {
               ...payment,
               status: isPaid ? "paid" : "failed",
-              failureCode: isPaid ? null : STAND_IN_BOUNCE_CODE,
+              failureCode: isPaid ? null : failureCode,
             },
           },
         };

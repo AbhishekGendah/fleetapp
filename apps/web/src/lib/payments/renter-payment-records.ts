@@ -72,9 +72,13 @@ export function selectMandates(
   tx: AnyTransaction,
   operatorId: string,
   renterId: string,
-): Promise<{ status: MandateStatus; endReason: MandateEndReason | null }[]> {
+): Promise<{ id: string; status: MandateStatus; endReason: MandateEndReason | null }[]> {
   return tx
-    .select({ status: paymentMandates.status, endReason: paymentMandates.endReason })
+    .select({
+      id: paymentMandates.id,
+      status: paymentMandates.status,
+      endReason: paymentMandates.endReason,
+    })
     .from(paymentMandates)
     .where(and(eq(paymentMandates.operatorId, operatorId), eq(paymentMandates.renterId, renterId)));
 }

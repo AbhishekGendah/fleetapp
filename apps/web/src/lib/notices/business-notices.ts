@@ -8,6 +8,7 @@ import {
   emailedFailureReason,
   formatCents,
   isDirectDebitInHand,
+  isFailureToCheck,
   isMandateEndSettled,
   isNoticeBeingSent,
   isNoticeGivenUp,
@@ -50,9 +51,10 @@ type Verdict = Extract<NoticeState, "withdrawn" | "covered" | "gave_up"> | "send
 /**
  * Decides one of the business's own waiting notices. Its email is never
  * held: it is withdrawn only when there is nothing left to tell (a debit no
- * longer failed, a direct debit already replaced), covered when a failed
- * debit's notice already says the direct debit ended, and given up after
- * three days of failed sends.
+ * longer failed, or failed again for another reason with a notice of its
+ * own; a direct debit already replaced), covered when a failed debit's
+ * notice, sent or still to be, says the direct debit ended, and given up
+ * after three days of failed sends.
  */
 export function businessNoticeVerdict(
   notice: BusinessNotice,
@@ -61,14 +63,17 @@ export function businessNoticeVerdict(
   if (isNoticeBeingSent(notice.lastTriedAt, facts.now)) {
     return "wait";
   }
-  if (notice.kind === "failure" && notice.payment.status !== "failed") {
+  if (
+    notice.kind === "failure" &&
+    (notice.payment.status !== "failed" || notice.payment.failureCode !== notice.failureCode)
+  ) {
     return "withdrawn";
   }
   if (notice.kind === "mandate_end") {
     if (facts.rentersWithDirectDebit.has(notice.renterId)) {
       return "withdrawn";
     }
-    if (notice.isCovered) {
+    if (notice.covering !== null) {
       return "covered";
     }
   }
@@ -131,18 +136,27 @@ function problemOf(notice: BusinessNotice, sources: ProblemSources): PaymentProb
   }
   const { payment } = notice;
   const isBond = payment.purpose === "bond";
+  const isToCheck = isFailureToCheck(payment.failureCode);
   return {
     ...shared,
     kind: isBond ? "bond" : "debit",
+    isToCheck,
     amount: formatCents(payment.amountCents),
     forLines: sources.forLines.get(payment.id) ?? [],
-    reason: emailedFailureReason(payment.failureCode, payment.failureSource),
-    // The second try (step 6c) will give its day here; until then there is none.
-    nextStep: isBond
-      ? BOND_NEXT_STEP_TEXT
-      : debitNextStepText(payment.failureCode, null, business.today),
+    reason: emailedFailureReason(payment, payment.failureSource),
+    nextStep: isBond ? bondNextStepOf(isToCheck) : debitNextStepOf(payment, business.today),
     renterTold: renterToldText(sources.failureStandings.get(payment.id) ?? null, clock),
   };
+}
+
+/** A bond payment that may have been paid after all says nothing of paying again: its reason says to check. */
+function bondNextStepOf(isToCheck: boolean): string | null {
+  return isToCheck ? null : BOND_NEXT_STEP_TEXT;
+}
+
+// The second try (step 6c) will give its day here; until then there is none.
+function debitNextStepOf(payment: { failureCode: string | null }, today: string): string {
+  return debitNextStepText(payment.failureCode, null, today);
 }
 
 async function problemSourcesOf(
@@ -170,24 +184,29 @@ async function problemSourcesOf(
   };
 }
 
-/** The business's email made and its notices claimed, ready to send once the step is saved. */
+/** The business's email made and its notices taken, ready to send once the step is saved. */
 interface PreparedBusinessEmail {
   message: EmailMessage;
   notices: NoticeRef[];
 }
 
+/** Something to tell the business and no address to tell it at. */
+const NOWHERE_TO_SEND = "nowhere_to_send";
+
 /**
  * The business's step before its email goes: each of its waiting notices
  * is decided, the ones that will never be sent are ended, and the oldest
- * (up to `BUSINESS_NOTICE_ITEMS_PER_EMAIL`) are claimed and listed in one
- * email; the rest go in the next run's.
+ * (up to `BUSINESS_NOTICE_ITEMS_PER_EMAIL`) are taken and listed in one
+ * email; the rest go in the next run's. Only the ones this run took are
+ * listed: another run at the same moment has the others
+ * (`claimNotices`). With no address to send to, everything is still
+ * decided, so notices nobody can be sent are given up in their turn.
  */
 async function prepareBusinessEmail(
   deps: NoticeDependencies,
   business: NoticeBusiness,
-  to: string,
   now: Date,
-): Promise<PreparedBusinessEmail | null> {
+): Promise<PreparedBusinessEmail | typeof NOWHERE_TO_SEND | null> {
   const { operatorId } = business;
   return withTenant(deps.database, operatorId, async (tx) => {
     const scope = { limit: BUSINESS_NOTICES_READ };
@@ -212,17 +231,26 @@ async function prepareBusinessEmail(
         await settleNotices(tx, operatorId, [notice], verdict, now);
       }
     }
-    const listed = toSend.slice(0, BUSINESS_NOTICE_ITEMS_PER_EMAIL);
+    if (toSend.length === 0) {
+      return null;
+    }
+    if (business.ownEmail === null) {
+      return NOWHERE_TO_SEND;
+    }
+    const oldest = toSend.slice(0, BUSINESS_NOTICE_ITEMS_PER_EMAIL);
+    const taken = new Set(
+      (await claimNotices(tx, operatorId, oldest, now)).map((notice) => notice.id),
+    );
+    const listed = oldest.filter((notice) => taken.has(notice.id));
     const sources = await problemSourcesOf(tx, business, deps.appUrl, listed);
     const problems = listed.flatMap((notice) => problemOf(notice, sources) ?? []);
     if (problems.length === 0) {
       return null;
     }
-    await claimNotices(tx, operatorId, listed, now);
     const message = await renderPaymentProblemsEmail({
-      to,
+      to: business.ownEmail,
       problems,
-      moreCount: toSend.length - listed.length,
+      moreCount: toSend.length - oldest.length,
       attentionUrl: `${deps.appUrl}${ATTENTION_PATH}`,
     });
     return { message, notices: listed };
@@ -239,14 +267,14 @@ export async function sendBusinessNotice(
   deps: NoticeDependencies,
   business: NoticeBusiness,
 ): Promise<NoticeSendCount> {
-  const { operatorId, ownEmail } = business;
+  const { operatorId } = business;
   try {
-    if (!ownEmail) {
-      throw new Error("The business has no email address to be told at.");
-    }
-    const prepared = await prepareBusinessEmail(deps, business, ownEmail, deps.now());
+    const prepared = await prepareBusinessEmail(deps, business, deps.now());
     if (!prepared) {
       return { sent: 0, failed: 0 };
+    }
+    if (prepared === NOWHERE_TO_SEND) {
+      throw new Error("The business has no email address to be told at.");
     }
     await deps.emailSender.send(prepared.message);
     await withTenant(deps.database, operatorId, (tx) =>

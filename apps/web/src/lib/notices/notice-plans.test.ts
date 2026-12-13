@@ -27,9 +27,12 @@ function failure(
     createdAt: ago(60 * MINUTE_MS),
     lastTriedAt: null,
     isStillOwing: true,
+    // The failure the notice tells is the payment's own, unless a test says it has changed since.
+    failureCode: payment?.failureCode ?? "refer_to_customer",
     ...rest,
     payment: {
       id: `payment-${id}`,
+      mandateId: "mandate-1",
       purpose: "scheduled_debit",
       method: "becs_debit",
       amountCents: 350_00,
@@ -53,7 +56,8 @@ function mandateEnd(
     mandateId: `mandate-${id}`,
     createdAt: ago(60 * MINUTE_MS),
     lastTriedAt: null,
-    isCovered: false,
+    covering: null,
+    isAboutAccountHolder: false,
     ...changes,
   };
 }
@@ -64,8 +68,10 @@ function facts(changes: Partial<RenterNoticeFacts>): RenterNoticeFacts {
     failures: [],
     mandateEnds: [],
     party: { renterEmail: "riley@example.test", isRenterArchived: false, isPaused: false },
-    hasDirectDebitNow: false,
+    directDebitsInHand: [],
     sentAts: [],
+    isEmailHour: true,
+    canBusinessBeReached: true,
     ...changes,
   };
 }
@@ -102,17 +108,81 @@ describe("what becomes of a rental's waiting Renter notices", () => {
     expect(sendingOf(plan)).toEqual(["stands"]);
   });
 
-  it("covers a direct debit end a failed debit already tells, and withdraws one replaced", () => {
+  it("withdraws a failure whose payment has failed again for another reason since", () => {
+    const plan = planRenterNotices(
+      facts({
+        failures: [
+          failure("stale", { failureCode: "not_sent", payment: { failureCode: "account_closed" } }),
+        ],
+      }),
+    );
+    expect(settledOf(plan)).toEqual({ withdrawn: ["stale"] });
+  });
+
+  it("covers a direct debit end only by a failed debit's notice that was sent", () => {
     expect(
-      settledOf(planRenterNotices(facts({ mandateEnds: [mandateEnd("m", { isCovered: true })] }))),
+      settledOf(planRenterNotices(facts({ mandateEnds: [mandateEnd("m", { covering: "sent" })] }))),
     ).toEqual({ covered: ["m"] });
+    // No such notice, or one withdrawn, held or given up: the Renter is told of the end itself.
+    expect(sendingOf(planRenterNotices(facts({ mandateEnds: [mandateEnd("m")] })))).toEqual(["m"]);
+  });
+
+  it("withdraws a direct debit end once the Renter has another, or when it is about the account holder", () => {
     expect(
       settledOf(
         planRenterNotices(
-          facts({ mandateEnds: [mandateEnd("m", { isCovered: true })], hasDirectDebitNow: true }),
+          facts({
+            mandateEnds: [mandateEnd("m", { covering: "sent" })],
+            directDebitsInHand: ["mandate-new"],
+          }),
         ),
       ),
     ).toEqual({ withdrawn: ["m"] });
+    expect(
+      settledOf(
+        planRenterNotices(
+          facts({ mandateEnds: [mandateEnd("m", { isAboutAccountHolder: true })] }),
+        ),
+      ),
+    ).toEqual({ withdrawn: ["m"] });
+  });
+
+  describe("with the failed debit that ended the direct debit still waiting", () => {
+    const ending = { payment: { failureCode: "account_closed", mandateId: "mandate-m" } };
+    const justEnded = mandateEnd("m", { covering: "waiting", createdAt: ago(MINUTE_MS) });
+
+    it("sends the two as one email, without waiting for the end's news to settle", () => {
+      const plan = planRenterNotices(
+        facts({ failures: [failure("a", ending)], mandateEnds: [justEnded] }),
+      );
+      expect(sendingOf(plan)).toEqual(["a", "m"]);
+      expect(plan.settled).toEqual([]);
+    });
+
+    it("waits while that notice is another run's, or another rental's", () => {
+      const beingSent = failure("a", { ...ending, lastTriedAt: ago(MINUTE_MS) });
+      expect(planRenterNotices(facts({ failures: [beingSent], mandateEnds: [justEnded] }))).toEqual(
+        { settled: [], toSend: { failures: [], mandateEnds: [] } },
+      );
+      expect(planRenterNotices(facts({ mandateEnds: [justEnded] }))).toEqual({
+        settled: [],
+        toSend: { failures: [], mandateEnds: [] },
+      });
+    });
+
+    it("tells the end by itself when that notice comes to nothing", () => {
+      const paid = failure("a", { ...ending, isStillOwing: false });
+      const settledEnd = mandateEnd("m", { covering: "waiting" });
+      const plan = planRenterNotices(facts({ failures: [paid], mandateEnds: [settledEnd] }));
+      expect(settledOf(plan)).toEqual({ withdrawn: ["a"] });
+      expect(sendingOf(plan)).toEqual(["m"]);
+    });
+
+    it("never rides with a failed bond payment, which is under no direct debit", () => {
+      const bond = failure("a", { payment: { ...ending.payment, purpose: "bond" } });
+      const plan = planRenterNotices(facts({ failures: [bond], mandateEnds: [justEnded] }));
+      expect(sendingOf(plan)).toEqual(["a"]);
+    });
   });
 
   it("leaves a direct debit end waiting until its news has settled", () => {
@@ -130,6 +200,44 @@ describe("what becomes of a rental's waiting Renter notices", () => {
       }),
     );
     expect(plan).toEqual({ settled: [], toSend: { failures: [], mandateEnds: [] } });
+  });
+
+  it("decides everything outside the hours a Renter may be emailed, and sends nothing", () => {
+    const night = { isEmailHour: false };
+    // Would be sent: left waiting for the morning, with the limits judged then.
+    expect(
+      planRenterNotices(
+        facts({
+          ...night,
+          failures: [failure("a")],
+          sentAts: [1, 2, 3].map((days) => ago(days * DAY_MS)),
+        }),
+      ),
+    ).toEqual({ settled: [], toSend: { failures: [], mandateEnds: [] } });
+    // Never to be sent: settled at once, so the business is not told "will be emailed".
+    expect(
+      settledOf(
+        planRenterNotices(
+          facts({
+            ...night,
+            failures: [failure("a"), failure("paid", { isStillOwing: false })],
+            party: { renterEmail: null, isRenterArchived: false, isPaused: false },
+          }),
+        ),
+      ),
+    ).toEqual({ no_address: ["a"], withdrawn: ["paid"] });
+  });
+
+  it("holds an email that would give the Renter nobody to answer to", () => {
+    const plan = planRenterNotices(
+      facts({
+        failures: [failure("a")],
+        mandateEnds: [mandateEnd("m")],
+        canBusinessBeReached: false,
+      }),
+    );
+    expect(settledOf(plan)).toEqual({ no_contact: ["a", "m"] });
+    expect(sendingOf(plan)).toEqual([]);
   });
 
   it("gives up after three days, holds while paused, and says when there is no address", () => {
@@ -190,9 +298,19 @@ describe("what becomes of the business's own waiting notice", () => {
     );
   });
 
+  it("withdraws a notice of a reason the payment no longer has: the new reason has its own", () => {
+    const stale = failure("a", {
+      failureCode: "not_sent",
+      payment: { failureCode: "refer_to_customer" },
+    });
+    expect(businessNoticeVerdict(stale, none)).toBe("withdrawn");
+  });
+
   it("covers, withdraws or waits on a direct debit's end as the Renter's does", () => {
     expect(businessNoticeVerdict(mandateEnd("m"), none)).toBe("send");
-    expect(businessNoticeVerdict(mandateEnd("m", { isCovered: true }), none)).toBe("covered");
+    // The business's failure notice is never held: one waiting or sent tells of the end.
+    expect(businessNoticeVerdict(mandateEnd("m", { covering: "waiting" }), none)).toBe("covered");
+    expect(businessNoticeVerdict(mandateEnd("m", { covering: "sent" }), none)).toBe("covered");
     expect(businessNoticeVerdict(mandateEnd("m", { createdAt: ago(5 * MINUTE_MS) }), none)).toBe(
       "wait",
     );

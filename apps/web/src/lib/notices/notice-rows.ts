@@ -1,5 +1,6 @@
 import {
   FAILURE_NOTICE_WORDING_VERSION,
+  NOTICE_SEND_CLAIM_MS,
   RENTER_EMAIL_LIMIT_WINDOW_MS,
   type NoticeReader,
   type NoticeState,
@@ -12,7 +13,7 @@ import {
   debitFailureNotices,
   mandateEndNotices,
 } from "@fleetapp/db/schema";
-import { and, eq, gte, inArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 
 /**
  * The two kinds of notice the send job works (docs/plans/phase-4-slice-6.md,
@@ -119,27 +120,42 @@ export function settleNotices(
 }
 
 /**
- * Counts a try on each notice before its email is sent, so a send cut off
- * part way is still counted, and no other run sends it meanwhile
- * (`isNoticeBeingSent`). Not logged: nothing a person would look up.
+ * Takes each notice for this run before its email is sent, and counts the
+ * try, so a send cut off part way is still counted. Only a notice still
+ * waiting that no run has taken in the last `NOTICE_SEND_CLAIM_MS`: two
+ * runs at once never both take one, whatever each read beforehand. Gives
+ * back the ones taken; the rest are another run's. Not logged: nothing a
+ * person would look up.
  */
 export async function claimNotices(
   tx: AnyTransaction,
   operatorId: string,
   notices: readonly NoticeRef[],
   now: Date,
-): Promise<void> {
+): Promise<NoticeRef[]> {
+  const freeSince = new Date(now.getTime() - NOTICE_SEND_CLAIM_MS);
+  const claimed: NoticeRef[] = [];
   for (const kind of Object.keys(NOTICE_TABLES) as NoticeKind[]) {
     const ids = idsOf(notices, kind);
     if (ids.length === 0) {
       continue;
     }
     const table = NOTICE_TABLES[kind];
-    await tx
+    const rows = await tx
       .update(table)
       .set({ tries: sql`${table.tries} + 1`, lastTriedAt: now, updatedAt: now })
-      .where(and(eq(table.operatorId, operatorId), inArray(table.id, ids)));
+      .where(
+        and(
+          eq(table.operatorId, operatorId),
+          inArray(table.id, ids),
+          eq(table.state, "waiting"),
+          or(isNull(table.lastTriedAt), lte(table.lastTriedAt, freeSince)),
+        ),
+      )
+      .returning({ id: table.id });
+    claimed.push(...rows.map((row) => ({ kind, id: row.id })));
   }
+  return claimed;
 }
 
 /** Marks the notices that went in one email as sent: one shared time, and the wording they went in. */

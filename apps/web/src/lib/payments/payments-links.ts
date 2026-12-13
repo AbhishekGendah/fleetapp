@@ -93,20 +93,29 @@ async function issuePaymentsLink(
   return { linkId: added.id, token, expiresAt };
 }
 
+/** A payments link the app made itself: its address, and who it is for. */
+export interface SystemPaymentsLink extends IssuedLink {
+  renterId: string;
+  /** The address read under the Renter's lock: the email carrying the link goes there and nowhere else. */
+  email: string;
+}
+
+const SYSTEM_ACTOR = { type: "system", id: null } as const;
+
 /**
  * A payments link the app makes itself, to go in its own email about a
  * payment that was not paid (docs/plans/phase-4-slice-6.md, step 6b): for a
  * new direct debit, or to pay the bond again. Under the rental's lock its
  * caller holds, then the Renter's ("Lock order"). None when the rental is no
- * longer open to payments, or its Renter is archived or has no email. The
- * address it gives back is the one read under the lock: the email carrying
- * the link goes there and nowhere else.
+ * longer open to payments, or its Renter is archived or has no email. Like
+ * any new payments link it replaces the one in play for the rental, since
+ * only one may be (`renter_links_one_live_per_purpose`).
  */
 export async function issuePaymentsLinkBySystem(
   tx: AnyTransaction,
   operatorId: string,
   link: { rentalId: string; createdByUserId: string; now: Date },
-): Promise<{ token: string; expiresAt: Date; email: string } | null> {
+): Promise<SystemPaymentsLink | null> {
   const rental = await findPaymentsRental(tx, {
     operatorId,
     rentalId: link.rentalId,
@@ -121,7 +130,7 @@ export async function issuePaymentsLinkBySystem(
   }
   const issued = await issuePaymentsLink(
     tx,
-    { operatorId, type: "system", id: null },
+    { operatorId, ...SYSTEM_ACTOR },
     {
       renterId: rental.renterId,
       rentalId: rental.id,
@@ -130,7 +139,24 @@ export async function issuePaymentsLinkBySystem(
       now: link.now,
     },
   );
-  return { token: issued.token, expiresAt: issued.expiresAt, email: recipient.email };
+  return { ...issued, renterId: rental.renterId, email: recipient.email };
+}
+
+/**
+ * Cancels a link the app made for an email that then did not go: nobody
+ * holds its address, so it must not read as sent on the rental's page.
+ */
+export async function cancelPaymentsLinkBySystem(
+  tx: AnyTransaction,
+  operatorId: string,
+  link: Pick<SystemPaymentsLink, "linkId" | "renterId">,
+  now: Date,
+): Promise<void> {
+  await cancelLinksAs(
+    tx,
+    { operatorId, ...SYSTEM_ACTOR },
+    { renterId: link.renterId, now, which: { purpose: PURPOSE, linkId: link.linkId } },
+  );
 }
 
 /** The rental a payments email is for, named the way the Renter knows it (review KL-6). */

@@ -1,5 +1,6 @@
 import {
-  debitFailureRule,
+  ACCOUNT_HOLDER_FAILURE_CODES,
+  hasFailureEndedDirectDebit,
   type DebitFailureSource,
   type NoticeReader,
   type PaymentMethod,
@@ -27,8 +28,12 @@ import { isWaitingFor, type WaitingNotice } from "./notice-rows";
 /** A failed debit or bond payment waiting to be told, with the payment as it stands now. */
 export interface WaitingFailureNotice extends WaitingNotice {
   kind: "failure";
+  /** The failure this notice tells: the payment's code when it was written. */
+  failureCode: string | null;
   payment: {
     id: string;
+    /** The direct debit it was taken under; none for a bond paid on Stripe's page. */
+    mandateId: string | null;
     purpose: PaymentPurpose;
     method: PaymentMethod;
     amountCents: number;
@@ -38,13 +43,22 @@ export interface WaitingFailureNotice extends WaitingNotice {
   };
 }
 
+/**
+ * Where a failed debit's notice that also tells of a direct debit's end
+ * stands: sent, or still waiting to be. None when there is no such notice,
+ * or it ended without being sent (withdrawn, held, given up).
+ */
+export type CoveringNotice = "sent" | "waiting" | null;
+
 /** A direct debit's end waiting to be told. */
 export interface WaitingMandateEndNotice extends WaitingNotice {
   kind: "mandate_end";
   renterId: string;
   mandateId: string;
-  /** A failed debit's notice for the same reader already says this direct debit ended. */
-  isCovered: boolean;
+  /** A failed debit's notice for the same reader that says this direct debit ended. */
+  covering: CoveringNotice;
+  /** It ended with a failure about the account holder: the Renter's address is never emailed. */
+  isAboutAccountHolder: boolean;
 }
 
 /** Which of a reader's waiting notices to read: one rental's, or the business's oldest. */
@@ -63,8 +77,10 @@ export async function selectWaitingFailureNotices(
       rentalId: debitFailureNotices.rentalId,
       createdAt: debitFailureNotices.createdAt,
       lastTriedAt: debitFailureNotices.lastTriedAt,
+      failureCode: debitFailureNotices.failureCode,
       payment: {
         id: payments.id,
+        mandateId: payments.mandateId,
         purpose: payments.purpose,
         method: payments.method,
         amountCents: payments.amountCents,
@@ -93,22 +109,27 @@ export async function selectWaitingFailureNotices(
 }
 
 /**
- * The direct debits (of these) whose end a failed debit's notice for this
- * reader already tells: the debit used that direct debit and failed with a
- * code that ends it. Whatever became of that notice: it is the one place
- * its reader is told, or shown why not.
+ * For each of these direct debits, where a failed debit's notice for this
+ * reader that tells of its end stands: the debit used that direct debit
+ * and failed with a code that ends it. Only a notice sent or still to be:
+ * one withdrawn, held or given up told its reader nothing.
  */
-async function coveredMandateIds(
+async function coveringNotices(
   tx: AnyTransaction,
   operatorId: string,
   reader: NoticeReader,
   mandateIds: readonly string[],
-): Promise<Set<string>> {
+): Promise<Map<string, CoveringNotice>> {
   if (mandateIds.length === 0) {
-    return new Set();
+    return new Map();
   }
   const failures = await tx
-    .select({ mandateId: payments.mandateId, failureCode: payments.failureCode })
+    .select({
+      mandateId: payments.mandateId,
+      purpose: payments.purpose,
+      failureCode: debitFailureNotices.failureCode,
+      state: debitFailureNotices.state,
+    })
     .from(debitFailureNotices)
     .innerJoin(
       payments,
@@ -121,19 +142,45 @@ async function coveredMandateIds(
       and(
         eq(debitFailureNotices.operatorId, operatorId),
         eq(debitFailureNotices.reader, reader),
+        inArray(debitFailureNotices.state, ["waiting", "sent"]),
         inArray(payments.mandateId, [...mandateIds]),
       ),
     );
-  return new Set(
-    failures.flatMap((failure) =>
-      failure.mandateId !== null && debitFailureRule(failure.failureCode).hasDirectDebitEnded
-        ? [failure.mandateId]
-        : [],
-    ),
-  );
+  const covering = new Map<string, CoveringNotice>();
+  for (const failure of failures) {
+    if (failure.mandateId === null || !hasFailureEndedDirectDebit(failure)) {
+      continue;
+    }
+    const isSent = failure.state === "sent" || covering.get(failure.mandateId) === "sent";
+    covering.set(failure.mandateId, isSent ? "sent" : "waiting");
+  }
+  return covering;
 }
 
-/** The reader's waiting "direct debit ended" notices, oldest first, each marked if a failure's notice covers it. */
+/** The direct debits (of these) a debit failed under with a reason about the account holder. */
+export async function mandatesAboutAccountHolder(
+  tx: AnyTransaction,
+  operatorId: string,
+  mandateIds: readonly string[],
+): Promise<Set<string>> {
+  if (mandateIds.length === 0) {
+    return new Set();
+  }
+  const rows = await tx
+    .selectDistinct({ mandateId: payments.mandateId })
+    .from(payments)
+    .where(
+      and(
+        eq(payments.operatorId, operatorId),
+        inArray(payments.mandateId, [...mandateIds]),
+        eq(payments.status, "failed"),
+        inArray(payments.failureCode, [...ACCOUNT_HOLDER_FAILURE_CODES]),
+      ),
+    );
+  return new Set(rows.flatMap((row) => (row.mandateId === null ? [] : [row.mandateId])));
+}
+
+/** The reader's waiting "direct debit ended" notices, oldest first, each with what else tells of that end. */
 export async function selectWaitingMandateEndNotices(
   tx: AnyTransaction,
   operatorId: string,
@@ -158,16 +205,14 @@ export async function selectWaitingMandateEndNotices(
     )
     .orderBy(asc(mandateEndNotices.createdAt), asc(mandateEndNotices.id));
   const rows = await ("limit" in scope ? query.limit(scope.limit) : query);
-  const covered = await coveredMandateIds(
-    tx,
-    operatorId,
-    reader,
-    rows.map((row) => row.mandateId),
-  );
+  const mandateIds = rows.map((row) => row.mandateId);
+  const covering = await coveringNotices(tx, operatorId, reader, mandateIds);
+  const aboutAccountHolder = await mandatesAboutAccountHolder(tx, operatorId, mandateIds);
   return rows.map((row) => ({
     kind: "mandate_end",
     ...row,
-    isCovered: covered.has(row.mandateId),
+    covering: covering.get(row.mandateId) ?? null,
+    isAboutAccountHolder: aboutAccountHolder.has(row.mandateId),
   }));
 }
 
@@ -276,7 +321,7 @@ const RENTER_STANDING_SOURCES = {
 /**
  * Where the Renter's own notice stands for each of these payments
  * ("failure") or direct debits ("mandate_end"); none for one the Renter is
- * not told of.
+ * not told of. A payment's latest notice, should it ever have two.
  */
 export async function selectRenterStandings(
   tx: AnyTransaction,
@@ -293,6 +338,7 @@ export async function selectRenterStandings(
     .from(table)
     .where(
       and(eq(table.operatorId, operatorId), eq(table.reader, "renter"), inArray(key, [...keys])),
-    );
+    )
+    .orderBy(asc(table.createdAt), asc(table.id));
   return new Map(rows.map(({ key: standingOf, ...standing }) => [standingOf, standing]));
 }

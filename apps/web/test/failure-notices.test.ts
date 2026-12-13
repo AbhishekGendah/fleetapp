@@ -24,6 +24,8 @@ import type { ActingUser } from "../src/lib/acting-user";
 import { setDebitsPaused } from "../src/lib/debits/debit-pause";
 import { debitsForOperator } from "../src/lib/debits/debit-run";
 import { recordPayment } from "../src/lib/ledger/ledger-records";
+import { addFailureNotices } from "../src/lib/notices/failure-notice-records";
+import { claimNotices } from "../src/lib/notices/notice-rows";
 import { loadRenterTold } from "../src/lib/notices/renter-told";
 import type { NoticeDependencies } from "../src/lib/notices/notice-business";
 import { runFailureNotices, sendNoticesForOperator } from "../src/lib/notices/send-failure-notices";
@@ -51,6 +53,7 @@ const HOURS_PER_DAY = 24;
 const RENTER_SUBJECT_START = "About your payment to";
 const ACCOUNT_CLOSED = "account_closed";
 const OVER_LIMIT = "charge_exceeds_source_limit";
+const BUSINESS_PHONE = "0891234567";
 
 /** The next time it is `hour` o'clock in Perth, at least an hour from now: after anything a test records. */
 function nextPerth(hour: number): Date {
@@ -112,12 +115,16 @@ describe("telling people of a payment not paid", () => {
     return sent;
   }
 
-  /** A new business taking payments by Stripe, with nothing waiting. */
+  /** A new business taking payments by Stripe, with a phone for its Renters to call and nothing waiting. */
   async function newBusiness(): Promise<ActingUser & { name: string; userEmail: string }> {
     businessCount += 1;
     const name = `Notice Test ${businessCount} Pty Ltd`;
     const owner = await seedOperatorWithUser(admin, name);
     await kit.connectStripe(owner);
+    await superuser.db
+      .update(operators)
+      .set({ phone: BUSINESS_PHONE })
+      .where(eq(operators.id, owner.operatorId));
     const [user] = await superuser.db
       .select({ email: users.email })
       .from(users)
@@ -192,6 +199,36 @@ describe("telling people of a payment not paid", () => {
           ),
         )
         .orderBy(asc(mandateEndNotices.reader)),
+    );
+  }
+
+  /** The business records a transfer for the very week a failed debit was for. */
+  async function payDebitByHand(owner: ActingUser, rentalId: string, debitId: string) {
+    const [part] = await withTenant(web.db, owner.operatorId, (tx) =>
+      tx
+        .select({ ledgerLineId: debitItems.ledgerLineId })
+        .from(debitItems)
+        .where(and(eq(debitItems.operatorId, owner.operatorId), eq(debitItems.paymentId, debitId))),
+    );
+    const paid = await recordPayment(web.db, owner, rentalId, {
+      amountCents: 350_00,
+      method: "bank_transfer",
+      reference: "PAID",
+      occurredOn: new Date().toISOString().slice(0, 10),
+      namedLineIds: [part!.ledgerLineId],
+    });
+    expect(paid.status).toBe("saved");
+  }
+
+  /** The payments links made for a rental, as they stand. */
+  async function linksOf(owner: ActingUser, rentalId: string) {
+    return withTenant(web.db, owner.operatorId, (tx) =>
+      tx
+        .select({ id: renterLinks.id, cancelledAt: renterLinks.cancelledAt })
+        .from(renterLinks)
+        .where(
+          and(eq(renterLinks.operatorId, owner.operatorId), eq(renterLinks.rentalId, rentalId)),
+        ),
     );
   }
 
@@ -387,7 +424,7 @@ describe("telling people of a payment not paid", () => {
       expect(toBusiness!.text).toContain("Riley Renter");
       expect(toBusiness!.text).toContain("The Renter's bank did not pay it");
       expect(toBusiness!.text).toContain("No automatic second try");
-      expect(toBusiness!.text).toContain("The Renter was emailed on");
+      expect(toBusiness!.text).toContain("An email was sent to the Renter on");
       expect(toBusiness!.text).toContain(`${PAYMENTS_APP_URL}/rentals/${rentalId}?tab=money`);
 
       const notices = await failureNoticesOf(owner, rentalId);
@@ -425,6 +462,29 @@ describe("telling people of a payment not paid", () => {
       }
       // The subject shows on a locked phone: no amount there either.
       expect(toRenter!.subject).not.toContain("$");
+    });
+
+    it("tells the business once of a debit that failed for a second reason, in its latest words", async () => {
+      const owner = await newBusiness();
+      const { rentalId, debit } = await failedDebit(owner, emailOf("found-after"));
+      // As after a debit first marked "not sent" that Stripe had after all: its first notice still waits.
+      await withTenant(web.db, owner.operatorId, (tx) =>
+        addFailureNotices(tx, owner.operatorId, { id: debit.id, rentalId }, "not_sent", new Date()),
+      );
+      expect(await failureNoticesOf(owner, rentalId)).toHaveLength(3);
+
+      const sent = await sendAt(nextPerth(12), owner);
+
+      const toBusiness = sent.find((message) => message.to === owner.userEmail);
+      expect(toBusiness!.subject).toBe("Direct debit not paid");
+      expect(toBusiness!.text).toContain("The Renter's bank did not pay it");
+      expect(toBusiness!.text).not.toContain("Not sent to Stripe");
+      const byReason = Object.fromEntries(
+        (await failureNoticesOf(owner, rentalId))
+          .filter((notice) => notice.reader === "business")
+          .map((notice) => [notice.failureCode, notice.state]),
+      );
+      expect(byReason).toEqual({ not_sent: "withdrawn", refer_to_customer: "sent" });
     });
 
     it("sends the business's email to the address in Business details when there is one", async () => {
@@ -509,6 +569,24 @@ describe("telling people of a payment not paid", () => {
       expect(told.byPayment.has(debit.id)).toBe(false);
       expect(told.directDebitEnd).toEqual({ state: "waiting", sentAt: null });
     });
+
+    it("says nothing of an older direct debit's end under a newer one that never worked", async () => {
+      const owner = await newBusiness();
+      const { rentalId, renterId } = await debitOnItsWay(owner, emailOf("older-end"));
+      await endDirectDebit(owner, renterId);
+      // A new one that failed its set-up checks: ended without ever working, so nobody was told.
+      await superuser.db.execute(sql`
+        insert into payment_mandates (operator_id, renter_id, method, status, end_reason,
+          stripe_setup_intent_id, stripe_payment_method_id, stripe_mandate_id, set_up_at, ended_at,
+          created_at)
+        values (${owner.operatorId}, ${renterId}, 'becs_debit', 'inactive', 'cancelled',
+          'seti_bad' || md5(random()::text), 'pm_bad' || md5(random()::text),
+          'mandate_bad' || md5(random()::text), now(), now(), now() + interval '1 minute')`);
+
+      const told = await loadRenterTold(web.db, owner.operatorId, { id: rentalId, renterId });
+
+      expect(told.directDebitEnd).toBeNull();
+    });
   });
 
   describe("when a Renter is emailed", () => {
@@ -521,7 +599,9 @@ describe("telling people of a payment not paid", () => {
       const atNight = await sendAt(night, owner);
 
       expect(atNight.map((message) => message.to)).toEqual([owner.userEmail]);
-      expect(atNight[0]!.text).toContain("The Renter will be emailed (between 7:30am and 9pm)");
+      expect(atNight[0]!.text).toContain(
+        "The Renter will be emailed (between 7:30am and 9pm, from 9am at weekends)",
+      );
       expect(statesOf(await failureNoticesOf(owner, rentalId))).toEqual({
         business: "sent",
         renter: "waiting",
@@ -547,7 +627,9 @@ describe("telling people of a payment not paid", () => {
       const sent = await sendAt(noon, owner);
 
       expect(sent.map((message) => message.to)).toEqual([owner.userEmail]);
-      expect(sent[0]!.text).toContain("Email to the Renter held: three already sent this week");
+      expect(sent[0]!.text).toContain(
+        "Email to the Renter held: three already sent in the last 7 days",
+      );
       const notices = (await failureNoticesOf(owner, rentalId)).filter(
         (notice) => notice.state !== "sent",
       );
@@ -611,32 +693,53 @@ describe("telling people of a payment not paid", () => {
       });
     });
 
+    it("says at once, at any hour, that a Renter with no email address will not be emailed", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await failedDebit(owner, null);
+
+      const atNight = await sendAt(nextPerth(23), owner);
+
+      // Never "will be emailed" of one who never will be: the business's one email is its only word.
+      expect(atNight.map((message) => message.to)).toEqual([owner.userEmail]);
+      expect(atNight[0]!.text).toContain("The Renter has no email address. Call them");
+      expect(atNight[0]!.text).not.toContain("will be emailed");
+      expect(statesOf(await failureNoticesOf(owner, rentalId))).toEqual({
+        business: "sent",
+        renter: "no_address",
+      });
+    });
+
+    it("does not email a Renter when the business has no phone or email for them to answer to", async () => {
+      const owner = await newBusiness();
+      await superuser.db
+        .update(operators)
+        .set({ phone: null })
+        .where(eq(operators.id, owner.operatorId));
+      const email = emailOf("nobody-to-ask");
+      const { rentalId } = await failedDebit(owner, email);
+
+      const sent = await sendAt(nextPerth(12), owner);
+
+      expect(sent.map((message) => message.to)).toEqual([owner.userEmail]);
+      expect(sent[0]!.text).toContain(
+        "The Renter was not emailed: Business details has no phone or email for them to reach you",
+      );
+      expect(statesOf(await failureNoticesOf(owner, rentalId))).toEqual({
+        business: "sent",
+        renter: "no_contact",
+      });
+    });
+
     it("does not email a Renter who paid another way before the email could go", async () => {
       const owner = await newBusiness();
       const { rentalId, debit } = await failedDebit(owner, emailOf("paid"));
-      const [part] = await withTenant(web.db, owner.operatorId, (tx) =>
-        tx
-          .select({ ledgerLineId: debitItems.ledgerLineId })
-          .from(debitItems)
-          .where(
-            and(eq(debitItems.operatorId, owner.operatorId), eq(debitItems.paymentId, debit.id)),
-          ),
-      );
-      // Paid by transfer for the very week the debit was for.
-      const paid = await recordPayment(web.db, owner, rentalId, {
-        amountCents: 350_00,
-        method: "bank_transfer",
-        reference: "PAID",
-        occurredOn: new Date().toISOString().slice(0, 10),
-        namedLineIds: [part!.ledgerLineId],
-      });
-      expect(paid.status).toBe("saved");
+      await payDebitByHand(owner, rentalId, debit.id);
 
       const sent = await sendAt(nextPerth(12), owner);
 
       // The business still hears that the debit failed; the Renter has nothing left to be told.
       expect(sent.map((message) => message.to)).toEqual([owner.userEmail]);
-      expect(sent[0]!.text).toContain("The Renter was not emailed: it was paid or put right first");
+      expect(sent[0]!.text).toContain("The Renter was not emailed: it was no longer needed");
       expect(statesOf(await failureNoticesOf(owner, rentalId))).toEqual({
         business: "sent",
         renter: "withdrawn",
@@ -695,6 +798,93 @@ describe("telling people of a payment not paid", () => {
       for (const notice of await failureNoticesOf(owner, rentalId)) {
         expect(notice).toMatchObject({ state: "sent", tries: 2 });
       }
+    });
+
+    it("sends each email once when two runs work the same business at the same moment", async () => {
+      const owner = await newBusiness();
+      const email = emailOf("twice");
+      const { rentalId } = await failedDebit(owner, email);
+      const noon = nextPerth(12);
+      const sent: EmailMessage[] = [];
+
+      await Promise.all([
+        sendNoticesForOperator(noticeDeps(noon, sent), owner.operatorId),
+        sendNoticesForOperator(noticeDeps(noon, sent), owner.operatorId),
+      ]);
+
+      expect(sent.map((message) => message.to).sort()).toEqual([email, owner.userEmail].sort());
+      for (const notice of await failureNoticesOf(owner, rentalId)) {
+        expect(notice).toMatchObject({ state: "sent", tries: 1 });
+      }
+    });
+
+    it("takes a notice for one run only: a second claim inside ten minutes gets nothing", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await failedDebit(owner, emailOf("claimed"));
+      const notices = (await failureNoticesOf(owner, rentalId)).map((notice) => ({
+        kind: "failure" as const,
+        id: notice.id,
+      }));
+      const noon = nextPerth(12);
+      const claimAt = (now: Date) =>
+        withTenant(web.db, owner.operatorId, (tx) =>
+          claimNotices(tx, owner.operatorId, notices, now),
+        );
+
+      expect(await claimAt(noon)).toHaveLength(2);
+      expect(await claimAt(new Date(noon.getTime() + 9 * MINUTE_MS))).toEqual([]);
+      // A run that was cut off: its notices are free again after ten minutes.
+      expect(await claimAt(new Date(noon.getTime() + 10 * MINUTE_MS))).toHaveLength(2);
+    });
+
+    it("cancels the payments link it made when the email carrying it does not go", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await failedDebit(owner, emailOf("no-link"), ACCOUNT_CLOSED);
+      const noon = nextPerth(12);
+
+      await loggingErrors(() =>
+        sendNoticesForOperator(noticeDeps(noon, [], failingSender), owner.operatorId).catch(
+          () => undefined,
+        ),
+      );
+
+      // Nobody holds that link's address: the rental's page must not show it as sent.
+      const unsent = await linksOf(owner, rentalId);
+      expect(unsent).toHaveLength(1);
+      expect(unsent[0]!.cancelledAt).not.toBeNull();
+
+      // The next run makes a new one, and that one stays.
+      const [toRenter] = await sendAt(new Date(noon.getTime() + 3 * HOUR_MS), owner);
+      expect(toRenter!.text).toMatch(/\/r\/[\w-]+/);
+      const links = await linksOf(owner, rentalId);
+      expect(links.filter((link) => link.cancelledAt === null)).toHaveLength(1);
+    });
+
+    it("reports a business with nowhere to be told, and gives its notices up in their turn", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await failedDebit(owner, null);
+      // No email in Business details, and its only User gone.
+      await superuser.db
+        .update(users)
+        .set({ archivedAt: new Date() })
+        .where(eq(users.id, owner.userId));
+      const noon = nextPerth(12);
+
+      await loggingErrors(() =>
+        expect(sendNoticesForOperator(noticeDeps(noon, []), owner.operatorId)).rejects.toThrow(
+          "1 emails about payments not paid could not be sent",
+        ),
+      );
+
+      // Nothing was taken for sending, and the Renter's own notice was still decided.
+      expect(statesOf(await failureNoticesOf(owner, rentalId))).toEqual({
+        business: "waiting",
+        renter: "no_address",
+      });
+      expect(await sendAt(new Date(noon.getTime() + 3 * DAY_MS + HOUR_MS), owner)).toEqual([]);
+      expect(statesOf(await failureNoticesOf(owner, rentalId))).toMatchObject({
+        business: "gave_up",
+      });
     });
 
     it("gives up after three days, and the row says so", async () => {
@@ -798,12 +988,107 @@ describe("telling people of a payment not paid", () => {
       }
       expect(sent[2]!.subject).toBe("2 payment problems to look at");
       expect(sent[2]!.text).not.toContain("Direct debit ended");
+      // The Renter's "ended" notice went in that one email; the business's is told by its failed debit's line.
       for (const renterId of [first.renterId, second.renterId]) {
         expect(statesOf(await mandateNoticesOf(owner, renterId))).toEqual({
           business: "covered",
-          renter: "covered",
+          renter: "sent",
         });
       }
+      expect(await sendAt(new Date(Date.now() + 3 * DAY_MS), owner)).toEqual([]);
+    });
+
+    it("says the direct debit ended from the failed debit's own reason, before Stripe's news of the end arrives", async () => {
+      const owner = await newBusiness();
+      const email = emailOf("ended-later");
+      const { renterId } = await failedDebit(owner, email, ACCOUNT_CLOSED);
+      const noon = nextPerth(12);
+
+      // Our record of the direct debit still reads working: Stripe's word of its end has not come.
+      const [toRenter] = await sendAt(noon, owner);
+
+      expect(toRenter!.to).toBe(email);
+      expect(toRenter!.text).toContain("has ended");
+      expect(toRenter!.text).toMatch(/\/r\/[\w-]+/);
+
+      // The news arrives afterwards: the email that went already said it, so nothing more goes.
+      await endDirectDebit(owner, renterId, new Date(noon.getTime() + HOUR_MS));
+      expect(await sendAt(new Date(noon.getTime() + 3 * HOUR_MS), owner)).toEqual([]);
+      expect(statesOf(await mandateNoticesOf(owner, renterId))).toEqual({
+        business: "covered",
+        renter: "covered",
+      });
+    });
+
+    it("still tells the Renter their direct debit ended when the failed debit's own email never went", async () => {
+      const owner = await newBusiness();
+      const email = emailOf("ended-paid");
+      const { rentalId, renterId, debit } = await failedDebit(owner, email, ACCOUNT_CLOSED);
+      await payDebitByHand(owner, rentalId, debit.id);
+      const endedAt = nextPerth(12);
+      await endDirectDebit(owner, renterId, endedAt);
+
+      const sent = await sendAt(new Date(endedAt.getTime() + HOUR_MS), owner);
+
+      // Nothing is owing, so no "not paid" email; the end of the direct debit is news of its own.
+      const toRenter = sent.find((message) => message.to === email);
+      expect(toRenter!.subject).toBe(`About your direct debit to ${owner.name}`);
+      expect(toRenter!.text).toContain("has ended");
+      expect(toRenter!.text).not.toContain("was not paid by your bank");
+      expect(
+        statesOf(
+          (await failureNoticesOf(owner, rentalId)).filter((notice) => notice.reader === "renter"),
+        ),
+      ).toEqual({ renter: "withdrawn" });
+      expect(statesOf(await mandateNoticesOf(owner, renterId))).toMatchObject({ renter: "sent" });
+    });
+
+    it("never emails the Renter's address about a direct debit that ended with a reason about the account holder", async () => {
+      const owner = await newBusiness();
+      const toldAfter = await debitOnItsWay(owner, emailOf("holder-after"));
+      const toldBefore = await debitOnItsWay(owner, emailOf("holder-before"));
+      const endedAt = nextPerth(12);
+      const deceased = { failureCode: "recipient_deceased", occurredAt: endedAt };
+      // The failure is known when the end is recorded: no notice for the Renter is written at all.
+      await deliver(
+        stripe.settleDebit(toldAfter.debit.stripePaymentIntentId!, false, deceased),
+        endedAt,
+      );
+      await endDirectDebit(owner, toldAfter.renterId, endedAt);
+      // The end arrives first: the Renter's notice is written, then withdrawn when it is decided.
+      await endDirectDebit(owner, toldBefore.renterId, endedAt);
+      await deliver(
+        stripe.settleDebit(toldBefore.debit.stripePaymentIntentId!, false, deceased),
+        endedAt,
+      );
+
+      const sent = await sendAt(new Date(endedAt.getTime() + HOUR_MS), owner);
+
+      expect(sent.map((message) => message.to)).toEqual([owner.userEmail]);
+      expect(sent[0]!.text).toContain("The reason is on the rental's page");
+      expect(statesOf(await mandateNoticesOf(owner, toldAfter.renterId))).toEqual({
+        business: "sent",
+      });
+      expect(statesOf(await mandateNoticesOf(owner, toldBefore.renterId))).toEqual({
+        business: "sent",
+        renter: "withdrawn",
+      });
+    });
+
+    it("names a rental whose debits are not paused, so a Renter with another car out is still told", async () => {
+      const owner = await newBusiness();
+      const email = emailOf("two-cars");
+      const longestOut = await debitOnItsWay(owner, email);
+      const other = await debitOnItsWay(owner, email, longestOut.renterId);
+      await setDebitsPaused(web.db, owner, longestOut.rentalId, { reason: "Payment arrangement" });
+      const endedAt = nextPerth(12);
+
+      await endDirectDebit(owner, longestOut.renterId, endedAt);
+
+      const notices = await mandateNoticesOf(owner, longestOut.renterId);
+      expect(notices.map((notice) => notice.rentalId)).toEqual([other.rentalId, other.rentalId]);
+      const sent = await sendAt(new Date(endedAt.getTime() + HOUR_MS), owner);
+      expect(sent.map((message) => message.to)).toEqual([email, owner.userEmail]);
     });
 
     it("tells nobody when the Renter has no rental out", async () => {
@@ -867,6 +1152,25 @@ describe("telling people of a payment not paid", () => {
       expect(sent[0]!.text).not.toContain("We will not try");
       expect(sent[1]!.subject).toBe("Bond payment not paid");
       expect(sent[1]!.text).toContain("No second try");
+    });
+
+    it("never says a direct debit ended: a bond is paid on Stripe's page, under none", async () => {
+      const owner = await newBusiness();
+      const bondKit = paymentsTestKit(() => ({ web, stripe }), []);
+      const rental = await bondKit.bookedRental(owner);
+      const visit = await bondKit.openedPaymentsLink(owner, rental.rentalId);
+      const sessionId = await bondKit.visitStripe(visit, "bond");
+      await deliver(stripe.finishCheckout(sessionId, "becs_debit"));
+      await deliver(stripe.settlePayment(sessionId, false, undefined, ACCOUNT_CLOSED));
+
+      const [toRenter, toBusiness] = await sendAt(nextPerth(12), owner);
+
+      expect(toRenter!.subject).toBe(`${RENTER_SUBJECT_START} ${owner.name}`);
+      expect(toRenter!.text).toContain("You can pay the bond again on your payments page.");
+      expect(toRenter!.text).not.toContain("has ended");
+      expect(toBusiness!.text).toContain("The bank account is closed.");
+      expect(toBusiness!.text).not.toContain("direct debit has ended");
+      expect(toBusiness!.text).not.toContain("Ask the Renter for a new direct debit");
     });
   });
 

@@ -13,6 +13,8 @@ export interface LinksToCancel {
   rentalId?: string;
   /** One change of terms' own form link, leaving the rental's other changes' links alone (review A3-2). */
   rentalChangeId?: string;
+  /** One link alone: one the app made for an email of its own that then did not go. */
+  linkId?: string;
 }
 
 /** Only the Renter's details form link: a new one, or its submission approved, leaves signing alone. */
@@ -63,6 +65,7 @@ export async function cancelLinksAs(
         which.purpose ? eq(renterLinks.purpose, which.purpose) : undefined,
         which.rentalId ? eq(renterLinks.rentalId, which.rentalId) : undefined,
         which.rentalChangeId ? eq(renterLinks.rentalChangeId, which.rentalChangeId) : undefined,
+        which.linkId ? eq(renterLinks.id, which.linkId) : undefined,
         isNull(renterLinks.cancelledAt),
       ),
     )

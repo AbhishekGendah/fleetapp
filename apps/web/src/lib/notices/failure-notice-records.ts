@@ -8,7 +8,9 @@ import {
   mandateEndNotices,
   rentals,
 } from "@fleetapp/db/schema";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
+
+import { mandatesAboutAccountHolder } from "./notice-queries";
 
 const SYSTEM_ACTOR = { type: "system", id: null } as const;
 
@@ -16,10 +18,11 @@ const SYSTEM_ACTOR = { type: "system", id: null } as const;
  * The notices of a failed debit or bond payment (docs/plans/phase-4-slice-6.md,
  * step 6b), written in the same step that records the failure, under the
  * rental's lock: the business always, the Renter only when their own bank
- * did not pay (`failureNoticeReaders`). One per payment and reader for
- * good, so Stripe's message arriving twice, or the follow-up reading the
- * same failure, adds nothing. Nothing is sent here: the follow-up job sends
- * what is waiting.
+ * did not pay (`failureNoticeReaders`). One per payment, reader and reason
+ * for good, so Stripe's message arriving twice, or the follow-up reading
+ * the same failure, adds nothing, while a debit marked "not sent" that
+ * Stripe had after all and the bank then bounced is told again. Nothing is
+ * sent here: the follow-up job sends what is waiting.
  */
 export async function addFailureNotices(
   tx: AnyTransaction,
@@ -35,6 +38,7 @@ export async function addFailureNotices(
         operatorId,
         rentalId: payment.rentalId,
         paymentId: payment.id,
+        failureCode,
         reader,
         createdAt: now,
         updatedAt: now,
@@ -49,15 +53,22 @@ export async function addFailureNotices(
       entityType: ACTIVITY_ENTITY_TYPES.failureNotice,
       entityId: notice.id,
       action: ACTIVITY_ACTIONS.created,
-      valuesAfter: { paymentId: payment.id, rentalId: payment.rentalId, reader: notice.reader },
+      valuesAfter: {
+        paymentId: payment.id,
+        rentalId: payment.rentalId,
+        reader: notice.reader,
+        failureCode,
+      },
     });
   }
 }
 
 /**
  * The rental a direct debit's end is told about: the Renter's rental that
- * is out, the one out longest when a business Renter has several. None
- * out, nobody is told: there is nothing to collect by direct debit.
+ * is out, the one out longest when a business Renter has several. One whose
+ * debits are paused only if none other is out: its Renter is not emailed
+ * while it is. None out, nobody is told: there is nothing to collect by
+ * direct debit.
  */
 async function rentalOutOf(
   tx: AnyTransaction,
@@ -74,15 +85,21 @@ async function rentalOutOf(
         eq(rentals.status, "active"),
       ),
     )
-    .orderBy(asc(rentals.handedOverAt), asc(rentals.id))
+    .orderBy(
+      asc(sql`${rentals.debitsPausedAt} is not null`),
+      asc(rentals.handedOverAt),
+      asc(rentals.id),
+    )
     .limit(1);
   return rental?.id ?? null;
 }
 
 /**
- * The notices of a direct debit the Renter or their bank ended, for the
+ * The notices of a direct debit that was working and has ended, for the
  * business and the Renter: written as its end is recorded, once per direct
- * debit. Never called for one the business replaced.
+ * debit. Never called for one a newer direct debit replaced. Only the
+ * business's when a debit under it failed with a reason about the account
+ * holder (the send job checks again, for a failure that arrives after).
  */
 export async function addMandateEndNotices(
   tx: AnyTransaction,
@@ -94,10 +111,14 @@ export async function addMandateEndNotices(
   if (rentalId === null) {
     return;
   }
+  const aboutAccountHolder = await mandatesAboutAccountHolder(tx, operatorId, [mandate.id]);
+  const readers = NOTICE_READERS.filter(
+    (reader) => reader !== "renter" || !aboutAccountHolder.has(mandate.id),
+  );
   const added = await tx
     .insert(mandateEndNotices)
     .values(
-      NOTICE_READERS.map((reader) => ({
+      readers.map((reader) => ({
         operatorId,
         renterId: mandate.renterId,
         rentalId,
