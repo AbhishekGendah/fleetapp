@@ -10,7 +10,7 @@ To be written when the steps below are done.
 
 ## Progress
 
-- [ ] C1. Is the plan still true? (names, rules and numbers checked against the code)
+- [x] C1. Is the plan still true? (names, rules and numbers checked against the code)
 - [ ] C2. Fold in the two money reviews and everything left "for slice 6"
 - [ ] C3. Failure reasons, from Stripe's own documentation
 - [ ] C4. The design, attacked (with numbers)
@@ -24,6 +24,74 @@ To be written when the steps below are done.
 ## Workings
 
 (Each step's workings are added below as it is done.)
+
+### C1. Is the plan still true? (checked against the code, 13 Dec 2026)
+
+Every statement the plan of 5 Nov makes about the code was checked by a
+read-only pass over the code as it is on main (after the hand-payment
+merge). What had drifted, most important first. File and line are given
+so each can be checked.
+
+| # | The plan said | What is true today | Evidence |
+| --- | --- | --- | --- |
+| 1 | The database update is number 0065 | 0065 to 0071 exist; the next free number is **0072** | `packages/db/migrations/` |
+| 2 | A second try's part is allowed once "the notice date has come" | A debit part for a one-off charge must also fall inside its notice window, which ends 7 days after the part's week. A second try three working days after a bank failure usually lands after that, so the database would refuse it | `0065_debit_parts_left_out.sql` (`check_debit_item`); `packages/core/src/one-off-notice.ts:43, 78-99` |
+| 3 | "`debit_items` allows one part per charge today, so the retry's part needs that rule widened" | True, and worse than it reads: the rule is one row per (charge line, part number) for good, and a failed part and a part left out both use the slot. A second row is a unique violation, which the debit run does not catch: the whole rental's debit fails | `packages/db/src/schema/debits.ts:194`; `apps/web/src/lib/debits/debit-reserve.ts:353-365` |
+| 4 | "Slice 5's unique rule (rental, week, attempt) refuses a second retry" | That rule covers weekly debits only. One-off debits and a new "owing now" debit have no such rule. `attempt` is never set by any code (every row is 1) | `packages/db/src/schema/payments.ts:193-195, 211-217` |
+| 5 | "A database rule allows one pending owing-now debit per rental" | Cannot be built as written: an index condition may not compare the new purpose as text in the update that adds it | `payments.ts:191-192` |
+| 6 | The retry day counts from "the failure's day (Stripe's time)" | Stripe's time of the failure is not kept. `settled_at` on a failed debit is the moment we handled it | `apps/web/src/lib/debits/debit-outcome.ts:128-146, 254-280` |
+| 7 | "Not sent" is found "after 23 hours" | Also after 15 minutes when the debit can no longer be made, and at once at a Stripe disconnect | `debit-run.ts:92-121, 434-450`; `packages/core/src/weekly-debits.ts:368-370, 403-409` |
+| 8 | Our own failures are "never sent" and "Stripe disconnect" | The list (`OWN_FAILURE_CODES`) also has "does not match ours". It does **not** have the business's own limit (`amount_too_large`, `payment_method_amount_too_large`), a refusal by Stripe when asked, or a failure with no code. Finding A-03 stands | `weekly-debits.ts:396-400, 416-419` |
+| 9 | Late fees "checked with the existing `missingMergeFields`" | Wrong function: that one lists fields with no data. "Does the template contain this field" is `mergeFieldsUsed`; the template warning uses `missingRentTermFields`. No late-fee field exists yet | `packages/core/src/contracts.ts:319-334, 617-627` |
+| 10 | The Owing page uses "RecordList: a table on wide screens, cards on phones" | `RecordList` is cards only. The table that becomes cards is `DataList`, which Rentals, Renters and Cars use | `packages/ui/src/components/record-list.tsx`, `data-list.tsx` |
+| 11 | "Money pending by debit covers the oldest owing charges first" | Money on its way counts against its own charges, not the oldest; money booked for a debit whose day has not come is also set aside | `packages/core/src/ledger.ts:337-360`; `apps/web/src/lib/debits/debit-standing.ts:172-199` |
+| 12 | The late fee is added by "the daily rent run" with "a built-in late_fee type" | The type exists (taxable by default). But there is no way for the system to add a charge: `addCharge` needs a signed-in User and an open rental; the rent run visits only weekly-rent rentals that are out, or back within 60 days; nothing links one ledger line to another | `apps/web/src/lib/ledger/ledger-records.ts:175-205`; `rent-job.ts:192-220` |
+| 13 | A late fee is "collected as a one-off charge (slice 5's default)" | The default is now "Invoice only, don't debit", so a late fee would never be debited unless the business chose otherwise on that rental | `weekly-debits.ts:29`; `packages/core/src/settings.ts:156` |
+| 14 | Grace days "are copied onto each rental … older ones read off" | Every rental already carries the grace days in its copy of the settings (the whole settings document is copied), chosen when the setting only changed what Overdue showed. Older rentals read the default 2 | `apps/web/src/lib/rentals/rental-records.ts:204-205`; `settings.ts:249-254` |
+| 15 | Each email "sent once … a failed send retried by the debit run" | Nothing exists to reuse: no outbox, no once-only rule, and the only email transport today is the test inbox (Postmark is not set up). Every operational email today goes to AGS, never to the business; which business address to use is not decided | `packages/email/src/email-sender.ts`; `packages/db/src/schema/contracts.ts:187-210` |
+| 16 | "How to pay" is on Settings → Payments | It is edited under Settings → Invoices and printed on invoices only | `settings.ts:174`; `apps/web/src/app/settings/invoices/` |
+| 17 | A direct debit cancelled by the bank: alert and email (new) | Confirmed nothing exists: the status changes and the activity log is written; nobody is told | `apps/web/src/lib/payments/renter-payment-records.ts:489-520` |
+| 18 | "Take it now is gone" | Gone from the rental page ("Debit on [date]"), but the label "Take it now" is still shown in Settings for the default collection choice | `weekly-debits.ts:34`; `apps/web/src/lib/settings/choice-setting-input.ts:42-46` |
+| 19 | A new "Owing" page | The Renters list already has an "Owing" column and an Overdue badge fed by the shared reader. A separate page would repeat it | `apps/web/src/app/renters/renter-list.tsx:213-219`; `apps/web/src/lib/debits/debit-standing.ts:233-258` |
+| 20 | (not said) | The demo data has no direct debit, debit or failure at all; the stand-in bank exists only in tests | `apps/web/src/lib/demo-data/demo-money.ts:50-80` |
+
+**What the debit run assumes that a second try collides with** (none of
+it in the old plan):
+
+- "Dealt with" counts every part row, failed and left out included, and
+  ten places read it: which week is due, which one-off parts are due,
+  booked money, "waiting for debit", the notice run, which rentals and
+  businesses the night visits (`rentalsToDebit` needs no part dealt
+  with; `operators_with_debits_due` counts parts), the notice's "parts
+  before", and "no plan change once a part exists"
+  (`debit-facts.ts:496-502` and its callers).
+- Only rent weeks begun in the last 7 days are debited
+  (`DEBIT_LOOKBACK_DAYS`); a second try is usually 8 to 12 days after
+  the week began.
+- The night does not visit a rental that is back, or a business with no
+  rental out, so a second try there would never be made.
+- "A debit failed" stays set on a charge for good, even after a later
+  debit for it clears (`failedChargeIdsOf`, `debit-facts.ts:531-538`).
+- The database refuses failed → succeeded except for "not sent".
+- A debit with no parts is invisible per charge: Overdue would still
+  show its charges as late while it is on its way, and when it clears
+  its money pays the oldest charge first. So "Debit what's owing now"
+  must name its charges, as every other debit does.
+
+**Checked and still true**: debits are `payments` rows with parts; a
+failed debit never had a ledger line; a bounce after success arrives as
+a dispute; the request key is the payment row's own ID; "not sent" that
+later proves paid becomes paid; the suspended, archived and paused
+checks; settings live in one document checked by Zod, copied whole onto
+each rental; `paymentGraceDays` (default 2, 0 to 30); `lateCharges` in
+packages/core; the built-in `late_fee` type; nuqs for list filters;
+packages/ui has every piece named except as corrected above.
+
+**The two unticked leftovers** (N1 and N14, from C2): N1's fix is in
+the code (a refused one-off part is in the alert to AGS,
+`debit-problem-reports.ts`); N14 is closed by update 0065 (a capped
+part records what was taken). Both are ticked on the launch checklist
+with this work.
 
 ### C2. What the two money reviews and the later fixes left for slice 6
 

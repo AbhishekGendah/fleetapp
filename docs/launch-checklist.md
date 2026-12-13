@@ -307,7 +307,7 @@ From the weekly debits review (Phase 4 slice 5, 9 Nov 2026), not blocking:
 
 docs/plans/one-off-charge-notice.md, put off on purpose:
 
-- [ ] From the third review round (13 Nov): a database refusal of a one-off part (`unlessRefused`, debit-reserve.ts) is only logged, not counted in the run's problems, so AGS gets no alert; count it so the nightly alert email fires.
+- [x] From the third review round (13 Nov): a database refusal of a one-off part (`unlessRefused`, debit-reserve.ts) is only logged, not counted in the run's problems, so AGS gets no alert; count it so the nightly alert email fires. Fixed 10 Dec 2026 with the money fixes (the `one_off_refused` problem in the nightly alert); ticked 13 Dec when the slice 6 stress test found it still listed.
 - [ ] `unlessRefused` catches every check refusal during the insert, not only the notice rule's; narrow it to the trigger's own error code.
 - [ ] Email invoice again (or a re-statement of a standing notice) on a covered charge still states "will be debited … on or after …" though nothing will be taken; drop the debit line when covered. Two charges can each pass the covered check against the same owing amount.
 - [ ] The trigger lets every part of a split be debited from the notice date; the code starts part k a week later each. Align the trigger with `noticeWindow`.
@@ -321,7 +321,7 @@ docs/plans/one-off-charge-notice.md, put off on purpose:
 - [ ] A browser test for "Invoice not sent" and Email invoice again (the browser tests' email always sends; covered by the app's own tests only).
 - [ ] An email that bounces after it was sent keeps its notice date (we did send it); decide whether a bounce should stop the debit once bounces are recorded from Postmark.
 - [ ] Notice is counted in calendar days: an invoice emailed at 23:59 gives about 2 days 5 hours of real notice before a 3-day debit; the lawyer to say whether that is enough (docs/legal-notes.md).
-- [ ] A one-off debit capped at what is owing records the full charge as its item, so the rest counts as collected; check it was really paid another way.
+- [x] A one-off debit capped at what is owing records the full charge as its item, so the rest counts as collected; check it was really paid another way. Fixed 10 Dec 2026 with the money fixes (a part records what was taken, update 0065); ticked 13 Dec when the slice 6 stress test found it still listed.
 - [x] A send across midnight was refused after the email went: fixed (13 Nov 2026), each notice counts from the day its email was sent (`emailed_at`).
 - [ ] If recording a notice (or an email try) fails after the email went, the Renter was told but no notice stands, so the run emails them again with a new date.
 - [ ] operators_with_debits_due and operators_with_charge_notices_due also name businesses with only reversed charges or notices whose date hasn't come; harmless (the app checks), but they wake the run for nothing.
