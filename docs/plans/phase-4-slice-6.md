@@ -1,8 +1,8 @@
 # Phase 4 slice 6: failed payments and money owing
 
-Status: **refreshed and stress-tested 13 Dec 2026. Both decisions made.
-Waiting for Abhi's approval.** Touches money, schema and Stripe: nothing is built until
-approved. It replaces the draft of 5 Nov 2026.
+Status: **approved by Abhi 13 Dec 2026. Step 6a is built (13 Dec 2026,
+"What 6a built" below); 6b is next, once 6a is live on the dev site.**
+It replaces the draft of 5 Nov 2026.
 
 Workings and evidence for everything here:
 docs/reviews/2026-12-slice-6-stress-test.md (steps C1 to C7).
@@ -154,6 +154,66 @@ the dev site.
 
 No Renter is emailed and no debit is made differently after 6a. The
 rental page's failure wording improves.
+
+#### What 6a built (13 Dec 2026)
+
+Migration `0072_debit_tries_and_failure_facts`. The choices made while
+building, each the cautious one:
+
+- **Whose failure** is decided by the code alone (the table above, in
+  `packages/core/src/debit-failures.ts`). **How it arrived** is kept
+  beside it as a fact: refused by Stripe, reported by the bank, ours, or
+  not known. One of Stripe's two limit codes is always "refused by
+  Stripe", however it arrives. A failure with no reason at all, or one
+  on a debit whose answer never reached us, is "not known": it is never
+  put on the bank by guesswork.
+- **A failure code is saved only if it is shaped like a code** (lower-case
+  letters, digits and underscores, up to 64). Anything else is saved as
+  no code, by the app and by a rule in the database, so Stripe's free
+  text can never be stored or logged.
+- **Wording changed from the examples above** after reading Stripe's own
+  pages again in the review: `refer_to_customer` reads "The Renter's
+  bank did not pay it (for example not enough money, or the Renter
+  stopped it)", because Stripe gives both causes and does not say which
+  is likelier; the two limit codes read "Over your Stripe direct-debit
+  limit for the week" and "Over your Stripe limit for a single direct
+  debit", because only the weekly one frees up by itself. A code the
+  app does not know is worded by how it arrived and never shows the
+  code.
+- **When it cleared.** Stripe's own time is the time of Stripe's message
+  when the message tells of that outcome; otherwise Stripe's list of
+  events is searched for it (inside limits: 1,000 events, 20 seconds).
+  The payment's ledger line is dated by Stripe's time, or by the day the
+  app recorded it when Stripe's time cannot be had. A failed search
+  never stops the money being recorded. The pages say "cleared on" only
+  with Stripe's time, and "recorded as cleared on" (the day only)
+  otherwise.
+- **"Not sent" is final** at once when Stripe was never asked, or when a
+  look-up made at least 23 hours 15 minutes after the request finds
+  nothing. Until then the nightly run looks it up again. One found at
+  Stripe after all follows Stripe (on its way, cleared, or failed with
+  Stripe's reason); found after it was final, AGS is told to check
+  nothing was debited twice. **Debits marked "not sent" before this
+  update are not final yet:** the first nightly run looks each up once
+  (oldest first) and then makes it final or follows Stripe.
+- **The database's own rules**, beyond the try rules of item 4: a
+  failure's reason is replaced only when it was "not sent"; our own
+  three reasons are always marked ours; Stripe's time of an outcome is
+  written once; a payment that is no longer failed keeps nothing about
+  a failure.
+- **Left for step 6c's database update, on purpose** (no code makes a
+  second try before then; found in the 6a review): which failure each
+  kind of try may follow (a re-send only a debit never sent and final,
+  a second try only a debit the Renter's bank did not pay), judged on
+  "some earlier try", not "the try just before", so a debit the
+  business asked for in between does not hide the cause; and a lock on
+  the earlier tries' payments while the part rule reads them.
+
+Review: three reviewers (database, money, Stripe side), then every
+finding checked by two independent checkers. Nothing blocking; one
+must-fix (a failed search for Stripe's time stopped a cleared payment
+being recorded) and thirteen smaller ones fixed with tests; one found
+not real; the rest are in docs/launch-checklist.md ("Slice 6 step 6a").
 
 ### 6b. Telling people
 
@@ -431,7 +491,10 @@ table lock, and is not merged while the nightly jobs run.
   and by whom.
 - **6c.** `debit_retries` (the failed debit, kind, due day, what became
   of it, the debit it made; unique per failed debit and kind). The
-  one-off notice rule accepts the failure email as a fresh notice.
+  one-off notice rule accepts the failure email as a fresh notice. The
+  part rule (`app.check_debit_item`) also checks which failure each kind
+  of try follows and locks the earlier tries' payments while it reads
+  them (see "What 6a built").
 - **6d.** A new payment purpose for a debit the business asked for;
   who asked.
 - **6e.** An index only if the measurement asks for one.
@@ -496,6 +559,12 @@ Nothing below is assumed; each is proved on the dev site with Stripe's
 test bank accounts and written up.
 
 - How a limit refusal arrives (at once or later) and under which code.
+- That Stripe's list of events gives the time a debit cleared or failed
+  for a business's own account, and whether Stripe's newer events list
+  can be asked for one payment's events (the search 6a built looks
+  through every payment the business took since the debit).
+- What a debit cancelled in the business's own Stripe account sends,
+  and when.
 - That each failure code is where the app reads it.
 - What a failed debit costs and where Stripe reports the A$2.50.
 - Whether Stripe's own emails reach the Renter for a business's direct

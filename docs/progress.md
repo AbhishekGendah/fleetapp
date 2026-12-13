@@ -1792,13 +1792,46 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     rules, the penalty cases, the tax office's rulings. Marked
     "unverified".
   - Pushed to the working branch `ccr-46704b59-jjyhfo`, not main.
+- **Slice 6 step 6a: foundations for failed payments (13 Dec; plan
+  approved by Abhi 13 Dec).** Nothing new for a business to see except
+  clearer failure wording; no Renter is emailed and no debit is made
+  differently.
+  - Plan and what was built: docs/plans/phase-4-slice-6.md ("What 6a
+    built"). Database update `0072_debit_tries_and_failure_facts`.
+  - A failed debit's reason is read from one table of Stripe's real
+    codes ("whose failure"), in plain words; the Settings → Payments
+    reminder follows Stripe's two real limit codes (finding S6-01).
+  - Kept for each debit: how a failure arrived (Stripe refused, the bank
+    reported, ours, or not known), and the time Stripe says it cleared
+    or failed. A payment's ledger line is dated the day Stripe says it
+    cleared. The failure code is logged, as a code only.
+  - A debit "not sent" must be final before anything could try again,
+    and follows Stripe if Stripe has it after all.
+  - Each part of a debit has a try number and kind (the database's
+    rules for re-sends and second tries are in; nothing uses them yet).
+    Parts are counted as parts everywhere. A one-off debit re-checks
+    the rental is open under its lock.
+  - The many-ledgers test now makes failed, pending and second-try
+    debits and Stripe refunds.
+  - Review: three reviewers, every finding checked by two independent
+    checkers. No blocker; one must-fix and thirteen smaller ones fixed
+    with tests; the rest on docs/launch-checklist.md ("Slice 6 step
+    6a").
+  - Legal: docs/legal-notes.md ("Slice 6 step 6a"); nothing new to
+    disclose.
+  - Test checklist: new rows O-604 to O-607; O-556, O-557, O-566,
+    O-568, O-579 and O-586 changed and set back to "Not tested".
+  - Pushed to the working branch `ccr-46704b59-jjyhfo`, not main.
 
 ## Next
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
 slice 5 (weekly debits) is live; next slice 6 (failed payments and
-money owing): **its plan was refreshed on 13 Dec, both decisions are made, and it is
-waiting for Abhi's approval** (docs/plans/phase-4-slice-6.md).
+money owing), approved 13 Dec and built in six steps
+(docs/plans/phase-4-slice-6.md): **step 6a (foundations) is built and on
+the working branch; it goes to main, and so to the dev site, on Abhi's
+say-so. Step 6b (telling people) starts once 6a is live on the dev
+site.**
 Then 7 (closing a rental: bond refund, closing statement) and 8
 (profit per car, money on the dashboard), whose plans (5 Nov) still
 need refreshing and his approval; each now lists where it no longer
@@ -1912,14 +1945,20 @@ generator needs Abhi's say-so.
 
 ## Open items
 
-- **Slice 6 (13 Dec): waiting for Abhi's approval** of
-  docs/plans/phase-4-slice-6.md. Both decisions were answered 13 Dec
-  (yes to each): a late fee only where the Renter's bank was the reason
-  and after the second try; a rental's automatic debits stop after two
-  failures in a row. Its docs are on the working
-  branch `ccr-46704b59-jjyhfo`, not yet on main. For the lawyer before
-  launch: the consumer-lease question (L-01) and the late-fee wording.
-  A mockup of the Owing page comes before step 6e is built.
+- **Slice 6 (approved 13 Dec; step 6a built 13 Dec).** The plan
+  (docs/plans/phase-4-slice-6.md) and step 6a are on the working branch
+  `ccr-46704b59-jjyhfo`, not yet on main: **for Abhi to say** whether to
+  put them on main (not while the nightly jobs run). Then try O-556,
+  O-557, O-566, O-568, O-586 and O-604 to O-607 in the test checklist on
+  the dev site. Wording changed from the plan's examples, to tell Abhi:
+  the usual bank refusal now reads "(for example not enough money, or
+  the Renter stopped it)", and the two Stripe limits are worded apart.
+  Both decisions were answered 13 Dec (yes to each): a late fee only
+  where the Renter's bank was the reason and after the second try; a
+  rental's automatic debits stop after two failures in a row. For the
+  lawyer before launch: the consumer-lease question (L-01) and the
+  late-fee wording. A mockup of the Owing page comes before step 6e is
+  built.
 
 - From money review B (11 Dec): B-01, B-02 and B-08 are fixed, merged
   into main and live on the dev site (see Done). **For Abhi:** try

@@ -1704,3 +1704,52 @@ the date each was read are there. Not legal advice.
   own guidance pages. Everything resting on those is marked
   "unverified" in the stress test.
 
+## Slice 6 step 6a: what is kept about a debit's outcome (13 Dec 2026, built)
+
+Checked as part of the review of step 6a
+(docs/plans/phase-4-slice-6.md, "What 6a built"). Not legal advice.
+Nothing new needs disclosing to Renters or businesses.
+
+- **What is newly kept (Privacy Act, APP 3 and 11).** For each direct
+  debit: how a failure arrived (refused by Stripe, reported by the bank,
+  ours, or not known), the time Stripe says it cleared or failed, and
+  when a debit "not sent" became final. All about a payment already
+  held; no bank details; nothing new is collected from the Renter. The
+  failure reason is kept only as Stripe's short code. Stripe's free
+  text, which could name a person or a bank, is never saved or logged
+  (the app checks the code's shape and so does the database). The
+  activity log holds the code and how it arrived, nothing more. Server
+  logs name our own payment ID or Stripe's payment ID only.
+- **Accuracy (APP 10).** A payment is now dated the day Stripe says it
+  cleared, which is more accurate than the day the app noticed. Where
+  Stripe cannot give the time, the pages say "recorded as cleared on",
+  not "cleared on". How a failure arrived is recorded as "not known"
+  where it is not known, never guessed.
+- **What a business is told about a Renter (Australian Consumer Law,
+  misleading statements; defamation risk).** The wording for the usual
+  bank refusal no longer says "often not enough money". Stripe's own
+  pages give two causes for that code (not enough money, or the payment
+  was stopped) and do not say which is likelier, so the app says "for
+  example not enough money, or the Renter stopped it". A refusal by
+  Stripe over the business's own limit is never worded as the Renter's
+  bank refusing. A reason the app has no words for is never shown as a
+  code.
+- **The Renter's own copy of their records (APP 12).** Still plain
+  words, never a code. "Ended" now shows Stripe's own time of the
+  outcome where that is held.
+- **Sent overseas (APP 8).** One new question is asked of Stripe (its
+  list of the business's payment events, to find the time a debit
+  cleared). It sends Stripe nothing it does not already hold. Stripe is
+  already disclosed.
+- **Stripe's terms.** Reading a connected business's events as the
+  platform is ordinary use of Stripe's interface. Nothing found against
+  it.
+- **Spam Act.** No message is sent to anyone by step 6a.
+- **Records.** The new facts sit on the payment and in the activity log
+  and are kept with the ledger (7 years).
+- **For the accountant, before step 6f** (docs/launch-checklist.md,
+  "Slice 6 step 6a"): a payment dated the day it cleared can fall
+  before a statement already issued. Issued statements never change and
+  balances are always added up from the ledger, but one statement's
+  closing figure is then not the next one's opening figure. This was
+  already possible for a payment recorded by hand with an earlier date.

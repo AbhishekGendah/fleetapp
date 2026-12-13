@@ -141,7 +141,7 @@ Add to this list whenever something is relaxed or put off "until launch".
       `OVER_LIMIT_FAILURE_CODES` in packages/core, and the reminder in
       Settings → Payments follows it; **Stripe's own pages give
       `charge_exceeds_source_limit` and `charge_exceeds_transaction_limit`,
-      finding S6-01 of 13 Dec, fixed in slice 6 step 6a**; the sandbox
+      finding S6-01 of 13 Dec, fixed 13 Dec 2026 in slice 6 step 6a**; the sandbox
       still has to show how the refusal arrives); that a debit's PaymentIntent carries
       its mandate on its latest charge (the app checks it before matching a
       message that came before Stripe's answer was saved); and that Stripe's
@@ -300,7 +300,7 @@ From the weekly debits review (Phase 4 slice 5, 9 Nov 2026), not blocking:
 - [x] Take it now was logged with actor system instead of the User: fixed in the review (now the User's).
 - [x] A debit Stripe refused that later reports succeeded only writes a server log line (no AGS alert email), so the money stays off the ledger until someone notices; send the AGS alert email. Fixed 10 Dec 2026 (docs/plans/money-fixes-before-slice-6.md, part 3): AGS is emailed at once. Recording the money is still by hand (below).
 - [x] Asking Stripe again (within 23 hours) checks pause, suspension and Stripe readiness, but not that the rental is still out or the direct debit still usable. Fixed 10 Dec 2026 (docs/plans/money-fixes-before-slice-6.md, part 2): it now checks both, and that the money is still owing.
-- [ ] A not-sent debit whose PaymentIntent sits at "processing" is not re-read by the 7-day sweep, so recording it relies on Stripe's succeeded message arriving.
+- [x] A not-sent debit whose PaymentIntent sits at "processing" is not re-read by the 7-day sweep, so recording it relies on Stripe's succeeded message arriving. Fixed 13 Dec 2026 (slice 6 step 6a): a debit "not sent" is looked up at Stripe again until that is final, and one found on its way goes back to waiting and is followed like any other.
 - [ ] Found in the sandbox (11 Nov 2026): removing a business's Stripe account from the platform ("Remove account" in Connect) sends no event to either destination (Accounts v2), and the app's own read of the account then fails, so Settings → Payments keeps showing the last state forever (Renters stay safely off Stripe's page). Treat a read refused for a removed account as disconnected. Separately, a disconnected business can't connect a different account yet ("Contact us"; review-fixes-batch-2 deferred it to its own plan): build that before launch.
 - [ ] Found in the sandbox (11 Nov 2026): straight after a business submits Stripe's onboarding, Settings → Payments briefly shows "Stripe has limited this account" before "Stripe is checking your details". Find the capability status code Stripe gives in that moment and add it to STILL_CHECKING (apps/web/src/lib/payments/stripe-provider.ts) so it reads as checking.
 - [ ] Found in the sandbox (12 Nov 2026): the admin site's "Stripe payments" / "Stripe not ready" reads the old operators.stripe_charges_enabled / stripe_payouts_enabled columns, which nothing updates since Stripe moved to the stripe_accounts table (slice 3), so every business shows "Stripe not ready" in admin even when Settings → Payments says Ready. Give admin the account state (e.g. a SECURITY DEFINER summary returning only the state, no ids) and drop the old operators.stripe_* columns. Schema change: plan first.
@@ -379,10 +379,10 @@ Left over from the fixes (10 Dec 2026):
 
 Before the first real business:
 
-- [ ] A-03: word a refusal by Stripe differently from a bounce by the bank; slice 6 must never email a Renter "payment failed" or add a late fee for a refusal on our or the business's side.
-- [ ] A-04: date a payment learned from the look-up or the 7-day sweep by when it cleared at Stripe, not when we noticed.
+- [ ] A-03: word a refusal by Stripe differently from a bounce by the bank; slice 6 must never email a Renter "payment failed" or add a late fee for a refusal on our or the business's side. Part done 13 Dec 2026 (slice 6 step 6a): how a failure arrived is recorded and logged, and a refusal by Stripe is worded as Stripe's. The emails and the late fee (steps 6b and 6f) must still follow the "whose failure" table.
+- [x] A-04: date a payment learned from the look-up or the 7-day sweep by when it cleared at Stripe, not when we noticed. Fixed 13 Dec 2026 (slice 6 step 6a): dated by Stripe's own time of clearing; by the day the app recorded it only when Stripe cannot give the time, and the pages then say "recorded as cleared on".
 - [ ] A-06: add the business to the dozen money queries that name only a row's ID (listed in the review's A3), and a test that fails on a new one.
-- [ ] A-07: activity log entries for Stripe's ID and fee on a debit, the failure code on a bounce, Stripe page records and details re-sent to Stripe; one actor for a Renter's visit to Stripe's page; check the failure code's shape before saving.
+- [ ] A-07: activity log entries for Stripe's ID and fee on a debit, the failure code on a bounce, Stripe page records and details re-sent to Stripe; one actor for a Renter's visit to Stripe's page; check the failure code's shape before saving. Part done 13 Dec 2026 (slice 6 step 6a): the failure code and how it arrived are logged, and the code's shape is checked by the app and by the database. Still open: Stripe's ID and fee on a debit, Stripe page records, details re-sent to Stripe, one actor for a Renter's visit.
 - [ ] A-08: the Renter privacy notice's payments sentence says the business "never sees" bank details (packages/core/src/privacy-notice.ts:45); correct it as the Operator's page was on 4 Nov. Lawyer to confirm the wording (docs/legal-notes.md).
 - [ ] A-09: read the currency on a debit, a refund and a dispute from Stripe and refuse anything but AUD.
 - [ ] A-10: in production's Stripe dashboard, tick the exact list of messages both destinations send; prove in the sandbox with one debit that "succeeded" reaches the app.
@@ -414,8 +414,8 @@ Before slice 6 is built:
 - [ ] From the review of the Overdue fix, not fixed (older than this change): a debit recorded but not yet sent is dropped if money paid by hand has meanwhile brought its charge below the debit's amount (`isOnItsWayStillOwing`), using oldest-first, so cash meant for a newer invoice can stop the week's debit and leave the week short. Rare (it needs Stripe's answer to be lost first). Goes with the decision on hand payments above. Fixed for a ticked payment 12 Dec 2026 (docs/plans/hand-payment-names-its-charge.md); an unticked payment keeps this behaviour. Since 13 Dec 2026 the same drop also happens, after a debit was taken back by the bank, when the business's list has fallen below the debit's amount though the debit run's own reading has not (taking it would be more than the list shows). In both cases nothing is then debited for that charge, not even the part still owing, and the charge reads as overdue at once; slice 6's retry should book the part still owing. A debit the bank already has (only its answer was lost) is kept.
 - [ ] From the review of the Overdue fix, tests still to add (the behaviour was traced by hand and found right): two disputes on one debit; a Renter with two rentals, one with a debit on its way and one late; a "with the next weekly debit" charge against the database; an export large enough to read the whole business.
 - [ ] From the review of the Overdue fix: the Renter page reads its ledger and its Overdue in two separate reads, and the rental page reads its ledger twice; tidy when those pages are next worked on (no wrong figures, only extra reads).
-- [ ] Found while building the Overdue fix, not fixed: a one-off charge's own debit checks that its rental is still open when the night's list of rentals is made and again just before the debit is sent, but not at the moment the debit is put together under the rental's lock. A rental closed in between gets a debit recorded and then stopped before it is sent, so no money moves; tidy it with slice 6's debit work.
-- [ ] Found while building the Overdue fix, not fixed: the browser tests' helper that makes up debits (`recordDebits` in apps/web/e2e/test-records.ts) records debits without the per-charge parts real debits have. The new Overdue browser test uses its own helper with parts; move the old one over when those tests are next touched.
+- [x] Found while building the Overdue fix, not fixed: a one-off charge's own debit checks that its rental is still open when the night's list of rentals is made and again just before the debit is sent, but not at the moment the debit is put together under the rental's lock. A rental closed in between gets a debit recorded and then stopped before it is sent, so no money moves; tidy it with slice 6's debit work. Fixed 13 Dec 2026 (slice 6 step 6a): checked again under the rental's lock.
+- [ ] Found while building the Overdue fix, not fixed: the browser tests' helper that makes up debits (`recordDebits` in apps/web/e2e/test-records.ts) records debits without the per-charge parts real debits have. The new Overdue browser test uses its own helper with parts; move the old one over when those tests are next touched. Still so after slice 6 step 6a (the helper now records how each failure arrived).
 - [ ] Found while building the Overdue fix, not fixed: "the next part of a split" is worked out in two places (`nextPartCents` for the notice email and `oneOffPartsDue` for the debit). They now share the list of parts left (`plannedPartsLeft`), but not the rest; give them one rule.
 - [ ] B-04 (Medium): limit a hand charge's date (Abhi to decide: not in the future, not before the rental began).
 - [x] From the hand-payment build, **goes with the dispute decision above** (found by the third review round, 12 Dec): after a lost dispute, cash with nothing ticked is counted against different lines by the debit run and by the business's screens (already so before this build). So a charge the business then ticks and pays in full from its list can still be read as part owing by the debit run, which would debit it (the total owing stays right; the wrong charge is named). It needs a lost dispute, cash with nothing ticked, and something that makes that cash land differently in the two readings: the taken-back week re-priced afterwards (a credit and a correction), a charge dated before another and entered later, or a charge dated in the future (one more reason for B-04). Three cases are kept as tests (`named-by-hand.test.ts`, "money that named nothing, after the bank took a debit back"), the third being a week whose taken-back debit had collected for another charge too. **Fixed 13 Dec 2026 (approved by Abhi): a debit takes, for any one charge, the lesser of the two readings, so never more than the business's list shows** (`chargeRoomOf`; docs/plans/hand-payment-names-its-charge.md, "The debit run takes no more than the list shows"). The readings themselves can still differ; the three cases are kept as tests that nothing is taken.
@@ -426,15 +426,15 @@ Before slice 6 is built:
 - [ ] From the hand-payment build, to decide: a week not yet charged cannot be ticked, so rent paid ahead by hand is credit that pays the oldest charge first when the week is charged.
 - [ ] From the hand-payment build: "Record a payment" lists everything owing without setting aside a debit that is on its way, so while one is at the bank and cash with nothing ticked has been paid, the list can show that cash against the week being debited where Overdue shows it against a newer charge. The totals agree. Decide with slice 6 whether the list should read as Overdue does.
 - [ ] From the hand-payment build, goes with the dispute decision above: after a lost dispute the debit run and Overdue place hand money on different lines of the same debt (already so for unticked money). A ticked payment pays the ticked charges in both. One case where the two still differ for a ticked payment, kept as a test (`named-by-hand.test.ts`, "pays a week the debit had only part-paid"): the debit taken back had only part-paid a week, and cash with nothing ticked came in before the tick. The debit run then reads less owing on the next charge, and more on the taken-back money, than the business's screens (it would debit less for that charge, never more; the total is right).
-- [ ] From the hand-payment build: the money reader relies on a rent week being debited once (`reserveWeeklyDebit`). If a later change lets a second debit collect for a week whose first debit was taken back by the bank (for example debiting a late correction on its own), look again at the order a ticked line's leftover is passed on in (`sharesOfPart` in `apps/web/src/lib/debits/named-by-hand.ts`); the many-ledgers test (`named-by-hand-promise.test.ts`) builds its debits by the same rule and says so.
+- [x] From the hand-payment build: the money reader relies on a rent week being debited once (`reserveWeeklyDebit`). If a later change lets a second debit collect for a week whose first debit was taken back by the bank (for example debiting a late correction on its own), look again at the order a ticked line's leftover is passed on in (`sharesOfPart` in `apps/web/src/lib/debits/named-by-hand.ts`); the many-ledgers test (`named-by-hand-promise.test.ts`) builds its debits by the same rule and says so. Done 13 Dec 2026 (slice 6 step 6a): the order is fixed (`lineOrderOf`), and the many-ledgers test now makes second tries.
 - [ ] From the hand-payment build, to decide with the lawyer's look at receipts: the app keeps how much of a payment went to each ticked charge, but the receipt, statements and the ledger row only name the charges ("For: …"). Decide whether they should print the amounts too.
 - [ ] From the hand-payment build: a receipt for a payment ticked for money handed back prints Stripe's own line text ("Refunded in Stripe, ..."); a statement made after a ticked charge was reversed still says "(for ...)" beside the payment. Wording to settle with the lawyer's review of receipts and statements.
 - [ ] From the hand-payment build: the line under the tick list ("Pays the ticked charges in full") is read out again by a screen reader at each keystroke in Amount; make it speak only when its meaning changes.
 - [ ] From the hand-payment build, tidy: two near-identical helpers lock a rental for a money change (`lockOpenRental` in the ledger code, `lockPaymentRental` in the bond code); make them one. The rental page's download budget (400 KB) is repeated in five older browser tests; they should use the shared `RENTAL_PAGE_BUDGET_KB`. The "is this line from Stripe" sub-query in the ledger list has no business condition of its own and relies on the database's row rules; add it. The reader now makes five reads where it made four.
 - [ ] From the third review round of the hand-payment build (12 Dec): "Download everything we hold" (`apps/web/src/lib/renters/everything-held-records.ts`) does not include what a hand payment was for or how much went to each charge (nor a debit's parts). Decide with the lawyer whether it should (docs/legal-notes.md).
-- [ ] From the third review round of the hand-payment build: the repo's many-ledgers test (`named-by-hand-promise.test.ts`) was widened on 13 Dec with reversals, charges dated earlier, week credits and disputes won. It still makes no refunds in Stripe, no failed or pending debits, and no debit for two charges after the ledger's start (the two checkers' own ledgers did, and found only what is written in the plan). Add them when the debit run is next changed (slice 6).
+- [x] From the third review round of the hand-payment build: the repo's many-ledgers test (`named-by-hand-promise.test.ts`) was widened on 13 Dec with reversals, charges dated earlier, week credits and disputes won. It still makes no refunds in Stripe, no failed or pending debits, and no debit for two charges after the ledger's start (the two checkers' own ledgers did, and found only what is written in the plan). Add them when the debit run is next changed (slice 6). Done 13 Dec 2026 (slice 6 step 6a): it now makes failed, pending and second-try debits, debits found after all, and refunds made in Stripe.
 - [x] From the third review round of the hand-payment build: comments in `apps/web/src/lib/debits/debit-facts.ts` say a dispute does not change what the debit run debits next. True of what it debits; not of every figure it reads (after a ticked week is corrected, debited for the difference and that debit taken back, it reads part of it on the correction). Reworded 13 Dec with the debit-run change.
-- [ ] From the check of the hand-payment fixes (12 Dec), older than this build and not reachable today: the business's reading of a rental would follow the order the database returns a debit's parts in (`sharesByPaymentLine` in `apps/web/src/lib/debits/debit-facts.ts` keeps payment lines "in the order they first appear") if a rent week were ever debited twice and a dispute took back only part of a debit. Give it a fixed order when either becomes possible (slice 6's retry is the likely moment). Since the debit-room change of 13 Dec this reading also sizes debits, so by then the order would matter for what is debited, not only for what the screens show (the checker's made-up facts showed it only when one charge is debited across two debits and one is taken back in part, which the app cannot produce today).
+- [x] From the check of the hand-payment fixes (12 Dec), older than this build and not reachable today: the business's reading of a rental would follow the order the database returns a debit's parts in (`sharesByPaymentLine` in `apps/web/src/lib/debits/debit-facts.ts` keeps payment lines "in the order they first appear") if a rent week were ever debited twice and a dispute took back only part of a debit. Give it a fixed order when either becomes possible (slice 6's retry is the likely moment). Since the debit-room change of 13 Dec this reading also sizes debits, so by then the order would matter for what is debited, not only for what the screens show (the checker's made-up facts showed it only when one charge is debited across two debits and one is taken back in part, which the app cannot produce today). Done 13 Dec 2026 (slice 6 step 6a): payment lines and parts are read in a fixed order.
 - [ ] From the debit-room change (13 Dec, docs/plans/hand-payment-names-its-charge.md), for slice 6: after a debit is taken back by the bank, money the debit run does not take because the business's list shows less owing on that charge stays owing on the line the list shows (usually the taken-back week) and is collected by hand; slice 6's arrears list must show it. A part left out for good because nothing showed as owing on its charge is not looked at again, even if a charge entered later with an earlier date draws money back and the charge shows as owing again (the same gap as the item from the fix for B-01). Older than this change and seen in its review: the later parts of a split whose first part's debit was taken back can end with the last part left out as "Already paid, so nothing was taken" (`nothing_owing` in packages/core/src/weekly-debits.ts) while the list shows the split still owing that much; the wording reads oddly beside a charge shown as owing, and slice 6 should say "taken back by the bank" there. Also older: a week already charged when an earlier week's debit is taken back can be debited for less than the full rent when cash with nothing ticked comes in before its debit (the debit run counts that cash against it, the list against the taken-back week; the list then shows the rest on it, and it is not debited again).
 - [ ] From the debit-room change (13 Dec), tests: the Overdue browser test (`apps/web/e2e/overdue.e2e.ts`, "first on the dashboard and on the full list, filtered by kind, opened by keyboard") failed once on its accessibility check with "the page has no title", straight after the list was filtered by kind, and passed when its group was run again. No screen was changed by this work. The check likely ran in the moment the page's title is swapped after the filter changes the address; make the shared accessibility check wait for a title, and if it still happens look at whether the title really goes missing for a moment (a screen reader would notice).
 - [ ] From the hand-payment build, tests: no test reads the text of a PDF back (the wording is tested on what is handed to the PDF maker). The Renters list browser test (`renter-pages.e2e.ts`, "filters by status") only passes because CI runs the web browser tests in three groups: run in one go, the other tests' Renters push its Renter onto a second page. It should search for its Renter.
@@ -470,9 +470,10 @@ docs/plans/phase-4-slice-6.md.
       June 2023), and what the contract, the failure notice and the app
       must then do. Facts to give: who rents, for what use, for how
       long, and a car's price against what a long rental adds up to.
-- [ ] S6-01: until slice 6 step 6a is built, a debit Stripe refuses over
+- [x] S6-01: until slice 6 step 6a is built, a debit Stripe refuses over
       the business's own limit reads "The bank did not pay it" and the
-      reminder in Settings → Payments does not show.
+      reminder in Settings → Payments does not show. Fixed 13 Dec 2026
+      (slice 6 step 6a).
 - [ ] The late fee (slice 6 step 6f) stays off, and is not offered to a
       live business, until the lawyer has checked the contract wording,
       the fee adding up week after week and AGS's own position under
@@ -500,6 +501,64 @@ docs/plans/phase-4-slice-6.md.
       unreachable on 13 Dec 2026 and are "unverified" in the stress test.
 - [ ] Real sending of slice 6's emails waits for Postmark (already
       above); until then they reach only the test inbox.
+
+## Slice 6 step 6a (13 Dec 2026)
+
+Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
+6a built").
+
+- [ ] In Stripe's sandbox: that the list of events gives the time a debit
+      cleared or failed on a business's own account (the app dates the
+      payment by it), and whether Stripe's newer events list can be asked
+      for one payment's events. Today every payment the business took
+      since the debit is looked through (up to 1,000, for up to 20
+      seconds); past that the payment is dated the day the app recorded
+      it and the server log says "Gave up looking for Stripe's time of a
+      debit's outcome". Watch for that line once a busy business is live.
+- [ ] A debit cancelled in the business's own Stripe account sends an
+      event the app does not listen for (`payment_intent.canceled`), so
+      the debit reads "on its way" until the 7-day re-read, holding back
+      other charges, and then reads failed with no reason. Listen for it
+      (in the code and in the Stripe destination's list of events) in
+      step 6b. Older than 6a.
+- [ ] Before step 6c's tests: give Stripe's stand-in a clock, so a repeated
+      request is forgotten after 24 hours as at Stripe (it now replays the
+      first answer, a refusal too, until a test tells it to forget), and
+      have it refuse the same
+      request with changed details as Stripe does. A test that asks again
+      after 24 hours would otherwise pass falsely.
+- [ ] Step 6c's database update: the part rule checks which failure each
+      kind of try follows, on "some earlier try", and locks the earlier
+      tries' payments while it reads them (the plan's "Database changes").
+      Until then nothing makes a second try, and every writer holds the
+      rental's lock.
+- [ ] A payment is now dated the day Stripe says it cleared, which can be
+      before a statement already issued (it was already possible for a
+      payment recorded by hand with an earlier date). Nothing stored is
+      wrong (balances are added up each time, issued PDFs never change),
+      but one statement's closing figure is then not the next one's
+      opening figure, and the payment is listed on neither. Decide with
+      the accountant before step 6f whether a later statement should list
+      such payments under their own heading (docs/legal-notes.md).
+- [ ] Before step 6b sends anything: find out in the sandbox whether a
+      direct debit is still usable after `invalid_routing_number` (the
+      table treats the direct debit as still good; if it is not, weekly
+      debits would keep failing at A$2.50 each).
+- [ ] The Stripe message handler asks Stripe for a debit's outcome time
+      before it checks whether the message is a repeat, so a repeated
+      late message costs one more search (at most 20 seconds). Move the
+      search after the repeat check when the handler is next changed.
+- [ ] Tests still to write: that an unexpected clash when saving a debit
+      raises an error (`insertDebit` names the one rule it expects); two
+      connections writing tries of one part at the same moment.
+- [ ] A Stripe failure code spelled like one of our own three (`not_sent`,
+      `unmatched`, `stripe_disconnected`) would read as ours. None exists
+      on Stripe's pages; check again when Stripe's list is next read.
+- [ ] Once, on the first night after the update: every debit marked "not
+      sent" before it is looked up at Stripe again (oldest first) and then
+      made final or follows Stripe. Dev data only today; check the
+      night's run finished and AGS got no "found after all" alert it
+      cannot explain.
 
 ## Documents
 
