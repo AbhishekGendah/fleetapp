@@ -12,8 +12,16 @@
 -- never changed.
 --
 -- The new unique rule takes a brief lock on stripe_checkouts (a small
--- table): give up rather than queue behind a long job.
+-- table), and each link a lock on the table it points at: give up rather
+-- than queue behind a long job. All are taken at once, first, the tables an
+-- entry by hand writes before the one it then reads, so this update waits
+-- with nothing held instead of holding stripe_checkouts while it waits for
+-- the rest (as 0072 does). The app has no one order across these tables,
+-- so a request can still cross it: the database then stops one of the two,
+-- and this update is simply run again.
 SET LOCAL lock_timeout = '10s';--> statement-breakpoint
+LOCK TABLE "operators", "users", "rentals", "payments", "ledger_lines", "bond_movements" IN SHARE ROW EXCLUSIVE MODE;--> statement-breakpoint
+LOCK TABLE "stripe_checkouts" IN ACCESS EXCLUSIVE MODE;--> statement-breakpoint
 CREATE TABLE "payment_checks" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"operator_id" uuid NOT NULL,
@@ -45,10 +53,16 @@ CREATE UNIQUE INDEX "payment_checks_checked_once_per_payment" ON "payment_checks
 CREATE UNIQUE INDEX "payment_checks_checked_once_per_checkout" ON "payment_checks" USING btree ("checkout_id");--> statement-breakpoint
 CREATE INDEX "payment_checks_rental_idx" ON "payment_checks" USING btree ("operator_id","rental_id");--> statement-breakpoint
 
--- What a row may say, checked as it is written. The payment has failed;
--- an entry by hand is a person's own: a payment line for a debit, bond
--- received for a bond payment, never one Stripe's news wrote. A page is a
--- bond page cut off by the disconnect. The person is the business's own.
+-- What a row may say, checked as it is written. The payment has failed,
+-- and is not one we have no record of sending ('not_sent'): that is the
+-- one failed payment Stripe's news can still turn into a paid one, which
+-- is then recorded by itself, so an entry by hand tied to it would count
+-- the money twice. An entry by hand is a person's own: a payment line for
+-- a debit, bond received for a bond payment, never one Stripe's news
+-- wrote, and written in this same transaction (read from its own xmin, as
+-- in 0071), so an older entry is never tied to a payment afterwards. A
+-- page is a bond page cut off by the disconnect. The person is the
+-- business's own.
 CREATE FUNCTION "app"."check_payment_check"() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, public, pg_temp
@@ -69,26 +83,28 @@ BEGIN
   END IF;
   IF NEW.payment_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM "payments" WHERE "id" = NEW.payment_id AND "status" = 'failed'
+      AND "failure_code" IS DISTINCT FROM 'not_sent'
       AND (NEW.ledger_line_id IS NULL OR "purpose"::text <> 'bond')
       AND (NEW.bond_movement_id IS NULL OR "purpose"::text = 'bond')
   ) THEN
-    RAISE EXCEPTION 'only a failed payment is checked, each by an entry of its own kind'
+    RAISE EXCEPTION 'only a failed payment that was sent is checked, each by an entry of its own kind'
       USING ERRCODE = 'check_violation';
   END IF;
   IF NEW.ledger_line_id IS NOT NULL AND (NOT EXISTS (
     SELECT 1 FROM "ledger_lines" WHERE "id" = NEW.ledger_line_id AND "kind" = 'payment'
-      AND "created_by_user_id" IS NOT NULL
+      AND "created_by_user_id" IS NOT NULL AND "xmin" = pg_current_xact_id()::xid
   ) OR EXISTS (
     SELECT 1 FROM "payment_ledger_lines" WHERE "ledger_line_id" = NEW.ledger_line_id
   )) THEN
-    RAISE EXCEPTION 'a failed debit is recorded by a payment entered by hand'
+    RAISE EXCEPTION 'a failed debit is recorded by a payment entered by hand, as it is entered'
       USING ERRCODE = 'check_violation';
   END IF;
   IF NEW.bond_movement_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM "bond_movements" WHERE "id" = NEW.bond_movement_id AND "kind" = 'received'
       AND "created_by_user_id" IS NOT NULL AND "payment_id" IS NULL
+      AND "xmin" = pg_current_xact_id()::xid
   ) THEN
-    RAISE EXCEPTION 'a failed bond payment is recorded by bond received by hand'
+    RAISE EXCEPTION 'a failed bond payment is recorded by bond received by hand, as it is entered'
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NULL;

@@ -148,11 +148,21 @@ describe("what a business said of a failed payment", () => {
     });
   }
 
-  /** A payment line of the business's test rental: entered by a person unless told otherwise. */
-  async function addPaymentLine(operatorId: string, isByHand = true): Promise<string> {
+  /**
+   * Writes an entry by hand in the transaction given and says how a check
+   * names it: an entry is tied to its payment as it is entered, so each is
+   * written in the check's own transaction.
+   */
+  type EntryWriter = (tx: AnyTransaction) => Promise<CheckValues>;
+
+  /** A ledger line of the business's test rental: a payment entered by a person unless told otherwise. */
+  function ledgerLine(
+    operatorId: string,
+    values: Partial<typeof schema.ledgerLines.$inferInsert> = {},
+  ): EntryWriter {
     const business = businessOf[operatorId]!;
-    const [line] = await as(operatorId, (tx) =>
-      tx
+    return async (tx) => {
+      const [line] = await tx
         .insert(schema.ledgerLines)
         .values({
           operatorId,
@@ -163,17 +173,18 @@ describe("what a business said of a failed payment", () => {
           description: "Payment received",
           effectiveOn: "2026-12-14",
           method: "becs_debit",
-          createdByUserId: isByHand ? business.userId : null,
+          createdByUserId: business.userId,
+          ...values,
         })
-        .returning({ id: schema.ledgerLines.id }),
-    );
-    return line!.id;
+        .returning({ id: schema.ledgerLines.id });
+      return { ledgerLineId: line!.id };
+    };
   }
 
-  async function addBondReceived(operatorId: string): Promise<string> {
+  function bondReceived(operatorId: string): EntryWriter {
     const business = businessOf[operatorId]!;
-    const [movement] = await as(operatorId, (tx) =>
-      tx
+    return async (tx) => {
+      const [movement] = await tx
         .insert(schema.bondMovements)
         .values({
           operatorId,
@@ -184,9 +195,9 @@ describe("what a business said of a failed payment", () => {
           occurredOn: "2026-12-14",
           createdByUserId: business.userId,
         })
-        .returning({ id: schema.bondMovements.id }),
-    );
-    return movement!.id;
+        .returning({ id: schema.bondMovements.id });
+      return { bondMovementId: movement!.id };
+    };
   }
 
   /** A bond page of the business's test rental, cut off by a disconnect unless left open. */
@@ -224,18 +235,23 @@ describe("what a business said of a failed payment", () => {
     };
   }
 
-  function addCheck(operatorId: string, values: CheckValues) {
+  /** Writes a check, after its entries by hand (if any) in the same transaction. Gives what the check named. */
+  function addCheck(operatorId: string, values: CheckValues, ...entries: EntryWriter[]) {
     return as(operatorId, async (tx) => {
+      let named = values;
+      for (const writeEntry of entries) {
+        named = { ...named, ...(await writeEntry(tx)) };
+      }
       const [check] = await tx
         .insert(schema.paymentChecks)
-        .values(checkRow(operatorId, values))
+        .values(checkRow(operatorId, named))
         .returning({ id: schema.paymentChecks.id });
-      return check!.id;
+      return { ...named, id: check!.id };
     });
   }
 
-  const refusal = (operatorId: string, values: CheckValues) =>
-    postgresErrorCodeOf(addCheck(operatorId, values));
+  const refusal = (operatorId: string, values: CheckValues, ...entries: EntryWriter[]) =>
+    postgresErrorCodeOf(addCheck(operatorId, values, ...entries));
 
   beforeAll(async () => {
     web = connectAs(inject("webRoleUrl"));
@@ -288,8 +304,7 @@ describe("what a business said of a failed payment", () => {
 
   it("links a failed debit to a payment line entered by hand, once", async () => {
     const paymentId = await addPayment(operatorAId);
-    const ledgerLineId = await addPaymentLine(operatorAId);
-    await addCheck(operatorAId, { paymentId, ledgerLineId });
+    const { ledgerLineId } = await addCheck(operatorAId, { paymentId }, ledgerLine(operatorAId));
 
     // The same entry never stands for a second payment.
     const other = await addPayment(operatorAId);
@@ -300,50 +315,63 @@ describe("what a business said of a failed payment", () => {
 
   it("refuses a line Stripe's news wrote, a line that is not a payment, and a bond entry for a debit", async () => {
     const paymentId = await addPayment(operatorAId);
-    const bySystem = await addPaymentLine(operatorAId, false);
-    const bondMovementId = await addBondReceived(operatorAId);
-    const business = businessOf[operatorAId]!;
-    const [refund] = await as(operatorAId, (tx) =>
-      tx
-        .insert(schema.ledgerLines)
-        .values({
-          operatorId: operatorAId,
-          rentalId: business.rentalId,
-          kind: "refund",
-          amountCents: 10_00,
-          gstCents: 0,
-          description: "Money handed back",
-          effectiveOn: "2026-12-14",
-          method: "cash",
-          createdByUserId: business.userId,
-        })
-        .returning({ id: schema.ledgerLines.id }),
-    );
+    const bySystem = ledgerLine(operatorAId, { createdByUserId: null });
+    const refund = ledgerLine(operatorAId, {
+      kind: "refund",
+      amountCents: 10_00,
+      description: "Money handed back",
+      method: "cash",
+    });
 
-    expect(await refusal(operatorAId, { paymentId, ledgerLineId: bySystem })).toBe(CHECK_VIOLATION);
-    expect(await refusal(operatorAId, { paymentId, ledgerLineId: refund!.id })).toBe(
+    expect(await refusal(operatorAId, { paymentId }, bySystem)).toBe(CHECK_VIOLATION);
+    expect(await refusal(operatorAId, { paymentId }, refund)).toBe(CHECK_VIOLATION);
+    expect(await refusal(operatorAId, { paymentId }, bondReceived(operatorAId))).toBe(
       CHECK_VIOLATION,
     );
-    expect(await refusal(operatorAId, { paymentId, bondMovementId })).toBe(CHECK_VIOLATION);
   });
 
   it("links a failed bond payment to bond received by hand, never to a payment line or a page", async () => {
     const paymentId = await addBondPayment(operatorAId);
-    const ledgerLineId = await addPaymentLine(operatorAId);
-    const bondMovementId = await addBondReceived(operatorAId);
     const checkoutId = await addPage(operatorAId);
+    const line = ledgerLine(operatorAId);
+    const bond = bondReceived(operatorAId);
 
-    expect(await refusal(operatorAId, { paymentId, ledgerLineId })).toBe(CHECK_VIOLATION);
-    expect(await refusal(operatorAId, { checkoutId, bondMovementId })).toBe(CHECK_VIOLATION);
-    expect(await refusal(operatorAId, { paymentId, ledgerLineId, bondMovementId })).toBe(
+    expect(await refusal(operatorAId, { paymentId }, line)).toBe(CHECK_VIOLATION);
+    expect(await refusal(operatorAId, { checkoutId }, bond)).toBe(CHECK_VIOLATION);
+    expect(await refusal(operatorAId, { paymentId }, line, bond)).toBe(CHECK_VIOLATION);
+    await addCheck(operatorAId, { paymentId }, bond);
+  });
+
+  // Review of step 6b part 2, finding B3: an older entry is never tied to a payment afterwards.
+  it("ties an entry only as it is entered, never one written in an earlier transaction", async () => {
+    const debitId = await addPayment(operatorAId);
+    const bondPaymentId = await addBondPayment(operatorAId);
+    const earlierLine = await as(operatorAId, ledgerLine(operatorAId));
+    const earlierBond = await as(operatorAId, bondReceived(operatorAId));
+
+    expect(await refusal(operatorAId, { paymentId: debitId, ...earlierLine })).toBe(
       CHECK_VIOLATION,
     );
-    await addCheck(operatorAId, { paymentId, bondMovementId });
+    expect(await refusal(operatorAId, { paymentId: bondPaymentId, ...earlierBond })).toBe(
+      CHECK_VIOLATION,
+    );
+  });
+
+  // Finding B1: Stripe may still tell us such a debit was paid, and records that by itself.
+  it("says nothing of a debit we have no record of sending, and takes one that failed with no code", async () => {
+    const notSent = await addPayment(operatorAId, { failureCode: "not_sent" });
+    const noCode = await addPayment(operatorAId, { failureCode: null, failureSource: "bank" });
+
+    expect(await refusal(operatorAId, { paymentId: notSent }, ledgerLine(operatorAId))).toBe(
+      CHECK_VIOLATION,
+    );
+    expect(await refusal(operatorAId, { paymentId: notSent })).toBe(CHECK_VIOLATION);
+    await addCheck(operatorAId, { paymentId: noCode }, ledgerLine(operatorAId));
   });
 
   it("is added to, never changed or removed", async () => {
     const paymentId = await addPayment(operatorAId);
-    const checkId = await addCheck(operatorAId, { paymentId });
+    const { id: checkId } = await addCheck(operatorAId, { paymentId });
 
     const codes = [
       await postgresErrorCodeOf(
@@ -365,7 +393,7 @@ describe("what a business said of a failed payment", () => {
 
   it("keeps one business's checks from another, and from the admin app", async () => {
     const paymentId = await addPayment(operatorAId);
-    const checkId = await addCheck(operatorAId, { paymentId });
+    const { id: checkId } = await addCheck(operatorAId, { paymentId });
 
     const seenByB = await as(operatorBId, (tx) =>
       tx.select({ id: schema.paymentChecks.id }).from(schema.paymentChecks),
