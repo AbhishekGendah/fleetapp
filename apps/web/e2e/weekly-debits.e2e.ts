@@ -271,7 +271,7 @@ test.describe.serial("weekly debits on the rental page", () => {
       // The rental says what happened and what to do, in place of "Waiting for the bank".
       const debits = page.getByRole("list", { name: "Debits from the Renter's bank" });
       await expect(debits).toContainText(
-        "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it on the rental with 'Record this payment'",
+        "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it on its rental",
       );
       await expect(debits).not.toContainText("Waiting for the bank");
       await expectNoSidewaysScroll(page);
@@ -306,8 +306,8 @@ test.describe.serial("weekly debits on the rental page", () => {
         .getByRole("list", { name: "Money lines" })
         .getByRole("listitem")
         .filter({ hasText: "Payment received" })
-        .first();
-      await expect(line).toContainText("Direct debit");
+        .filter({ hasText: "Direct debit" });
+      await expect(line).toHaveCount(1);
       await expect(line.getByRole("button", { name: "Reverse" })).toBeVisible();
       await expectNoSidewaysScroll(page);
       await expectAccessible(page);

@@ -452,6 +452,81 @@ export async function recordDirectDebitEnded(rentalId: string, isEnded: boolean)
 }
 
 /**
+ * A bond page's time at Stripe as over: Stripe's page lasts an hour, and
+ * until then it cannot be ticked off "Payments to check". Written with the
+ * database's own rules skipped: a page's time never changes, and a browser
+ * test can neither wait the hour out nor move the app's clock.
+ */
+export async function recordBondPageOver(rentalId: string): Promise<void> {
+  const client = new Client({ connectionString: process.env.E2E_SUPERUSER_URL });
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL session_replication_role = replica");
+    await client.query(
+      `UPDATE stripe_checkouts SET expires_at = now() - interval '1 minute'
+       WHERE rental_id = $1 AND purpose = 'bond'`,
+      [rentalId],
+    );
+    await client.query("COMMIT");
+  } finally {
+    await client.end();
+  }
+}
+
+/** Marks the made-up payments of `recordClosedBondPayments`, so they can be found and removed. */
+const CLOSED_BOND_INTENT_PREFIX = "pi_e2eclosedbond";
+
+/**
+ * Bond payments of the rental closed as a disconnect closes them, straight
+ * in the test database: enough of them to fill more than one page of
+ * "Payments to check" (the closing itself is proven in the app's own tests).
+ */
+export async function recordClosedBondPayments(rentalId: string, count: number): Promise<void> {
+  const client = new Client({ connectionString: process.env.E2E_SUPERUSER_URL });
+  await client.connect();
+  try {
+    for (let made = 0; made < count; made += 1) {
+      const id = randomUUID().replaceAll("-", "");
+      await client.query(
+        `INSERT INTO payments (operator_id, renter_id, rental_id, purpose, method, amount_cents,
+           status, failure_code, settled_at, stripe_checkout_session_id, stripe_payment_intent_id)
+         SELECT operator_id, renter_id, id, 'bond', 'becs_debit', $2, 'failed',
+           'stripe_disconnected', now(), $3, $4 FROM rentals WHERE id = $1`,
+        [rentalId, 100_00 + made * 100, `cs_test_e2e${id}`, `${CLOSED_BOND_INTENT_PREFIX}${id}`],
+      );
+    }
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * Takes those made-up payments away again, with anything said of them, so
+ * later tests find the lists as short as before. Only a test database is
+ * ever asked to forget a payment: the rules that keep records for good are
+ * switched off for this one connection.
+ */
+export async function removeClosedBondPayments(rentalId: string): Promise<void> {
+  const client = new Client({ connectionString: process.env.E2E_SUPERUSER_URL });
+  await client.connect();
+  try {
+    await client.query("SET session_replication_role = replica");
+    const made = `SELECT id FROM payments WHERE rental_id = $1
+      AND stripe_payment_intent_id LIKE '${CLOSED_BOND_INTENT_PREFIX}%'`;
+    await client.query(`DELETE FROM payment_checks WHERE payment_id IN (${made})`, [rentalId]);
+    await client.query(`DELETE FROM activity_log WHERE entity_id IN (${made})`, [rentalId]);
+    await client.query(
+      `DELETE FROM payments WHERE rental_id = $1
+       AND stripe_payment_intent_id LIKE '${CLOSED_BOND_INTENT_PREFIX}%'`,
+      [rentalId],
+    );
+  } finally {
+    await client.end();
+  }
+}
+
+/**
  * The business's Stripe account as a disconnect leaves it, the rental's
  * debits and bond payments still waiting closed for the business to check,
  * and its bond page still open cut off (the closing itself is proven in the

@@ -15,7 +15,12 @@ import {
 import { expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
 import { openLinkOnPhone } from "./signing-steps";
-import { recordStripeDisconnected } from "./test-records";
+import {
+  recordBondPageOver,
+  recordClosedBondPayments,
+  recordStripeDisconnected,
+  removeClosedBondPayments,
+} from "./test-records";
 
 /**
  * Bond being paid through Stripe when the business's Stripe account is
@@ -141,7 +146,9 @@ test.describe.serial("bond being paid through Stripe when Stripe is disconnected
     await openFromPaymentsToCheck(page, CLEARING);
 
     // The rental says what happened, and no longer that the bond is on its way.
-    await expect(page.getByText(CLEARING_NOTE)).toContainText("If it was paid, record it here.");
+    await expect(page.getByText(CLEARING_NOTE)).toContainText(
+      'If it was paid, use "Record this payment" beside that payment on this page',
+    );
     await expect(page.getByText(/is on its way by bank debit/)).toHaveCount(0);
     const stripePayments = page.getByRole("list", { name: "Payments through Stripe" });
     await expect(stripePayments).toContainText("Stripe was disconnected before we heard back");
@@ -225,11 +232,22 @@ test.describe.serial("bond being paid through Stripe when Stripe is disconnected
   }) => {
     await page.goto("/settings/payments", { waitUntil: "networkidle" });
     const row = paymentsToCheckRows(page, ON_THE_PAGE.renter.name);
+    // Stripe's page lasts an hour: until then the Renter may pay on it, so it cannot be ticked off.
+    await expect(row).toContainText(
+      /The Renter may still pay on this page\. It can be ticked off after /,
+    );
+    await expect(row.getByRole("button", { name: "Checked" })).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+
+    await recordBondPageOver(ON_THE_PAGE.rentalId);
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(page.getByRole("status").filter({ hasText: /^\d+ to check\.$/ })).toBeVisible();
     await row.getByRole("button", { name: "Checked" }).focus();
     await page.keyboard.press("Enter");
     const question = page.getByRole("alertdialog", { name: "Checked this in Stripe?" });
     await expect(question).toContainText(
-      "This takes the Stripe page of $500.00 off this list and adds nothing to the rental. If it was paid, record the bond received on the rental first.",
+      `This takes the Stripe page of $500.00 for ${ON_THE_PAGE.parties.carRego} · ${ON_THE_PAGE.renter.name} off this list for good and adds nothing to the rental. If it was paid, record the bond received on the rental first; if the rental is cancelled or closed, refund it in Stripe.`,
     );
     await expectNoSidewaysScroll(page);
     await expectAccessible(page);
@@ -255,5 +273,63 @@ test.describe.serial("bond being paid through Stripe when Stripe is disconnected
     const phone = await openPaymentsLink(browser, ON_THE_PAGE);
     await expect(phone.getByText(/we could not confirm it/)).toHaveCount(0);
     await phone.context().close();
+  });
+  test("more than 25 to check are paged by keyboard, and a payment is ticked off from the last page", async ({
+    page,
+  }) => {
+    const MADE = 26;
+    const list = page.getByRole("list", { name: "Payments to check" });
+    const pager = page.getByRole("navigation", { name: "Pages" });
+    const count = page.getByRole("status").filter({ hasText: /to check\.$/ });
+    // Earlier tests may have left a few of their own on the list: counted first.
+    await page.goto("/settings/payments", { waitUntil: "networkidle" });
+    await expect(page.getByRole("heading", { level: 1, name: "Payments" })).toBeVisible();
+    const before = await list.getByRole("listitem").count();
+    expect(before).toBeLessThan(24);
+    await recordClosedBondPayments(ON_THE_PAGE.rentalId, MADE);
+    try {
+      await page.reload({ waitUntil: "networkidle" });
+      await expect(count).toHaveText(`${before + MADE} to check.`);
+      await expect(list.getByRole("listitem")).toHaveCount(25);
+      await expect(pager).toContainText("Page 1 of 2");
+      await expect(pager.getByRole("link", { name: "Previous" })).toHaveCount(0);
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+
+      // The next page opens at the list, not the top of Settings.
+      await pager.getByRole("link", { name: "Next" }).focus();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(/\/settings\/payments\?page=2#payments-to-check$/);
+      await expect(pager).toContainText("Page 2 of 2");
+      await expect(pager.getByRole("link", { name: "Next" })).toHaveCount(0);
+      await expect(page.locator("#payments-to-check")).toBeInViewport();
+      await expect(list.getByRole("listitem")).toHaveCount(before + MADE - 25);
+
+      // A page number that is not one shows the first page; one past the end, the last.
+      await page.goto("/settings/payments?page=abc", { waitUntil: "networkidle" });
+      await expect(pager).toContainText("Page 1 of 2");
+      await page.goto("/settings/payments?page=99", { waitUntil: "networkidle" });
+      await expect(pager).toContainText("Page 2 of 2");
+
+      // A payment (not a Stripe page) is ticked off: the question says where one found paid goes.
+      const toTick = list
+        .getByRole("listitem")
+        .filter({ hasText: ON_THE_PAGE.renter.name })
+        .filter({ hasText: "$100.00" });
+      await toTick.getByRole("button", { name: "Checked" }).focus();
+      await page.keyboard.press("Enter");
+      const question = page.getByRole("alertdialog", { name: "Checked this in Stripe?" });
+      await expect(question).toContainText(
+        `This takes the payment of $100.00 for ${ON_THE_PAGE.parties.carRego} · ${ON_THE_PAGE.renter.name} off this list for good and adds nothing to the rental. If it was paid and is not yet recorded on the rental, use "Record this payment" there instead; if the rental no longer offers that, refund it in Stripe.`,
+      );
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+      await question.getByRole("button", { name: "Yes, checked" }).click();
+      await expect(toTick).toHaveCount(0);
+      // The count is said again as it changes, so the tick is heard though its row has gone.
+      await expect(count).toHaveText(`${before + MADE - 1} to check.`);
+    } finally {
+      await removeClosedBondPayments(ON_THE_PAGE.rentalId);
+    }
   });
 });

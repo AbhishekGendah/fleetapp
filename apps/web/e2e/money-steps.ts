@@ -96,6 +96,8 @@ export function paymentsToCheckRows(page: Page, renterName: string): Locator {
 /** Opens Settings → Payments and expects nothing of this Renter's left to check. */
 export async function expectNothingToCheck(page: Page, renterName: string): Promise<void> {
   await page.goto("/settings/payments", { waitUntil: "networkidle" });
+  // The page itself is up (not an error page) before nothing is looked for on it.
+  await expect(page.getByRole("heading", { level: 1, name: "Payments" })).toBeVisible();
   await expect(paymentsToCheckRows(page, renterName)).toHaveCount(0);
 }
 
@@ -119,14 +121,20 @@ export async function openRecordForUnheardPayment(
 }
 
 /**
- * A payment's row once recorded by hand: it says who and when, and offers
- * "Record this payment" no more. One closed by the disconnect also warns
- * that a later refund in Stripe will not show.
+ * A payment's row once recorded by hand: what the form said as it closed
+ * is still there to read though its button has gone, the row says who and
+ * when, and "Record this payment" is offered no more. One closed by the
+ * disconnect and found in Stripe also warns that a later refund there will
+ * not show.
  */
-export async function expectRecordedByHand(row: Locator, wasCutOff: boolean): Promise<void> {
+export async function expectRecordedByHand(
+  row: Locator,
+  wasCutOffAndFoundInStripe: boolean,
+): Promise<void> {
+  await expect(row.getByRole("status")).toContainText(/[Rr]ecorded\./);
   await expect(row).toContainText(/Recorded by hand .* by /);
   await expect(row.getByRole("button", { name: "Record this payment" })).toHaveCount(0);
-  if (wasCutOff) {
+  if (wasCutOffAndFoundInStripe) {
     await expect(row).toContainText("a refund of it made in Stripe later will not show here");
   }
 }
