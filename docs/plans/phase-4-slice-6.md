@@ -1,7 +1,7 @@
 # Phase 4 slice 6: failed payments and money owing
 
-Status: **refreshed and stress-tested 13 Dec 2026. Draft for Abhi's
-approval.** Touches money, schema and Stripe: nothing is built until
+Status: **refreshed and stress-tested 13 Dec 2026. Both decisions made.
+Waiting for Abhi's approval.** Touches money, schema and Stripe: nothing is built until
 approved. It replaces the draft of 5 Nov 2026.
 
 Workings and evidence for everything here:
@@ -271,9 +271,12 @@ rental page's failure wording improves.
   reason: first, one re-send, one second try.
 - **If the second try fails:** no more automatic tries. The business is
   told; the Renter is told there will be no further try and how to pay.
-- **Two failures in a row** (decision 2 below, waiting for Abhi): when
-  a rental's two most recent debits both failed at the Renter's bank,
-  its automatic debits stop until the business turns them back on.
+- **Two failures in a row** (decided by Abhi 13 Dec): when a rental's
+  two most recent debits both failed at the Renter's bank, its
+  automatic debits stop until the business turns them back on. The
+  business is told at once, on Needs attention and by email, with the
+  resume button on the rental. A second try still booked lapses as for
+  any pause. It is logged with the actor "system".
 - **Setting:** Settings → Payments, "Try a failed debit again after
   [3] working days". Copied onto each rental (rule 14); a rental made
   before this is built reads the default, 3.
@@ -520,7 +523,7 @@ test bank accounts and written up.
 
 ## Decisions
 
-Asked one at a time; each answer is recorded here with its date.
+Asked one at a time in chat on 13 Dec 2026; both are answered.
 
 1. **A late fee only where the Renter's bank was the reason, and only
    after any second try has failed.** The outline of 3 Nov said one fee
@@ -534,7 +537,8 @@ Asked one at a time; each answer is recorded here with its date.
    failure costs the business A$2.50. Tradeoff: a Renter who would
    have had the money next week is not debited until the business
    presses resume; in return the direct debit survives and nobody
-   pays for debits that were going to fail. *Waiting for Abhi.*
+   pays for debits that were going to fail. **Decided by Abhi 13 Dec
+   2026: yes, stop and tell.**
 
 Chosen without asking, because the choice was clear (Abhi's standing
 instruction of 8 Nov). Say if any should change:

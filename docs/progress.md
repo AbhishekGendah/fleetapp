@@ -1797,8 +1797,8 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
 slice 5 (weekly debits) is live; next slice 6 (failed payments and
-money owing): **its plan was refreshed on 13 Dec and is waiting for
-Abhi's two decisions and his approval** (docs/plans/phase-4-slice-6.md).
+money owing): **its plan was refreshed on 13 Dec, both decisions are made, and it is
+waiting for Abhi's approval** (docs/plans/phase-4-slice-6.md).
 Then 7 (closing a rental: bond refund, closing statement) and 8
 (profit per car, money on the dashboard), whose plans (5 Nov) still
 need refreshing and his approval; each now lists where it no longer
@@ -1912,10 +1912,11 @@ generator needs Abhi's say-so.
 
 ## Open items
 
-- **Slice 6 (13 Dec): waiting for Abhi.** Two decisions (late fee only
-  where the Renter's bank was the reason and after the second try; stop
-  a rental's automatic debits after two failures in a row), then his
-  approval of docs/plans/phase-4-slice-6.md. Its docs are on the working
+- **Slice 6 (13 Dec): waiting for Abhi's approval** of
+  docs/plans/phase-4-slice-6.md. Both decisions were answered 13 Dec
+  (yes to each): a late fee only where the Renter's bank was the reason
+  and after the second try; a rental's automatic debits stop after two
+  failures in a row. Its docs are on the working
   branch `ccr-46704b59-jjyhfo`, not yet on main. For the lawyer before
   launch: the consumer-lease question (L-01) and the late-fee wording.
   A mockup of the Owing page comes before step 6e is built.

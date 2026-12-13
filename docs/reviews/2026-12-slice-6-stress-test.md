@@ -35,8 +35,8 @@ rewritten.** Nothing in the app changed: this was documents only.
   refused this session. They are marked "unverified" and listed for
   the lawyer and accountant. Seven things can only be proved in
   Stripe's test mode; they are listed in the plan, none assumed.
-- **Needs Abhi:** two decisions (C9 below), then his approval of the
-  plan. Nothing is built until then.
+- **Needs Abhi:** his approval of the plan. Both decisions (C9 below)
+  were answered on 13 Dec. Nothing is built until he approves.
 
 ## Progress
 
@@ -48,8 +48,8 @@ rewritten.** Nothing in the app changed: this was documents only.
 - [x] C6. Slices 7 and 8 checked against it
 - [x] C7. The holiday library decision
 - [x] C8. The plan rewritten and reviewed
-- [ ] C9. Decisions for Abhi, one at a time
-- [ ] C10. Stop: planned, waiting for approval
+- [x] C9. Decisions for Abhi, one at a time
+- [x] C10. Stop: planned, waiting for approval
 
 ## Workings
 
@@ -966,7 +966,7 @@ Asked one at a time in chat; each answer is written into the plan's
    after any second try has failed. **Abhi, 13 Dec 2026: yes.**
 2. After two failed debits in a row at the Renter's bank, stop that
    rental's automatic debits until the business turns them back on.
-   *Waiting.*
+   **Abhi, 13 Dec 2026: yes.**
 
 Eight smaller choices were made without asking, under Abhi's standing
 instruction of 8 Nov; they are listed in the plan under "Decisions" so
