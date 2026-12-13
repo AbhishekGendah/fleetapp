@@ -362,6 +362,9 @@ function enterTicked(state: Entered, made: MadeUpStep, day: string): Entered {
   }
   // The debit run's own reading agrees, except where money that named nothing meets a debit
   // the bank took back: there it may read part of a paid line as owing (and takes nothing).
+  // The exception is wider than the cases known to need it: in a ledger with such money,
+  // every tick made while a dispute stands is left out of the check below. The room check
+  // above still holds for them all, and the run's own reading alone sizes no debit.
   const isPaidForTheRunToo = !(state.hasOldestFirstMoney && standingDisputesOf(facts).length > 0);
   return {
     ...state,
@@ -586,20 +589,25 @@ function checkStillPaid(state: Entered, readings: Readings): void {
  * What a debit may take for each charge (with the lines it stands for) is
  * never more than the list shows as owing on it, nor more than the debit
  * run itself reads; and while no debit taken back by the bank stands, it is
- * exactly what the debit run reads, as before.
+ * exactly what the debit run reads, as before. "The list" is the tick
+ * list's own rows (`owingLinesOf`), not the reading the rule is built on,
+ * so the list drifting from the rule would be caught too.
  */
 function checkDebitRoom(facts: RentalDebitFacts): void {
   const membersOf = chargeGroupsOf(facts.lines);
   const roomOf = chargeRoomOf(facts);
   const standing = standingOf(facts);
-  const readings = { shown: centsById(standing), run: centsById(owingByCharge(facts)) };
-  const ofCharge = (owing: Record<string, number>, lineId: string): number =>
-    membersOf(lineId).reduce((total, memberId) => total + (owing[memberId] ?? 0), 0);
+  const listed = owingLinesOf(facts);
+  const runOwing = centsById(owingByCharge(facts));
+  const shownOn = (lineId: string): number => {
+    const memberIds = membersOf(lineId);
+    return listed.find((row) => memberIds.includes(row.lineId))?.owingCents ?? 0;
+  };
   const hasStandingDispute = standingDisputesOf(facts).length > 0;
   for (const line of facts.lines) {
     const room = roomOf(line.id);
-    const shownCents = ofCharge(readings.shown, line.id);
-    const runCents = ofCharge(readings.run, line.id);
+    const shownCents = shownOn(line.id);
+    const runCents = membersOf(line.id).reduce((total, id) => total + (runOwing[id] ?? 0), 0);
 
     expect(room.owingCents).toBeLessThanOrEqual(shownCents);
     expect(room.owingCents).toBeLessThanOrEqual(runCents);
