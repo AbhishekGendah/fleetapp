@@ -7,7 +7,10 @@ when the branch is merged into main, and it changes what the debit run
 takes in some cases. One thing changed from the plan below, with Abhi's
 approval on 12 Dec: the new table keeps how much of the payment went to
 each ticked charge (the plan said it would hold no amounts). The
-business still only ticks.**
+business still only ticks. One thing was added, with Abhi's approval on
+13 Dec: a debit never takes more for a charge than "Record a payment"
+shows owing on it (it only matters after a bank takes a debit back; see
+"The debit run takes no more than the list shows" near the end).**
 
 **This revisits a decision.** On 10 Dec 2026 Abhi answered "oldest charge
 first" to Question 1 of docs/plans/money-fixes-before-slice-6.md. This
@@ -514,22 +517,28 @@ only from the transaction that wrote the payment; and the form in a
 browser at phone width and by keyboard, with the accessibility check
 and the download budget (unchanged at 400 KB).
 
-Three checks run over 2,000 made-up ledgers each, every time the tests
-run (20,000 each while building, several times over). Each ledger gets
+Four checks run over 2,000 made-up ledgers each, every time the tests
+run (60,000 each while building, several times over). Each ledger gets
 up to six things entered one after another: ticked payments paying
 exactly, less or more than the list showed, cash with nothing ticked,
 new charges, corrections to a week, debits sized as the debit run
-sizes them, and the bank taking a debit back. After every step they
-check that: the business's view changed by exactly what the list
-promised; both readings add up to the same total; no line the payment
-named owes more than its amount less what was kept for it; a line a
-ticked payment paid in full is still paid in both readings; and, where
-no money named nothing, a later debit lowers only its own charge and a
-new charge is owing in full (so ticked money never ends up on another
-charge).
+sizes them, and the bank taking a debit back. After every step the
+first three check that: the business's view changed by exactly what the
+list promised; both readings add up to the same total; no line the
+payment named owes more than its amount less what was kept for it; a
+line a ticked payment paid in full is still paid for the business, and
+no debit could take anything for it (and, where it is promised, it is
+paid in the debit run's own reading too); and, where no money named
+nothing, a later debit lowers only its own charge and a new charge is
+owing in full (so ticked money never ends up on another charge). The
+fourth (13 Dec) enters up to ten things of every kind, adding
+reversals, charges dated earlier, week credits and disputes won, and
+checks after each that no debit could take more for a charge than the
+list shows.
 
 Each test was seen to fail with its line of code broken on purpose (18
-ways as it stands after round three, all caught; an earlier break
+ways as it stands after round three and 6 more for the debit-run rule,
+all caught; an earlier break
 changed nothing, which showed a line that was not needed, and it was
 removed). Not covered: the PDF file's
 own text is not read back (no test in the app reads PDF text); the
@@ -617,15 +626,17 @@ only ticks.
 
 - **After a lost dispute, cash with nothing ticked can leave the debit
   run reading a ticked, paid charge as part owing** (found in round
-  three; see below). The debit run and the business's screens count
+  three; see below; **since 13 Dec 2026 no debit is taken for it**,
+  because a debit takes the lesser of the two readings). The debit run and the business's screens count
   that unticked cash against different lines of the same debt, as they
   did before this build. It shows when something makes the cash land
   differently in the two: the taken-back week is re-priced afterwards
   (a credit and a correction), a charge is dated before another and
   entered later, a charge is dated in the future (B-04), or the
   taken-back debit had collected for another charge too. The total
-  owing is right; the debit run could debit the ticked charge for the
-  difference. Three cases are kept as tests so a change is noticed.
+  owing is right; before 13 Dec the debit run could debit the ticked
+  charge for the difference. Three cases are kept as tests, which now
+  also check that nothing is taken.
 - **A week's debit that had only part-paid the week, then taken back,
   with cash with nothing ticked paid in before the tick.** The debit
   run reads that earlier cash against the next charge where Overdue
@@ -714,7 +725,8 @@ What they found, and what was done:
   readings for cash with nothing ticked, there since the Overdue fix. In ledgers with no ticked payment at all
   the debit run took more for a charge than the list showed about once
   in 25,000. Seen end to end against a real database: a $50 debit for
-  a toll the list showed as paid. **Proposed below; not built.**
+  a toll the list showed as paid. **Fixed 13 Dec 2026, below: a debit
+  no longer takes it.**
 - **Noted, harmless today:** after a ticked week is corrected, debited
   for the difference and that debit is taken back, the debit run reads
   part of the difference on the correction and part on the taken-back
@@ -745,35 +757,54 @@ number, which could in theory repeat after about 4.3 billion
 transactions (it would need someone writing to the database directly,
 stays within one business and is still capped by the payment's amount).
 
-**Proposed after round three (not built; needs Abhi's okay because it
-changes the debit run): the debit run takes no more for a charge than
-the list shows.** Today the debit run sizes each part from its own
-reading alone. The change: for each charge (with the lines it stands
-for), take the lesser of what the debit run reads as owing and what the
-business's screens read as owing (`chargeRoomOf` in
+**The debit run takes no more than the list shows (proposed after
+round three; approved by Abhi 13 Dec 2026 and built the same day).**
+Before, the debit run sized each part from its own reading alone. Now,
+for each charge (with the lines it stands for), a debit takes the
+lesser of what the debit run reads as owing and what the business's
+screens read as owing (`chargeRoomOf` in
 `apps/web/src/lib/debits/debit-facts.ts`, the one place both the debit
-run and Overdue's "booked debits" read it from).
+run and Overdue's "booked debits" read it from). No database update.
 
 - With no lost dispute standing, the two readings are the same sums, so
   nothing changes for any rental that has never lost a dispute.
 - After a lost dispute it can only make a debit smaller, never larger,
   and never makes one where there was none. The disputed charge itself
-  is still not debited again (as today).
+  is still not debited again (as before).
 - It closes the case above and the other "Known and left" cases where
   the debit run reads more on a charge than the screens do, for ticked
-  and unticked money alike. The promise becomes simple: **a debit never
+  and unticked money alike. The promise is simple: **a debit never
   takes more for a charge than "Record a payment" shows owing on it.**
 - What it costs: money the debit run would have collected under the
   wrong charge's name is not collected automatically. It stays owing on
   the line the screens show it on (the taken-back week), in Overdue,
   collected by hand until slice 6's arrears list, exactly as taken-back
-  money is today. A debit recorded but not yet sent is dropped if the
-  list no longer shows its amount owing.
-- Tests: the three pinned cases turn into "is not debited"; the
-  end-to-end case against the database; the many-ledgers test checks
-  "room is never above the list" on every step, and is widened with
-  reversals and back-dated lines. Review: deep, two independent
-  checkers, as for any change to the debit run.
+  money is. A debit recorded but not yet sent is dropped if the lesser
+  reading no longer covers it. A part left out because nothing showed
+  as owing on its charge is left out for good, as any part is today.
+  All on docs/launch-checklist.md for slice 6.
+- Tests: the three pinned cases now check that nothing is taken; five
+  plain cases of the rule (no dispute, the disputed charge, each reading
+  the lesser in turn, a dispute won); the round-three case end to end
+  against a real database with the bank's stand-in and the real debit
+  run (no debit is made for the toll; with the rule taken out, the test
+  fails with the $50.00 debit); and the many-ledgers test, which now
+  also enters reversals, charges dated earlier, week credits and
+  disputes won, and after every step checks that no debit could take
+  more for a charge than the list shows, that it is never more than the
+  debit run itself reads, and that it is exactly the debit run's reading
+  while no debit taken back stands. Six ways of breaking the rule on
+  purpose are each caught.
+- Found while building it: one check in the many-ledgers test was too
+  strong. It said a line ticked and paid in full always reads as paid
+  in the debit run's own reading; in two rare cases already written
+  above (a ticked week corrected, debited for the difference and that
+  debit taken back; cash with nothing ticked beside a lost dispute) it
+  does not, and the check failed about once in 10,000 ledgers, which
+  the earlier runs had not happened to hit. The check now says what is
+  promised: the business's reading shows it paid and no debit takes
+  anything for it; the debit run's own reading is checked where it is
+  promised too.
 
 Not from this work, noted on the launch checklist: the Renters list
 browser test fails if every web browser test is run in one go (its

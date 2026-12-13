@@ -75,7 +75,8 @@ badge on a Renter, "days late"), built 11 Dec 2026
 (docs/plans/overdue-and-direct-debits.md):
 
 - Each rental is worked out on its own, charge by charge. Which charge
-  is still owing is decided the way the debit run decides it: money a
+  is still owing is decided the way the debit run decides it (but for a
+  debit the bank took back, further down): money a
   direct debit collected counts against the charges that debit was for;
   money paid by hand counts against the lines the business ticked for
   it; hand money with nothing ticked, and other credits, count against
@@ -178,18 +179,24 @@ business says otherwise.
   charge cannot take goes to the line that took its debit's money back,
   for no more than that debit had collected for that charge: a ticked
   toll takes none of what is owed for the week the same debit had paid.
-  Known limits (the total owing is right in each; on
-  docs/launch-checklist.md): after a lost dispute, cash with nothing
-  ticked is counted against different lines by the two readings, so the
-  debit run can read a charge that was then ticked and paid in full as
-  part owing, and debit it for the difference. It shows when the
-  taken-back week is re-priced afterwards, when a charge is entered
-  later with an earlier date (or dated in the future, B-04), or when
-  the taken-back debit had collected for another charge too. And if the
-  debit taken back had only part-paid a week and cash with nothing
-  ticked came in before the tick, the debit run reads less owing on the
-  next charge, and more on the taken-back money, than the business's
-  screens.
+- **A debit never takes more for a charge than the business is shown
+  as owing on it** (approved by Abhi and built 13 Dec 2026). After a
+  lost dispute the two readings can still count cash with nothing
+  ticked against different lines of the same debt (the taken-back week
+  re-priced afterwards, a charge entered later with an earlier date or
+  dated in the future, a taken-back debit that had collected for
+  another charge too). So what a debit may take for a charge is the
+  lesser of the two (`chargeRoomOf` in
+  `apps/web/src/lib/debits/debit-facts.ts`): the debit run's own
+  reading keeps a charge whose debit was taken back from being debited
+  again, and the business's reading keeps every other charge from being
+  debited for more than "Record a payment" and Overdue show. With no
+  debit taken back the two are the same sums, so nothing changes. What
+  is so left undebited stays owing on the line the business is shown,
+  in Overdue, and is collected by hand until slice 6's arrears list. A
+  debit recorded but not yet sent is dropped if the lesser reading no
+  longer covers it. Overdue's "booked" money reads the same room, so it
+  never counts on a debit for more than will be taken.
 - The reader relies on a rent week being debited once (it is:
   `reserveWeeklyDebit`). A second debit on a week whose first was taken
   back would need the order of the rule above looked at again.
@@ -199,9 +206,9 @@ business says otherwise.
   short of all of them, otherwise to the oldest charge, or to credit).
   The form warns before a payment is recorded while a debit is on its
   way.
-- The debit run's two limits are unchanged: a part takes no more than
-  is owing on its own charge, and all debits together no more than the
-  balance less what is on its way. A ticked payment stops shrinking
+- The debit run's two limits stand: a part takes no more than is owing
+  on its own charge (in either reading, as above), and all debits
+  together no more than the balance less what is on its way. A ticked payment stops shrinking
   debits for other charges, and shrinks or stops the debit for the
   charge that was ticked.
 - The ledger row ("For: …"), the receipt ("Payment for: …") and both

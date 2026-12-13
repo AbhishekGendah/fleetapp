@@ -1600,9 +1600,11 @@ As built (12 Dec 2026):
   for more than the business's own list shows owing on it, even one the
   Renter paid by hand: a Renter debited for a charge they hold a
   receipt for. The total owing is right, but the Renter would be right
-  to complain about that debit. The fix proposed (the debit run takes
-  no more for a charge than the list shows) is in the plan's "Review of
-  the build"; it must be in before a real business runs debits.
+  to complain about that debit. **Fixed 13 Dec 2026 (approved by Abhi):
+  a debit takes no more for a charge than the business's list shows
+  owing on it.** What is left undebited because of it stays owing and
+  is shown as overdue on the line the business sees; nothing is written
+  off, and the Renter is not told anything new by this change.
 - **Found in the review of the build (consumer law, for the lawyer's
   look at receipts and statements).** A statement made after a ticked
   charge was reversed still says "(for ...)" beside the payment, though
