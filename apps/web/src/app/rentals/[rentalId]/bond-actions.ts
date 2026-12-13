@@ -11,6 +11,7 @@ import {
   bondReversalInputSchema,
 } from "../../../lib/bonds/bond-input";
 import { recordBondReceived, reverseBondMovement } from "../../../lib/bonds/bond-records";
+import { entryRefusalText } from "../../../lib/money/closed-payment-input";
 import { appPaymentsLinkDependencies } from "../../../lib/payments/app-payments-links";
 import { stopBondPageAfterHandEntry } from "../../../lib/payments/renter-checkout";
 import { rentalPath } from "../../../lib/paths";
@@ -62,6 +63,9 @@ export async function recordBondReceivedAction(
       }
       if (result.status === "not_open") {
         return failedState("This rental is closed or cancelled, so no bond can be added.");
+      }
+      if (result.status === "payment_not_recordable" || result.status === "amount_differs") {
+        return failedState(entryRefusalText(result));
       }
       if (result.status !== "saved") {
         return failedState(NOT_FOUND_MESSAGE);

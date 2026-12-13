@@ -1,11 +1,6 @@
 "use client";
 
-import {
-  fieldErrorsOf,
-  MANUAL_PAYMENT_METHODS,
-  PAYMENT_METHOD_LABELS,
-  requiredLine,
-} from "@fleetapp/core";
+import { fieldErrorsOf, MANUAL_PAYMENT_METHODS, requiredLine } from "@fleetapp/core";
 import type { ChangeFormState } from "@fleetapp/ui/change-form-state";
 import { FormField } from "@fleetapp/ui/form-field";
 import { Input } from "@fleetapp/ui/input";
@@ -15,6 +10,11 @@ import type { FormFields } from "@fleetapp/ui/use-form-fields";
 import type * as React from "react";
 import { z } from "zod";
 
+import {
+  RECORD_METHOD_LABELS,
+  RECORD_METHODS,
+  type RecordMethod,
+} from "../lib/money/closed-payment-input";
 import {
   MANUAL_PAYMENT_FIELDS,
   manualPaymentInputSchema,
@@ -28,7 +28,9 @@ export type ChangeAction = (state: ChangeFormState, formData: FormData) => Promi
 /**
  * The boxes any money received by hand has: how much, how, the day and a
  * reference. `afterAmount` sits under the amount (what a rental's payment
- * is for).
+ * is for). Only an entry for a payment through Stripe that failed or was
+ * closed ("Record this payment") may say the money was found in Stripe; the
+ * payment it is for travels in a box nobody sees.
  */
 export function ManualPaymentBoxes(props: {
   fields: FormFields<ManualPaymentField>;
@@ -36,8 +38,11 @@ export function ManualPaymentBoxes(props: {
   afterAmount?: React.ReactNode;
 }) {
   const { fields } = props;
+  const methods: readonly RecordMethod[] =
+    fields.values.forPaymentId === "" ? MANUAL_PAYMENT_METHODS : RECORD_METHODS;
   return (
     <>
+      <input type="hidden" name="forPaymentId" value={fields.values.forPaymentId} />
       <FormField
         htmlFor={fields.idFor("amountCents")}
         label="Amount"
@@ -60,9 +65,9 @@ export function ManualPaymentBoxes(props: {
           {...fields.boxProps("method")}
           onChange={(event) => fields.setValue("method", event.target.value)}
         >
-          {MANUAL_PAYMENT_METHODS.map((method) => (
+          {methods.map((method) => (
             <option key={method} value={method}>
-              {PAYMENT_METHOD_LABELS[method]}
+              {RECORD_METHOD_LABELS[method]}
             </option>
           ))}
         </Select>
@@ -97,6 +102,8 @@ export function ManualPaymentForm(props: {
   today: string;
   initialValues: Record<ManualPaymentField, string>;
   submitLabel: string;
+  /** Said before saving, e.g. to check Stripe first. */
+  note?: string;
 }) {
   const form = useChangeForm({
     action: props.action,
@@ -107,6 +114,7 @@ export function ManualPaymentForm(props: {
   });
   return (
     <ChangeFormShell form={form} submitLabel={props.submitLabel}>
+      {props.note ? <p className="text-sm font-medium">{props.note}</p> : null}
       <ManualPaymentBoxes fields={form.fields} today={props.today} />
     </ChangeFormShell>
   );

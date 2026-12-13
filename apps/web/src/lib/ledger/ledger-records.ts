@@ -22,7 +22,9 @@ import { selectRentalDebitFacts } from "../debits/debit-facts";
 import { collectionChoicesFor, recordDebitPlan } from "../debits/debit-plans";
 import type { DebitCollection } from "../debits/debit-plan-input";
 import { paidPartsOf, type PaidPart } from "../debits/owing-lines";
-import type { ManualPaymentInput } from "../money/manual-payment-input";
+import { entryForClosedPayment, type EntryRefusal } from "../money/closed-payment-input";
+import type { HandPayment } from "../money/manual-payment-input";
+import { findPaymentToRecord, linkHandRecord } from "../payments/payment-checks";
 import { usableChargeType } from "./charge-types";
 import type { ChargeInput, ReversalInput } from "./ledger-input";
 import { ledgerViewOf, selectRentalLedger, type LedgerView } from "./ledger-queries";
@@ -50,7 +52,8 @@ export type LedgerChangeResult =
         | "not_reversible"
         | "collection_not_offered"
         | "not_owing";
-    };
+    }
+  | EntryRefusal;
 
 /** An open rental under its lock, as a change to its money reads it. */
 interface OpenRental {
@@ -236,7 +239,7 @@ async function insertChargeLine(
 }
 
 /** A payment received by hand on a rental, with the owing lines it is for, if it says. */
-export type RentalPayment = ManualPaymentInput & { namedLineIds?: readonly string[] };
+export type RentalPayment = HandPayment & { namedLineIds?: readonly string[] };
 
 /**
  * How the payment's money is counted against the lines it says it is for,
@@ -267,6 +270,11 @@ async function paidPartsFor(
  * is worked out here, once, and kept with it; otherwise, and for what is
  * left after them, its money pays the oldest charge first.
  *
+ * From "Record this payment" it names the failed or closed payment through
+ * Stripe it is for (docs/plans/phase-4-slice-6.md, step 6b part 2): that
+ * payment is checked under the rental's lock and tied to the new line, so
+ * it is recorded once.
+ *
  * Takes the database itself, not a transaction already open: the database
  * accepts what a payment is for only from the transaction that wrote the
  * payment line (migration 0071), and a line written inside a nested
@@ -279,11 +287,24 @@ export async function recordPayment(
   input: RentalPayment,
 ): Promise<LedgerChangeResult> {
   return withOpenRental(database, actor.operatorId, rentalId, async (tx) => {
+    const entry = entryForClosedPayment(
+      input,
+      input.forPaymentId
+        ? await findPaymentToRecord(tx, actor.operatorId, {
+            rentalId,
+            paymentId: input.forPaymentId,
+            isBond: false,
+          })
+        : null,
+    );
+    if (entry.status !== "ok") {
+      return entry;
+    }
     const paidParts = await paidPartsFor(tx, actor.operatorId, rentalId, input);
     if (paidParts === null) {
       return { status: "not_owing" };
     }
-    return insertLine(
+    const saved = await insertLine(
       tx,
       actor,
       {
@@ -294,12 +315,20 @@ export async function recordPayment(
         gstCents: 0,
         description: "Payment received",
         effectiveOn: input.occurredOn,
-        method: input.method,
+        method: entry.method,
         reference: input.reference,
         createdByUserId: actor.userId,
       },
       paidParts,
     );
+    if (saved.status === "saved" && entry.closedPayment) {
+      await linkHandRecord(tx, actor, {
+        rentalId,
+        paymentId: entry.closedPayment.id,
+        ledgerLineId: saved.lineId,
+      });
+    }
+    return saved;
   });
 }
 

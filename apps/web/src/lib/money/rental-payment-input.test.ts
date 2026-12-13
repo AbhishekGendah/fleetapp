@@ -30,6 +30,7 @@ describe("a payment received by hand on a rental", () => {
       method: "cash",
       reference: null,
       occurredOn: TODAY,
+      forPaymentId: null,
       namedLineIds: [],
     });
     expect(parse(`${LINE_ID},${OTHER_ID}`).data?.namedLineIds).toEqual([LINE_ID, OTHER_ID]);
@@ -67,7 +68,37 @@ describe("a payment received by hand on a rental", () => {
       method: "bank_transfer",
       reference: "",
       occurredOn: TODAY,
+      forPaymentId: "",
       namedLineIds: "",
     });
+  });
+});
+
+describe("a payment recorded for one through Stripe that failed or was closed", () => {
+  const PAYMENT_ID = "33333333-3333-4333-8333-333333333333";
+  const sent = (changes: Record<string, string>) =>
+    rentalPaymentInputSchema(TODAY).safeParse({ ...typed, namedLineIds: "", ...changes });
+
+  it("names the payment it is for, and may say the money was found in Stripe", () => {
+    expect(sent({ forPaymentId: PAYMENT_ID }).data?.forPaymentId).toBe(PAYMENT_ID);
+    expect(sent({ forPaymentId: ` ${PAYMENT_ID} `, method: "in_stripe" }).data).toMatchObject({
+      forPaymentId: PAYMENT_ID,
+      method: "in_stripe",
+    });
+  });
+
+  it("never says found in Stripe of money that names no payment", () => {
+    const refused = sent({ forPaymentId: "", method: "in_stripe" });
+
+    expect(refused.success).toBe(false);
+    expect(refused.error?.issues[0]?.path).toEqual(["method"]);
+    expect(sent({ method: "in_stripe" }).success).toBe(false);
+  });
+
+  it("refuses what is not a record's ID, and a method it does not know", () => {
+    expect(sent({ forPaymentId: "not-an-id" }).success).toBe(false);
+    expect(sent({ forPaymentId: `${PAYMENT_ID}'; drop table` }).success).toBe(false);
+    expect(sent({ forPaymentId: PAYMENT_ID, method: "card" }).success).toBe(false);
+    expect(sent({ forPaymentId: PAYMENT_ID, method: "becs_debit" }).success).toBe(false);
   });
 });

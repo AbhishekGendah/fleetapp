@@ -49,13 +49,16 @@ import {
   rentalPaymentInputSchema,
 } from "../../../lib/money/rental-payment-input";
 import { carDamagePath, rentalPath } from "../../../lib/paths";
+import { entryRefusalText, type EntryRefusal } from "../../../lib/money/closed-payment-input";
 import { runUserChange } from "../../../lib/run-change";
 import { waiveDailyRate, type DailyRateWaiverResult } from "../../../lib/ledger/daily-rate-waiver";
 import { chargeRentNow } from "../../../lib/ledger/rent-job";
 
 const NOT_FOUND_MESSAGE = "That rental could not be found.";
 const CHECK_MESSAGE = "Check the boxes marked in red, then try again.";
-const REFUSED_MESSAGES: Readonly<Record<Exclude<LedgerChangeResult["status"], "saved">, string>> = {
+const REFUSED_MESSAGES: Readonly<
+  Record<Exclude<LedgerChangeResult["status"], "saved" | EntryRefusal["status"]>, string>
+> = {
   not_found: NOT_FOUND_MESSAGE,
   not_open: "This rental is a draft, cancelled or closed, so nothing can be added to it.",
   no_charge_type: "That charge type is no longer in use. Choose another.",
@@ -65,6 +68,13 @@ const REFUSED_MESSAGES: Readonly<Record<Exclude<LedgerChangeResult["status"], "s
     "That way of collecting it isn't available for this rental now. Choose another, then try again.",
   not_owing: "One of the charges you ticked is no longer owing. Check the list and try again.",
 };
+
+/** Why a ledger change was refused, for the person who asked for it. */
+function refusalText(result: Exclude<LedgerChangeResult, { status: "saved" }>): string {
+  return result.status === "payment_not_recordable" || result.status === "amount_differs"
+    ? entryRefusalText(result)
+    : REFUSED_MESSAGES[result.status];
+}
 
 /**
  * After a saved ledger change: issues the invoice, credit note or receipt
@@ -90,7 +100,7 @@ async function answerFor(
   waiting: WaitingDocument,
 ): Promise<ChangeFormState> {
   if (result.status !== "saved") {
-    return failedState(REFUSED_MESSAGES[result.status]);
+    return failedState(refusalText(result));
   }
   const answer = await savedAnswer(actor, rentalId, result, saved, waiting);
   return savedState(answer.text, answer.isWarning);
@@ -130,7 +140,7 @@ export async function addChargeAction(
           : null,
       });
       if (result.status !== "saved") {
-        return failedState(REFUSED_MESSAGES[result.status]);
+        return failedState(refusalText(result));
       }
       const answer = await savedAnswer(actor, rentalId, result, "Charge added.", "invoice");
       // With its invoice not made there is no email or debit day to report yet: the answer says so.

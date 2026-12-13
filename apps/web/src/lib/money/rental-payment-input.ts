@@ -1,9 +1,10 @@
 import { isRecordId } from "@fleetapp/core";
 import { z } from "zod";
 
+import { isMethodAllowed, METHOD_NOT_ALLOWED } from "./closed-payment-input";
 import {
   MANUAL_PAYMENT_FIELDS,
-  manualPaymentInputSchema,
+  manualPaymentShape,
   manualPaymentStart,
   type ManualPaymentField,
 } from "./manual-payment-input";
@@ -48,7 +49,9 @@ const namedLineIds = z
   );
 
 function buildRentalPaymentSchema(today: string) {
-  return manualPaymentInputSchema(today).extend({ namedLineIds });
+  return z
+    .object({ ...manualPaymentShape(today), namedLineIds })
+    .refine(isMethodAllowed, METHOD_NOT_ALLOWED);
 }
 
 type RentalPaymentSchema = ReturnType<typeof buildRentalPaymentSchema>;

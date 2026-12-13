@@ -66,6 +66,8 @@ export interface RentalBondByStripe extends BondUnconfirmed {
   heldCents: number;
   pendingCents: number;
   toCollectCents: number;
+  /** What can still be recorded by hand: owing, less what is on its way. */
+  toReceiveByHandCents: number;
 }
 
 export function selectMandates(
@@ -171,6 +173,7 @@ export async function rentalPaymentsIn(
         heldCents,
         pendingCents,
       }),
+      toReceiveByHandCents: bond.toReceiveByHandCents,
       unconfirmedCents: bond.unconfirmedCents,
       unconfirmedPageCents: bond.unconfirmedPageCents,
     },

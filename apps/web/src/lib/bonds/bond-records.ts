@@ -1,4 +1,4 @@
-import { type ManualPaymentMethod } from "@fleetapp/core";
+import { type PaymentMethod } from "@fleetapp/core";
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
 import {
   ACTIVITY_ACTIONS,
@@ -11,6 +11,9 @@ import { ROW_LOCK } from "@fleetapp/db/row-lock";
 import { and, eq } from "drizzle-orm";
 
 import { recordUserChange, type ActingUser } from "../acting-user";
+import { entryForClosedPayment, type EntryRefusal } from "../money/closed-payment-input";
+import type { HandPayment } from "../money/manual-payment-input";
+import { findPaymentToRecord, linkHandRecord } from "../payments/payment-checks";
 import { findOpenBondCheckout } from "../payments/stripe-checkouts";
 import {
   BOND_OPEN_STATUSES,
@@ -19,7 +22,7 @@ import {
   selectBondMovements,
   type BondAccount,
 } from "./bond-account";
-import type { BondReceivedInput, BondReversalInput } from "./bond-input";
+import type { BondReversalInput } from "./bond-input";
 
 export type BondReceivedResult =
   | {
@@ -34,7 +37,8 @@ export type BondReceivedResult =
     }
   | { status: "more_than_owing"; owingCents: number }
   | { status: "on_its_way"; onItsWayCents: number; toReceiveByHandCents: number }
-  | { status: "not_found" | "not_open" };
+  | { status: "not_found" | "not_open" }
+  | EntryRefusal;
 
 export type BondReversalResult =
   | { status: "saved"; account: BondAccount }
@@ -75,7 +79,7 @@ export async function lockPaymentRental(
 function logBondMovement(
   tx: AnyTransaction,
   actor: ActingUser,
-  movement: { id: string; kind: string; amountCents: number; method: ManualPaymentMethod | null },
+  movement: { id: string; kind: string; amountCents: number; method: PaymentMethod | null },
 ): Promise<void> {
   // Amount, kind and method only: references and reasons stay with the bond (rule 7).
   return recordUserChange(tx, actor, {
@@ -93,13 +97,16 @@ function logBondMovement(
 /**
  * Records bond received by hand. Refused for a closed or cancelled rental,
  * and when it is more than the rest of the bond: an overpayment is money
- * owed back, which the ledger handles (Phase 4), not the bond.
+ * owed back, which the ledger handles (Phase 4), not the bond. From
+ * "Record this payment" it names the failed or closed bond payment through
+ * Stripe it is for (docs/plans/phase-4-slice-6.md, step 6b part 2), which
+ * is checked under the rental's lock and tied to the new entry.
  */
 export async function recordBondReceived(
   database: AnyDatabase,
   actor: ActingUser,
   rentalId: string,
-  input: BondReceivedInput,
+  input: HandPayment,
 ): Promise<BondReceivedResult> {
   return withTenant(database, actor.operatorId, async (tx) => {
     const rental = await lockPaymentRental(tx, actor.operatorId, rentalId);
@@ -108,6 +115,19 @@ export async function recordBondReceived(
     }
     if (!BOND_OPEN_STATUSES.has(rental.status)) {
       return { status: "not_open" as const };
+    }
+    const entry = entryForClosedPayment(
+      input,
+      input.forPaymentId
+        ? await findPaymentToRecord(tx, actor.operatorId, {
+            rentalId,
+            paymentId: input.forPaymentId,
+            isBond: true,
+          })
+        : null,
+    );
+    if (entry.status !== "ok") {
+      return entry;
     }
     const before = await bondAccountIn(tx, actor.operatorId, rental);
     if (input.amountCents > before.owingCents) {
@@ -128,7 +148,7 @@ export async function recordBondReceived(
         rentalId,
         kind: "received",
         amountCents: input.amountCents,
-        method: input.method,
+        method: entry.method,
         reference: input.reference,
         occurredOn: input.occurredOn,
         createdByUserId: actor.userId,
@@ -138,8 +158,15 @@ export async function recordBondReceived(
       id: movement!.id,
       kind: "received",
       amountCents: input.amountCents,
-      method: input.method,
+      method: entry.method,
     });
+    if (entry.closedPayment) {
+      await linkHandRecord(tx, actor, {
+        rentalId,
+        paymentId: entry.closedPayment.id,
+        bondMovementId: movement!.id,
+      });
+    }
     const [movements, openBondPage] = await Promise.all([
       selectBondMovements(tx, actor.operatorId, rentalId),
       findOpenBondCheckout(tx, actor.operatorId, rentalId),
