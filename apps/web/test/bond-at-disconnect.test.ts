@@ -9,17 +9,20 @@ import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import type { ActingUser } from "../src/lib/acting-user";
 import { loadBondAccount } from "../src/lib/bonds/bond-account";
-import { recordBondReceived } from "../src/lib/bonds/bond-records";
+import { recordBondReceived, reverseBondMovement } from "../src/lib/bonds/bond-records";
 import { followUpForOperator } from "../src/lib/debits/debit-run";
+import { PAID_IN_STRIPE } from "../src/lib/money/closed-payment-input";
 import {
   closeDisconnectedPayments,
   loadDisconnectedPayments,
+  markPaymentChecked,
 } from "../src/lib/payments/disconnected-payments";
 import {
   handlePaymentEvent,
   loadPaymentAccount,
   type PaymentDependencies,
 } from "../src/lib/payments/payment-accounts";
+import { loadPaymentStandings } from "../src/lib/payments/payment-checks";
 import { loadRentalPayments } from "../src/lib/payments/renter-payment-records";
 import {
   createStandInPayments,
@@ -485,6 +488,8 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       expect(await loadDisconnectedPayments(web.db, other.business.operatorId)).toEqual({
         payments: [],
         total: 0,
+        page: 1,
+        pageCount: 1,
       });
       // Read as the other business, the first one's rental shows nothing unconfirmed.
       expect((await bondOf(other.business, clearing.rentalId)).unconfirmedCents).toBe(0);
@@ -494,6 +499,176 @@ describe("a bond payment under way when Stripe is disconnected", () => {
       const { business, rentalId } = await businessWithBondClearing("Bond Connected Pty Ltd");
       expect(await closeDisconnectedPayments(collecting().deps, business.operatorId)).toBe(0);
       expect((await bondOf(business, rentalId)).onItsWayCents).toBe(BOND_CENTS);
+    });
+  });
+
+  /**
+   * "Record this payment" and "Checked" for the bond
+   * (docs/plans/phase-4-slice-6.md, step 6b part 2): either ends the "never
+   * confirmed" note on the rental and on the Renter's page and takes it off
+   * the list; an entry by hand is tied to the closed payment and keeps its
+   * method when the money was found in Stripe.
+   */
+  describe("once the business has dealt with it", () => {
+    const TODAY = "2026-12-10";
+    const listedIds = async (business: ActingUser) =>
+      (await loadDisconnectedPayments(web.db, business.operatorId)).payments.map((row) => row.id);
+    const recordedFor = (
+      business: ActingUser,
+      rentalId: string,
+      changes: Partial<Parameters<typeof recordBondReceived>[3]>,
+    ) =>
+      recordBondReceived(web.db, business, rentalId, {
+        amountCents: BOND_CENTS,
+        method: PAID_IN_STRIPE,
+        reference: null,
+        occurredOn: TODAY,
+        ...changes,
+      });
+
+    /** A business disconnected with its bond payment closed unheard. */
+    async function businessWithClosedBond(name: string) {
+      const started = await businessWithBondClearing(name);
+      await disconnect(started.business);
+      const [payment] = await bondPaymentsOf(started.business, started.rentalId);
+      return { ...started, paymentId: payment!.id };
+    }
+
+    it("records a bond found in Stripe under the payment's own method, tied to it, and still correctable", async () => {
+      const { business, rentalId, paymentId } = await businessWithClosedBond(
+        "Bond Found In Stripe Pty Ltd",
+      );
+      // Money found in Stripe is that payment: only for its own amount.
+      expect(
+        await recordedFor(business, rentalId, { forPaymentId: paymentId, amountCents: 100_00 }),
+      ).toEqual({ status: "amount_differs", amountCents: BOND_CENTS });
+      expect(await bondEntriesOf(business, rentalId)).toEqual([]);
+
+      const saved = await recordedFor(business, rentalId, { forPaymentId: paymentId });
+      expect(saved.status).toBe("saved");
+      const account = await bondOf(business, rentalId);
+      expect(account).toMatchObject({ heldCents: BOND_CENTS, unconfirmedCents: 0 });
+      const [entry] = account.movements;
+      // The payment's own method, but the business's own entry: never read as one from Stripe.
+      expect(entry).toMatchObject({ kind: "received", method: "becs_debit", isFromStripe: false });
+      expect(account.reversibleIds.has(entry!.id)).toBe(true);
+      expect(await listedIds(business)).toEqual([]);
+      expect(await loggedFor(business, paymentId, "recorded_by_hand")).toEqual([
+        { actorType: "user", valuesBefore: null, valuesAfter: { bondMovementId: entry!.id } },
+      ]);
+      const standing = (await loadPaymentStandings(web.db, business.operatorId, rentalId)).get(
+        paymentId,
+      );
+      expect(standing?.recorded).toMatchObject({ byName: "Jo Citizen" });
+
+      // Recorded once: a second entry for it is refused.
+      expect(await recordedFor(business, rentalId, { forPaymentId: paymentId })).toEqual({
+        status: "payment_not_recordable",
+      });
+
+      // Corrected, it is the business's to check again.
+      expect(
+        (
+          await reverseBondMovement(
+            web.db,
+            business,
+            { rentalId, movementId: entry!.id },
+            { note: "Wrong rental" },
+            TODAY,
+          )
+        ).status,
+      ).toBe("saved");
+      expect(await bondOf(business, rentalId)).toMatchObject({
+        heldCents: 0,
+        unconfirmedCents: BOND_CENTS,
+      });
+      expect(await listedIds(business)).toEqual([paymentId]);
+    });
+
+    it("ends the never-confirmed note on the rental and the Renter's page once Checked", async () => {
+      const { business, rentalId, paymentId } =
+        await businessWithClosedBond("Bond Checked Pty Ltd");
+      const renterId = await renterOf(business, rentalId);
+      const bondShown = async () =>
+        (
+          await loadRentalPayments(web.db, business.operatorId, {
+            id: rentalId,
+            renterId,
+            bondCents: BOND_CENTS,
+          })
+        ).bond;
+      expect((await bondShown()).unconfirmedCents).toBe(BOND_CENTS);
+
+      expect(
+        await markPaymentChecked(web.db, business, { kind: "payment", id: paymentId }),
+      ).toEqual({ status: "checked", rentalId });
+      // Still to pay, and no longer "never confirmed": the Renter is offered to pay as usual.
+      expect(await bondShown()).toMatchObject({ unconfirmedCents: 0, toCollectCents: BOND_CENTS });
+      expect(await bondOf(business, rentalId)).toMatchObject({
+        heldCents: 0,
+        unconfirmedCents: 0,
+        toReceiveByHandCents: BOND_CENTS,
+      });
+      expect(await listedIds(business)).toEqual([]);
+      expect(await bondEntriesOf(business, rentalId)).toEqual([]);
+    });
+
+    it("ticks off a Stripe page cut off, logged against its rental, once", async () => {
+      const { business, rentalId, sessionId } = await businessWithBondPage(
+        "Bond Page Checked Pty Ltd",
+      );
+      await disconnect(business);
+      const page = await pageOf(business, sessionId);
+      expect(await listedIds(business)).toEqual([page.id]);
+      expect((await bondOf(business, rentalId)).unconfirmedPageCents).toBe(BOND_CENTS);
+
+      // Named as a payment it is not found: a page is ticked off as a page.
+      expect(await markPaymentChecked(web.db, business, { kind: "payment", id: page.id })).toEqual({
+        status: "not_listed",
+      });
+      expect(await markPaymentChecked(web.db, business, { kind: "page", id: page.id })).toEqual({
+        status: "checked",
+        rentalId,
+      });
+      expect(await markPaymentChecked(web.db, business, { kind: "page", id: page.id })).toEqual({
+        status: "not_listed",
+      });
+      expect(await listedIds(business)).toEqual([]);
+      expect(await bondOf(business, rentalId)).toMatchObject({
+        unconfirmedCents: 0,
+        unconfirmedPageCents: 0,
+      });
+      expect(await loggedFor(business, rentalId, "marked_checked")).toEqual([
+        {
+          actorType: "user",
+          valuesBefore: null,
+          valuesAfter: { purpose: "bond", amountCents: BOND_CENTS, wasStripePage: true },
+        },
+      ]);
+    });
+
+    it("never ties a bond entry to a debit, another rental's payment or another business's", async () => {
+      const closed = await businessWithClosedBond("Bond Tie Pty Ltd");
+      const other = await businessWithClosedBond("Bond Tie Other Pty Ltd");
+      const second = await kit.bookedRental(closed.business);
+      const refused = { status: "payment_not_recordable" };
+
+      // Another rental of the same business.
+      expect(
+        await recordedFor(closed.business, second.rentalId, { forPaymentId: closed.paymentId }),
+      ).toEqual(refused);
+      // Another business's payment (rule 1), and its tick.
+      expect(
+        await recordedFor(closed.business, closed.rentalId, { forPaymentId: other.paymentId }),
+      ).toEqual(refused);
+      expect(
+        await markPaymentChecked(web.db, closed.business, { kind: "payment", id: other.paymentId }),
+      ).toEqual({ status: "not_listed" });
+      // Found in Stripe with no payment named.
+      expect(await recordedFor(closed.business, closed.rentalId, {})).toEqual(refused);
+      expect(await bondEntriesOf(closed.business, closed.rentalId)).toEqual([]);
+      expect(await bondEntriesOf(closed.business, second.rentalId)).toEqual([]);
+      expect(await listedIds(other.business)).toEqual([other.paymentId]);
     });
   });
 

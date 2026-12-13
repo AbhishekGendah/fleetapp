@@ -90,6 +90,12 @@ function single(params: SearchParams, name: string): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
+/** The page number asked for in the page address; the first for anything that is not one. */
+export function requestedListPage(params: SearchParams): number {
+  const page = Number(single(params, LIST_PARAMS.page));
+  return Number.isInteger(page) && page >= 1 ? page : 1;
+}
+
 /**
  * Reads a list's query from the page address, keeping only what the list
  * allows: an unknown column, filter value or page number falls back to the
@@ -104,7 +110,6 @@ export function parseListQuery<Row>(
     (column) => column.key === sortColumn && column.isSortable,
   );
   const direction = single(params, LIST_PARAMS.direction);
-  const page = Number(single(params, LIST_PARAMS.page));
   const filters = Object.fromEntries(
     definition.filters.flatMap((filter) => {
       const value = single(params, filter.key);
@@ -118,7 +123,7 @@ export function parseListQuery<Row>(
       ? { column: sortColumn!, direction: direction === "asc" ? "asc" : "desc" }
       : definition.defaultSort,
     filters,
-    page: Number.isInteger(page) && page >= 1 ? page : 1,
+    page: requestedListPage(params),
   };
 }
 

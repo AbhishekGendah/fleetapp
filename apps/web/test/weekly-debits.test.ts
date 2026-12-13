@@ -1103,6 +1103,8 @@ describe("weekly debits", () => {
       expect(await loadDisconnectedPayments(web.db, otherActor.operatorId)).toEqual({
         payments: [],
         total: 0,
+        page: 1,
+        pageCount: 1,
       });
 
       // Done once (rule 20): the follow-up closes nothing more, logs nothing more, reports nothing.

@@ -1,8 +1,9 @@
 import { STRIPE_DISCONNECTED_CODE, type BondUnconfirmed } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import { payments } from "@fleetapp/db/schema";
-import { and, eq, sum, type SQL } from "drizzle-orm";
+import { and, eq, sql, sum, type SQL } from "drizzle-orm";
 
+import { IS_PAYMENT_DEALT_WITH } from "../payments/payment-checks";
 import { cutOffBondPages, unrecordedBondCents } from "../payments/stripe-checkouts";
 
 /** The total of a rental's bond payments through Stripe that are in one state. */
@@ -54,6 +55,9 @@ export interface BondUnconfirmedAtDisconnect extends BondUnconfirmed {
  * debits closed unheard, and pages cut off. Never held and never on its
  * way: the business checks it in Stripe and records it by hand if it was
  * paid. The pages' part is kept apart: there we don't know anyone paid.
+ * What the business has dealt with ("Checked", or recorded by hand from the
+ * payment) is no longer counted (docs/plans/phase-4-slice-6.md, step 6b
+ * part 2).
  */
 export async function bondUnconfirmedAtDisconnect(
   tx: AnyTransaction,
@@ -64,7 +68,12 @@ export async function bondUnconfirmedAtDisconnect(
     bondPaymentCents(
       tx,
       { operatorId, rentalId },
-      and(eq(payments.status, "failed"), eq(payments.failureCode, STRIPE_DISCONNECTED_CODE)),
+      and(
+        eq(payments.status, "failed"),
+        eq(payments.failureCode, STRIPE_DISCONNECTED_CODE),
+        // Said "Checked" of, or recorded by hand: dealt with, so no longer unconfirmed.
+        sql`not ${IS_PAYMENT_DEALT_WITH}`,
+      ),
     ),
     cutOffBondPages(tx, operatorId, rentalId),
   ]);

@@ -2,7 +2,16 @@ import { expectAccessible } from "@fleetapp/e2e/accessibility";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
 import { PHONE_VIEWPORT } from "./e2e-settings";
-import { bookedRental, connectStripe, openRentalPage, recordBondOffered } from "./money-steps";
+import {
+  bookedRental,
+  connectStripe,
+  expectNothingToCheck,
+  expectRecordedByHand,
+  openRecordForUnheardPayment,
+  openRentalPage,
+  paymentsToCheckRows,
+  recordBondOffered,
+} from "./money-steps";
 import { expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
 import { openLinkOnPhone } from "./signing-steps";
@@ -71,8 +80,7 @@ function openPaymentsLink(browser: Browser, bond: BondCase): Promise<Page> {
 
 /** The case's row in Settings → Payments; the keyboard opens its rental's Money tab. */
 async function openFromPaymentsToCheck(page: Page, bond: BondCase): Promise<void> {
-  const toCheck = page.getByRole("list", { name: "Payments to check" });
-  const row = toCheck.getByRole("listitem").filter({ hasText: bond.renter.name });
+  const row = paymentsToCheckRows(page, bond.renter.name);
   await row.getByRole("link", { name: `${bond.parties.carRego} · ${bond.renter.name}` }).focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/rentals/${bond.rentalId}\\?tab=money`));
@@ -122,10 +130,7 @@ test.describe.serial("bond being paid through Stripe when Stripe is disconnected
 
     // Settings lists it with the debits to check, marked as bond; the keyboard opens its rental.
     await page.goto("/settings/payments", { waitUntil: "networkidle" });
-    const row = page
-      .getByRole("list", { name: "Payments to check" })
-      .getByRole("listitem")
-      .filter({ hasText: CLEARING.renter.name });
+    const row = paymentsToCheckRows(page, CLEARING.renter.name);
     await expect(row).toContainText("$500.00");
     await expect(row).toContainText("Bond");
     await expect(row).toContainText("Check in Stripe");
@@ -155,11 +160,35 @@ test.describe.serial("bond being paid through Stripe when Stripe is disconnected
     await expectAccessible(phone);
     await phone.context().close();
 
-    // The bug: the whole bond can now be recorded by hand, from the keyboard.
-    await page.getByRole("button", { name: "Record bond received" }).focus();
-    await page.keyboard.press("Enter");
-    await recordBondOffered(page, "$500.00");
+    // The bug: the whole bond can now be recorded by hand.
+    await expect(page.getByRole("button", { name: "Record bond received" })).toBeVisible();
+    // Found paid in Stripe: recorded from the payment itself, by keyboard (step 6b part 2).
+    const closed = stripePayments
+      .getByRole("listitem")
+      .filter({ hasText: "Stripe was disconnected" });
+    const dialog = await openRecordForUnheardPayment(page, closed, "$500.00");
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+    await dialog.getByRole("button", { name: "Record bond" }).click();
+    await expect(dialog).toBeHidden();
+
     await expect(page.getByText(CLEARING_NOTE)).toHaveCount(0);
+    await expectRecordedByHand(closed, true);
+    // Held under the payment's own method, and still the business's entry to correct.
+    const entry = page
+      .getByRole("list", { name: "Bond entries" })
+      .getByRole("listitem")
+      .filter({ hasText: "Direct debit" });
+    await expect(entry).toContainText("$500.00");
+    await expect(entry.getByRole("button", { name: "Correct" })).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+
+    // It has left the list in Settings, and the Renter is no longer told it could not be confirmed.
+    await expectNothingToCheck(page, CLEARING.renter.name);
+    const after = await openPaymentsLink(browser, CLEARING);
+    await expect(after.getByText(/We could not confirm your bond payment/)).toHaveCount(0);
+    await after.context().close();
   });
 
   test("a page that was only opened is never called a payment under way, to the business or the Renter", async ({
@@ -167,10 +196,7 @@ test.describe.serial("bond being paid through Stripe when Stripe is disconnected
     browser,
   }) => {
     await page.goto("/settings/payments", { waitUntil: "networkidle" });
-    const row = page
-      .getByRole("list", { name: "Payments to check" })
-      .getByRole("listitem")
-      .filter({ hasText: ON_THE_PAGE.renter.name });
+    const row = paymentsToCheckRows(page, ON_THE_PAGE.renter.name);
     await expect(row).toContainText("Bond · Stripe's page, may not have been paid");
     await expect(row).toContainText(/Opened /);
     await openFromPaymentsToCheck(page, ON_THE_PAGE);
@@ -190,6 +216,44 @@ test.describe.serial("bond being paid through Stripe when Stripe is disconnected
     await expect(phone.getByText(/We could not confirm your bond payment/)).toHaveCount(0);
     await expectNoSidewaysScroll(phone);
     await expectAccessible(phone);
+    await phone.context().close();
+  });
+
+  test("a page checked in Stripe is ticked off by keyboard, which ends the notes for the business and the Renter", async ({
+    page,
+    browser,
+  }) => {
+    await page.goto("/settings/payments", { waitUntil: "networkidle" });
+    const row = paymentsToCheckRows(page, ON_THE_PAGE.renter.name);
+    await row.getByRole("button", { name: "Checked" }).focus();
+    await page.keyboard.press("Enter");
+    const question = page.getByRole("alertdialog", { name: "Checked this in Stripe?" });
+    await expect(question).toContainText(
+      "This takes the Stripe page of $500.00 off this list and adds nothing to the rental. If it was paid, record the bond received on the rental first.",
+    );
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+    // Backing out leaves it listed.
+    await question.getByRole("button", { name: "No, keep it listed" }).click();
+    await expect(row).toHaveCount(1);
+
+    await row.getByRole("button", { name: "Checked" }).focus();
+    await page.keyboard.press("Enter");
+    await question.getByRole("button", { name: "Yes, checked" }).click();
+    await expect(row).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+
+    // The rental no longer says it was never confirmed, and the bond is still to receive.
+    await openRentalPage(page, ON_THE_PAGE.rentalId, ON_THE_PAGE.parties, "money");
+    await expect(page.getByText(PAGE_NOTE)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Record bond received" })).toBeVisible();
+    await page.getByRole("button", { name: "Record bond received" }).focus();
+    await page.keyboard.press("Enter");
+    await recordBondOffered(page, "$500.00");
+
+    const phone = await openPaymentsLink(browser, ON_THE_PAGE);
+    await expect(phone.getByText(/we could not confirm it/)).toHaveCount(0);
     await phone.context().close();
   });
 });

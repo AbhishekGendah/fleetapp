@@ -1,6 +1,8 @@
 import {
+  LIST_PAGE_SIZE,
   STRIPE_DISCONNECTED_CODE,
   describeErrorForLog,
+  listPageBounds,
   type DebitProblemKind,
   type PaymentPurpose,
   renterShownName,
@@ -10,6 +12,7 @@ import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
 import {
   ACTIVITY_ACTIONS,
   ACTIVITY_ENTITY_TYPES,
+  paymentChecks,
   payments,
   rentals,
   renters,
@@ -20,10 +23,12 @@ import {
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, count, desc, eq, isNotNull, sql, type SQL } from "drizzle-orm";
 
+import { recordUserChange, type ActingUser } from "../acting-user";
 import { lockPaymentRental } from "../bonds/bond-records";
 import { failDisconnectedPayment } from "../debits/debit-outcome";
 import { RENTAL_OF_PAYMENT, VEHICLE_OF_RENTAL } from "../debits/debit-queries";
 import type { PaymentDependencies } from "./payment-accounts";
+import { IS_PAGE_CHECKED, IS_PAYMENT_DEALT_WITH } from "./payment-checks";
 import {
   closeBondPageAsDisconnected,
   findUnsettledBondPage,
@@ -174,31 +179,36 @@ export interface DisconnectedPaymentRow {
   isStripePage: boolean;
 }
 
-/** The most the page lists; it says how many there are in all when there are more. */
-export const DISCONNECTED_PAYMENTS_SHOWN = 50;
-
-/** The payments closed because Stripe was disconnected: the newest, and how many there are in all. */
+/** One page of the payments closed because Stripe was disconnected that the business has still to check, and how many there are in all. */
 export interface DisconnectedPayments {
   payments: DisconnectedPaymentRow[];
   total: number;
+  page: number;
+  pageCount: number;
 }
 
-/** A business's payments, debits and bond alike, that were closed because its Stripe account was disconnected. */
-function isClosedOnDisconnect(operatorId: string): SQL | undefined {
+/**
+ * A business's payments, debits and bond alike, that were closed because
+ * its Stripe account was disconnected and that it has still to deal with:
+ * not said "Checked" of, and not recorded by hand in an entry that stands.
+ */
+function isPaymentToCheck(operatorId: string): SQL | undefined {
   return and(
     eq(payments.operatorId, operatorId),
     eq(payments.status, "failed"),
     eq(payments.failureCode, STRIPE_DISCONNECTED_CODE),
+    sql`not ${IS_PAYMENT_DEALT_WITH}`,
   );
 }
 
-/** A business's bond pages cut off by the disconnect, with no payment known for them. */
-function isPageCutOff(tx: AnyTransaction, operatorId: string): SQL | undefined {
+/** A business's bond pages cut off by the disconnect, with no payment known for them, still to check. */
+function isPageToCheck(tx: AnyTransaction, operatorId: string): SQL | undefined {
   return and(
     eq(stripeCheckouts.operatorId, operatorId),
     eq(stripeCheckouts.purpose, "bond"),
     eq(stripeCheckouts.status, "disconnected"),
     hasNoPaymentRecorded(tx, operatorId),
+    sql`not ${IS_PAGE_CHECKED}`,
   );
 }
 
@@ -213,7 +223,7 @@ const RENTER_NAME_COLUMNS = {
 const PAYMENT_STARTED_AT =
   sql<Date>`coalesce(${payments.requestedAt}, ${payments.createdAt})`.mapWith(payments.createdAt);
 
-function selectClosedPayments(tx: AnyTransaction, operatorId: string) {
+function selectClosedPayments(tx: AnyTransaction, operatorId: string, limit: number) {
   return tx
     .select({
       id: payments.id,
@@ -232,12 +242,12 @@ function selectClosedPayments(tx: AnyTransaction, operatorId: string) {
       renters,
       and(eq(renters.id, payments.renterId), eq(renters.operatorId, payments.operatorId)),
     )
-    .where(isClosedOnDisconnect(operatorId))
+    .where(isPaymentToCheck(operatorId))
     .orderBy(desc(PAYMENT_STARTED_AT), desc(payments.id))
-    .limit(DISCONNECTED_PAYMENTS_SHOWN);
+    .limit(limit);
 }
 
-function selectCutOffPages(tx: AnyTransaction, operatorId: string) {
+function selectCutOffPages(tx: AnyTransaction, operatorId: string, limit: number) {
   return tx
     .select({
       id: stripeCheckouts.id,
@@ -260,9 +270,9 @@ function selectCutOffPages(tx: AnyTransaction, operatorId: string) {
       renters,
       and(eq(renters.id, rentals.renterId), eq(renters.operatorId, rentals.operatorId)),
     )
-    .where(isPageCutOff(tx, operatorId))
+    .where(isPageToCheck(tx, operatorId))
     .orderBy(desc(stripeCheckouts.createdAt), desc(stripeCheckouts.id))
-    .limit(DISCONNECTED_PAYMENTS_SHOWN);
+    .limit(limit);
 }
 
 async function countRows(rows: PromiseLike<{ total: number }[]>): Promise<number> {
@@ -270,48 +280,146 @@ async function countRows(rows: PromiseLike<{ total: number }[]>): Promise<number
   return row?.total ?? 0;
 }
 
-/** Newest first; a row with no time (never the case for one asked for) goes last. */
+/** Newest first; a row with no time (never the case for one asked for) goes last. The ID settles a tie, so a page never shifts. */
 function byNewest(first: DisconnectedPaymentRow, second: DisconnectedPaymentRow): number {
-  return (second.startedAt?.getTime() ?? 0) - (first.startedAt?.getTime() ?? 0);
+  return (
+    (second.startedAt?.getTime() ?? 0) - (first.startedAt?.getTime() ?? 0) ||
+    second.id.localeCompare(first.id)
+  );
 }
 
 /**
  * What of the business's was closed because its Stripe account was
- * disconnected, newest first, for it to check each in Stripe: debits and
- * bond payments closed as failed, and bond pages cut off. Never bank
- * details.
+ * disconnected and is still to check, newest first, a page at a time, for
+ * it to check each in Stripe: debits and bond payments closed as failed,
+ * and bond pages cut off. One it has said "Checked" of, or recorded by
+ * hand, is no longer listed. Never bank details.
+ *
+ * The two kinds are read apart and put in one order here: each is read as
+ * far as the end of the page asked for, which is enough to know that page.
  */
 export async function loadDisconnectedPayments(
   database: AnyDatabase,
   operatorId: string,
+  requestedPage = 1,
 ): Promise<DisconnectedPayments> {
-  const listed = await withTenant(database, operatorId, async (tx) => ({
-    paymentTotal: await countRows(
-      tx.select({ total: count() }).from(payments).where(isClosedOnDisconnect(operatorId)),
-    ),
-    pageTotal: await countRows(
-      tx.select({ total: count() }).from(stripeCheckouts).where(isPageCutOff(tx, operatorId)),
-    ),
-    closedPayments: await selectClosedPayments(tx, operatorId),
-    pages: await selectCutOffPages(tx, operatorId),
-  }));
-  const rows = [
-    ...listed.closedPayments.map((payment) => ({ ...payment, isStripePage: false })),
-    ...listed.pages.map((page) => ({
-      ...page,
-      // The database gives every bond page an amount (stripe_checkouts_amount).
-      amountCents: page.amountCents ?? 0,
-      purpose: "bond" as const,
-      periodStartsAt: null,
-      isStripePage: true,
-    })),
-  ];
-  const shown = rows
-    .map(({ renterKind, fullName, preferredName, tradingName, ...row }) => ({
-      ...row,
-      renterName: renterShownName({ kind: renterKind, fullName, preferredName, tradingName }),
-    }))
-    .sort(byNewest)
-    .slice(0, DISCONNECTED_PAYMENTS_SHOWN);
-  return { payments: shown, total: listed.paymentTotal + listed.pageTotal };
+  return withTenant(database, operatorId, async (tx) => {
+    const paymentTotal = await countRows(
+      tx.select({ total: count() }).from(payments).where(isPaymentToCheck(operatorId)),
+    );
+    const pageTotal = await countRows(
+      tx.select({ total: count() }).from(stripeCheckouts).where(isPageToCheck(tx, operatorId)),
+    );
+    const total = paymentTotal + pageTotal;
+    const { page, pageCount, offset } = listPageBounds(total, requestedPage);
+    const end = offset + LIST_PAGE_SIZE;
+    const closedPayments = await selectClosedPayments(tx, operatorId, end);
+    const pages = await selectCutOffPages(tx, operatorId, end);
+    const rows = [
+      ...closedPayments.map((payment) => ({ ...payment, isStripePage: false })),
+      ...pages.map((cutOff) => ({
+        ...cutOff,
+        // The database gives every bond page an amount (stripe_checkouts_amount).
+        amountCents: cutOff.amountCents ?? 0,
+        purpose: "bond" as const,
+        periodStartsAt: null,
+        isStripePage: true,
+      })),
+    ];
+    const shown = rows
+      .map(({ renterKind, fullName, preferredName, tradingName, ...row }) => ({
+        ...row,
+        renterName: renterShownName({ kind: renterKind, fullName, preferredName, tradingName }),
+      }))
+      .sort(byNewest)
+      .slice(offset, end);
+    return { payments: shown, total, page, pageCount };
+  });
+}
+
+/** What "Checked" is said of: a payment closed by the disconnect, or a bond page cut off. */
+export interface CheckedTarget {
+  kind: "payment" | "page";
+  id: string;
+}
+
+/** A thing on the list, as "Checked" needs it. */
+interface ToCheck {
+  rentalId: string;
+  purpose: PaymentPurpose;
+  amountCents: number;
+}
+
+/** The business's own thing still on the list; none if it is not, or is another business's (rule 1). */
+async function findToCheck(
+  tx: AnyTransaction,
+  operatorId: string,
+  target: CheckedTarget,
+): Promise<ToCheck | null> {
+  if (target.kind === "payment") {
+    const [payment] = await tx
+      .select({
+        rentalId: payments.rentalId,
+        purpose: payments.purpose,
+        amountCents: payments.amountCents,
+      })
+      .from(payments)
+      .where(and(isPaymentToCheck(operatorId), eq(payments.id, target.id)));
+    return payment ?? null;
+  }
+  const [page] = await tx
+    .select({ rentalId: stripeCheckouts.rentalId, amountCents: stripeCheckouts.amountCents })
+    .from(stripeCheckouts)
+    .where(and(isPageToCheck(tx, operatorId), eq(stripeCheckouts.id, target.id)));
+  return page ? { ...page, purpose: "bond", amountCents: page.amountCents ?? 0 } : null;
+}
+
+/** Whether "Checked" was kept, with the rental whose pages it changes. */
+export type MarkCheckedResult = { status: "checked"; rentalId: string } | { status: "not_listed" };
+
+/**
+ * The business says it has checked, in its Stripe account, a payment or
+ * page on the list (docs/plans/phase-4-slice-6.md, step 6b part 2): who
+ * and when are kept, and it leaves the list, the rental's Bond card note
+ * and the Renter's link page. Nothing goes on the ledger or the bond: if it
+ * was paid, it is recorded on the rental ("Record this payment"). The
+ * rental is locked first, as an entry by hand takes it, so the two never
+ * cross. Logged against the payment, or the rental for a page (amount and
+ * what it was, rule 7). "not_listed" when it is no longer on the list
+ * (pressed twice, or recorded meanwhile): nothing is written.
+ */
+export async function markPaymentChecked(
+  database: AnyDatabase,
+  actor: ActingUser,
+  target: CheckedTarget,
+): Promise<MarkCheckedResult> {
+  return withTenant(database, actor.operatorId, async (tx) => {
+    const listed = await findToCheck(tx, actor.operatorId, target);
+    if (!listed || !(await lockPaymentRental(tx, actor.operatorId, listed.rentalId))) {
+      return { status: "not_listed" as const };
+    }
+    // Read again now the rental is held: an entry by hand may have been made for it meanwhile.
+    const toCheck = await findToCheck(tx, actor.operatorId, target);
+    if (!toCheck) {
+      return { status: "not_listed" as const };
+    }
+    const isPayment = target.kind === "payment";
+    await tx.insert(paymentChecks).values({
+      operatorId: actor.operatorId,
+      rentalId: toCheck.rentalId,
+      checkedByUserId: actor.userId,
+      ...(isPayment ? { paymentId: target.id } : { checkoutId: target.id }),
+    });
+    await recordUserChange(tx, actor, {
+      entityType: isPayment ? ACTIVITY_ENTITY_TYPES.payment : ACTIVITY_ENTITY_TYPES.rental,
+      entityId: isPayment ? target.id : toCheck.rentalId,
+      action: ACTIVITY_ACTIONS.markedChecked,
+      valuesAfter: {
+        purpose: toCheck.purpose,
+        amountCents: toCheck.amountCents,
+        ...(isPayment ? {} : { wasStripePage: true }),
+      },
+    });
+    return { status: "checked" as const, rentalId: toCheck.rentalId };
+  });
 }

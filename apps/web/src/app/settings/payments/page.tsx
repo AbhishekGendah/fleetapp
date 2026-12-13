@@ -4,18 +4,22 @@ import {
   describeErrorForLog,
   formatCents,
   formatDateTimeInTimeZone,
+  LIST_PARAMS,
   PAYMENT_ACCOUNT_STATE_LABELS,
+  requestedListPage,
   type PaymentAccountState,
 } from "@fleetapp/core";
 import { ActionButton } from "@fleetapp/ui/action-button";
 import { Badge, type BadgeTone } from "@fleetapp/ui/badge";
 import { Button } from "@fleetapp/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@fleetapp/ui/card";
+import { ConfirmButton } from "@fleetapp/ui/confirm-button";
 import { RequiredFieldsNote } from "@fleetapp/ui/input";
 import { PageHeader } from "@fleetapp/ui/page-header";
+import { Pager } from "@fleetapp/ui/pager";
 import { RecordItem, RecordList } from "@fleetapp/ui/record-list";
 import { InlineRecordLink } from "@fleetapp/ui/row-link";
-import { ExternalLink, Landmark } from "lucide-react";
+import { Check, ExternalLink, Landmark } from "lucide-react";
 import Link from "next/link";
 
 import { appDb } from "../../../lib/app-db";
@@ -25,7 +29,7 @@ import {
   refreshPaymentAccount,
   type PaymentAccountView,
 } from "../../../lib/payments/payment-accounts";
-import { rentalMoneyPath, SETTINGS_PATH } from "../../../lib/paths";
+import { PAYMENT_SETTINGS_PATH, rentalMoneyPath, SETTINGS_PATH } from "../../../lib/paths";
 import { requireUser } from "../../../lib/require-user";
 import { wasRefusedOverLimitRecently } from "../../../lib/debits/debit-queries";
 import {
@@ -38,7 +42,7 @@ import { loadOperatorSettings } from "../../../lib/settings/operator-settings";
 import { AppShell } from "../../app-shell";
 import { ChoiceSettingForm } from "../choice-setting-form";
 import { NumberSettingForm } from "../number-setting-form";
-import { connectStripeAction } from "./actions";
+import { connectStripeAction, markPaymentCheckedAction } from "./actions";
 
 /** Its own tab name: the layout adds the product's (review A10-2). */
 export const metadata: Metadata = { title: "Payments" };
@@ -112,16 +116,36 @@ function laterRequirementsText(count: number): string {
   return `Stripe will want ${count === 1 ? "one more detail" : `${count} more details`} from you later, once your business takes more. Payments keep working until then; Stripe will email you.`;
 }
 
+/** The address of a page of the list. */
+function paymentsToCheckHref(page: number): string {
+  return `${PAYMENT_SETTINGS_PATH}?${LIST_PARAMS.page}=${page}`;
+}
+
+/**
+ * What pressing "Checked" says first. The tick adds nothing to the rental;
+ * a payment found paid is recorded from the rental instead (which ticks it
+ * off by itself), and a Stripe page found paid has its bond recorded first,
+ * since a page has no payment of ours to tie the entry to.
+ */
+function checkedQuestion(row: DisconnectedPaymentRow): string {
+  const amount = formatCents(row.amountCents);
+  return row.isStripePage
+    ? `This takes the Stripe page of ${amount} off this list and adds nothing to the rental. If it was paid, record the bond received on the rental first.`
+    : `This takes the payment of ${amount} off this list and adds nothing to the rental. If it was paid, press "Record this payment" on the rental instead.`;
+}
+
 /**
  * The debits and bond payments that were on their way when the Stripe
  * account was disconnected (docs/plans/money-fixes-before-slice-6.md, part
  * 4; docs/plans/bond-at-stripe-disconnect.md): we never heard how each
  * ended, so the business checks them in Stripe. Each opens its rental's
- * Money tab, where a payment or the bond can be recorded.
+ * Money tab, where it is recorded if it was paid ("Record this payment"),
+ * which takes it off the list; one that was not paid is ticked off with
+ * "Checked" (docs/plans/phase-4-slice-6.md, step 6b part 2).
  */
 function DisconnectedPaymentsCard(props: { listed: DisconnectedPayments; timeZone: string }) {
-  const { payments: debits, total } = props.listed;
-  if (debits.length === 0) {
+  const { payments: debits, total, page, pageCount } = props.listed;
+  if (total === 0) {
     return null;
   }
   return (
@@ -130,13 +154,15 @@ function DisconnectedPaymentsCard(props: { listed: DisconnectedPayments; timeZon
         <CardTitle>{PAYMENTS_TO_CHECK}</CardTitle>
         <CardDescription>
           These were on their way, or on Stripe&apos;s page, when Stripe was disconnected, so we
-          never heard whether they were paid. Check each in your Stripe account. If it was paid,
-          record it on the rental: a debit as a payment, a bond as bond received. If the rental is
-          already cancelled or closed, refund a bond from your Stripe account instead.
-          {total > debits.length ? ` Showing the newest ${debits.length} of ${total}.` : null}
+          never heard whether they were paid. Check each in your Stripe account. If one was paid,
+          open its rental and record it: &quot;Record this payment&quot; beside a payment takes it
+          off this list; for a Stripe page, record the bond received, then press
+          &quot;Checked&quot;. If it was not paid, press &quot;Checked&quot;. If the rental is
+          already cancelled or closed, refund a bond from your Stripe account instead. {total} to
+          check.
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-col gap-4">
         <RecordList label={PAYMENTS_TO_CHECK}>
           {debits.map((debit) => (
             <RecordItem
@@ -164,22 +190,43 @@ function DisconnectedPaymentsCard(props: { listed: DisconnectedPayments; timeZon
                   ) : null}
                 </>
               }
+              actions={
+                <ConfirmButton
+                  label="Checked"
+                  icon={<Check aria-hidden />}
+                  variant="outline"
+                  title="Checked this in Stripe?"
+                  description={checkedQuestion(debit)}
+                  confirmLabel="Yes, checked"
+                  pendingLabel="Saving…"
+                  keepLabel="No, keep it listed"
+                  action={markPaymentCheckedAction.bind(
+                    null,
+                    debit.isStripePage ? "page" : "payment",
+                    debit.id,
+                  )}
+                />
+              }
             />
           ))}
         </RecordList>
+        <Pager page={page} pageCount={pageCount} hrefFor={paymentsToCheckHref} />
       </CardContent>
     </Card>
   );
 }
 
 /** The business's own Stripe account: connecting it, and what Stripe says it can do. */
-export default async function PaymentSettingsPage() {
+export default async function PaymentSettingsPage(props: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const user = await requireUser();
+  const requestedPage = requestedListPage(await props.searchParams);
   const [account, settings, isOverLimit, disconnectedPayments] = await Promise.all([
     currentAccount(user.operatorId),
     loadOperatorSettings(appDb, user.operatorId),
     wasRefusedOverLimitRecently(appDb, user.operatorId, new Date()),
-    loadDisconnectedPayments(appDb, user.operatorId),
+    loadDisconnectedPayments(appDb, user.operatorId, requestedPage),
   ]);
   const state = account?.state ?? "not_connected";
   const isConnected = state !== "not_connected";

@@ -3,7 +3,7 @@ import { scriptKilobytes } from "@fleetapp/e2e/download-size";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { MINIMUM_TOUCH_TARGET_PX, PHONE_VIEWPORT } from "./e2e-settings";
-import { openRentalPage, rentalOutAndCharged } from "./money-steps";
+import { expectRecordedByHand, openRentalPage, rentalOutAndCharged } from "./money-steps";
 import { expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
 import { recordChargeDebit, recordUnpaidCharge } from "./test-records";
@@ -219,6 +219,37 @@ test.describe.serial("overdue money", () => {
       await expectAccessible(page);
     });
 
+    test("a debit the bank bounced is recorded from its own row, its charge already ticked, by keyboard", async ({
+      page,
+    }) => {
+      await openRentalPage(page, rentalId, PARTIES, "money");
+      const bounced = page
+        .getByRole("list", { name: "Debits from the Renter's bank" })
+        .getByRole("listitem")
+        .filter({ hasText: "The Renter's bank did not pay it" });
+      await bounced.getByRole("button", { name: "Record this payment" }).focus();
+      await page.keyboard.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Record this payment" });
+      await expect(dialog.getByText(/This payment did not go through/)).toBeVisible();
+      await expect(dialog.getByRole("textbox", { name: /^Amount/ })).toHaveValue("$120.00");
+      // The charge the debit was for is ticked; the week's rent, also owing, is not.
+      await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+      await expect(dialog.getByRole("checkbox", { checked: true })).toHaveCount(1);
+      await expect(dialog.getByRole("checkbox", { name: new RegExp(UNPAID_CHARGE) })).toBeChecked();
+      await expect(dialog.getByText("Pays the ticked charge in full.")).toBeVisible();
+      // The bank refused it, so the money came another way unless Stripe says otherwise.
+      await expect(dialog.getByLabel(/^How/)).toHaveValue("bank_transfer");
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+      await dialog.getByLabel(/^How/).selectOption("cash");
+      await dialog.getByRole("button", { name: "Record payment" }).click();
+      await expect(dialog).toBeHidden();
+
+      await expectRecordedByHand(bounced, false);
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+    });
+
     test("the Money tab adds up charged, paid and owing, and a payment over it shows credit in teal", async ({
       page,
     }) => {
@@ -230,8 +261,9 @@ test.describe.serial("overdue money", () => {
           .locator("dt", { hasText: new RegExp(`^${label}$`) })
           .locator("xpath=following-sibling::dd[1]");
       await expect(totalOf("Charged")).toHaveText("$470.00");
-      await expect(totalOf("Paid")).toHaveText("$0.00");
-      await expect(totalOf("Owing")).toHaveText("$470.00");
+      // The bounced debit's charge was recorded as paid by the test before.
+      await expect(totalOf("Paid")).toHaveText("$120.00");
+      await expect(totalOf("Owing")).toHaveText("$350.00");
       await expect(totalOf("Owing").locator("span")).toHaveClass(/text-destructive/);
       await expectNoSidewaysScroll(page);
       await expectAccessible(page);
@@ -240,7 +272,7 @@ test.describe.serial("overdue money", () => {
       await page.keyboard.press("Enter");
       const payment = page.getByRole("dialog");
       await payment.getByRole("textbox", { name: /^Amount/ }).fill("");
-      await payment.getByRole("textbox", { name: /^Amount/ }).pressSequentially("500");
+      await payment.getByRole("textbox", { name: /^Amount/ }).pressSequentially("380");
       await payment.getByLabel(/^How/).selectOption("cash");
       await payment.getByRole("button", { name: "Record payment" }).click();
       await expect(payment).toBeHidden();

@@ -3,6 +3,7 @@ import type { AnyTransaction } from "@fleetapp/db/client";
 import { payments, stripeCheckouts } from "@fleetapp/db/schema";
 import { and, eq, gt, lte, max, notExists, or, sql, sum, type SQL } from "drizzle-orm";
 
+import { IS_PAGE_CHECKED } from "./payment-checks";
 import type { CheckoutOutcome } from "./payments-provider";
 
 /** A Stripe page we opened that may still be paid. */
@@ -158,7 +159,8 @@ export async function unrecordedBondCents(
 
 /**
  * Bond on a rental's Stripe pages cut off when the account was disconnected,
- * with no payment known for them: the business's to check, counted as
+ * with no payment known for them and not yet checked by the business: the
+ * business's to check, counted as
  * neither held nor on its way. With it, the latest time any of them lasts
  * at Stripe: until then the Renter may still be able to pay on it.
  */
@@ -173,7 +175,13 @@ export async function cutOffBondPages(
       lastExpiresAt: max(stripeCheckouts.expiresAt),
     })
     .from(stripeCheckouts)
-    .where(isUnrecordedBondPage(tx, { operatorId, rentalId }, "disconnected"));
+    .where(
+      and(
+        isUnrecordedBondPage(tx, { operatorId, rentalId }, "disconnected"),
+        // One the business has said "Checked" of is dealt with: no longer its to check.
+        sql`not ${IS_PAGE_CHECKED}`,
+      ),
+    );
   return { cents: row?.cents ?? 0, lastExpiresAt: row?.lastExpiresAt ?? null };
 }
 

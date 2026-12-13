@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import { E2E_CRON_SECRET } from "./e2e-settings";
 import {
@@ -83,4 +83,50 @@ export async function recordBondOffered(page: Page, amountOffered: string): Prom
   await expect(dialog.getByRole("textbox", { name: /^Amount/ })).toHaveValue(amountOffered);
   await dialog.getByRole("button", { name: "Record bond" }).click();
   await expect(dialog).toBeHidden();
+}
+
+/** A Renter's rows in Settings → Payments' "Payments to check" (the page already open). */
+export function paymentsToCheckRows(page: Page, renterName: string): Locator {
+  return page
+    .getByRole("list", { name: "Payments to check" })
+    .getByRole("listitem")
+    .filter({ hasText: renterName });
+}
+
+/** Opens Settings → Payments and expects nothing of this Renter's left to check. */
+export async function expectNothingToCheck(page: Page, renterName: string): Promise<void> {
+  await page.goto("/settings/payments", { waitUntil: "networkidle" });
+  await expect(paymentsToCheckRows(page, renterName)).toHaveCount(0);
+}
+
+/**
+ * Opens "Record this payment" from a payment's own row, by keyboard, for a
+ * payment whose end was never heard: it says to check Stripe first, and
+ * opens with the payment's amount, as found in Stripe. Gives the dialog.
+ */
+export async function openRecordForUnheardPayment(
+  page: Page,
+  row: Locator,
+  amountOffered: string,
+): Promise<Locator> {
+  await row.getByRole("button", { name: "Record this payment" }).focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Record this payment" });
+  await expect(dialog.getByText(/We never heard how this payment ended/)).toBeVisible();
+  await expect(dialog.getByRole("textbox", { name: /^Amount/ })).toHaveValue(amountOffered);
+  await expect(dialog.getByLabel(/^How/)).toHaveValue("in_stripe");
+  return dialog;
+}
+
+/**
+ * A payment's row once recorded by hand: it says who and when, and offers
+ * "Record this payment" no more. One closed by the disconnect also warns
+ * that a later refund in Stripe will not show.
+ */
+export async function expectRecordedByHand(row: Locator, wasCutOff: boolean): Promise<void> {
+  await expect(row).toContainText(/Recorded by hand .* by /);
+  await expect(row.getByRole("button", { name: "Record this payment" })).toHaveCount(0);
+  if (wasCutOff) {
+    await expect(row).toContainText("a refund of it made in Stripe later will not show here");
+  }
 }

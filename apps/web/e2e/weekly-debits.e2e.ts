@@ -3,7 +3,15 @@ import { scriptKilobytes } from "@fleetapp/e2e/download-size";
 import { expect, test } from "@playwright/test";
 
 import { E2E_CRON_SECRET, PHONE_VIEWPORT } from "./e2e-settings";
-import { connectStripe, openRentalPage, rentalOutAndCharged } from "./money-steps";
+import {
+  connectStripe,
+  expectNothingToCheck,
+  expectRecordedByHand,
+  openRecordForUnheardPayment,
+  openRentalPage,
+  paymentsToCheckRows,
+  rentalOutAndCharged,
+} from "./money-steps";
 import { expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
 import { recordDebits, recordDirectDebitEnded, recordStripeDisconnected } from "./test-records";
@@ -249,10 +257,7 @@ test.describe.serial("weekly debits on the rental page", () => {
         ),
       ).toBeVisible();
       // This rental's own row: another test's bond payment may be listed too.
-      const toCheck = page
-        .getByRole("list", { name: "Payments to check" })
-        .getByRole("listitem")
-        .filter({ hasText: RENTER.name });
+      const toCheck = paymentsToCheckRows(page, RENTER.name);
       await expect(toCheck).toHaveCount(1);
       await expect(toCheck).toContainText("$350.00");
       await expect(toCheck).toContainText("Check in Stripe");
@@ -266,11 +271,49 @@ test.describe.serial("weekly debits on the rental page", () => {
       // The rental says what happened and what to do, in place of "Waiting for the bank".
       const debits = page.getByRole("list", { name: "Debits from the Renter's bank" });
       await expect(debits).toContainText(
-        "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it as a payment",
+        "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it on the rental with 'Record this payment'",
       );
       await expect(debits).not.toContainText("Waiting for the bank");
       await expectNoSidewaysScroll(page);
       await expectAccessible(page);
+
+      // Found paid in Stripe: recorded from the debit itself, by keyboard (step 6b part 2).
+      const closed = debits.getByRole("listitem").filter({ hasText: "Stripe was disconnected" });
+      const dialog = await openRecordForUnheardPayment(page, closed, "$350.00");
+      await expect(dialog.getByLabel(/^How/).locator("option")).toHaveText([
+        "Bank transfer",
+        "Cash",
+        "In Stripe: it shows as paid in my Stripe account",
+      ]);
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+      // Money found in Stripe is the debit itself: another amount is refused, and said why.
+      await dialog.getByRole("textbox", { name: /^Amount/ }).fill("");
+      await dialog.getByRole("textbox", { name: /^Amount/ }).pressSequentially("100");
+      await dialog.getByRole("button", { name: "Record payment" }).click();
+      await expect(
+        dialog.getByText(/A payment found in Stripe is recorded for its own amount, \$350\.00/),
+      ).toBeVisible();
+      await dialog.getByRole("textbox", { name: /^Amount/ }).fill("");
+      await dialog.getByRole("textbox", { name: /^Amount/ }).pressSequentially("350");
+      await dialog.getByRole("button", { name: "Record payment" }).click();
+      await expect(dialog).toBeHidden();
+
+      // Recorded once: the row says who and when, offers it no more, and warns about a later refund.
+      await expectRecordedByHand(closed, true);
+      // Under the debit's own method, and still the business's entry to reverse.
+      const line = page
+        .getByRole("list", { name: "Money lines" })
+        .getByRole("listitem")
+        .filter({ hasText: "Payment received" })
+        .first();
+      await expect(line).toContainText("Direct debit");
+      await expect(line.getByRole("button", { name: "Reverse" })).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+
+      // And it has left the list in Settings.
+      await expectNothingToCheck(page, RENTER.name);
     } finally {
       await recordStripeDisconnected(rentalId, false);
     }
