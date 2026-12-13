@@ -768,10 +768,14 @@ run and Overdue's "booked debits" read it from). No database update.
 
 - With no lost dispute standing, the two readings are the same sums, so
   nothing changes for any rental that has never lost a dispute.
-- After a lost dispute the rule can only make a debit smaller than the
-  debit run's own reading would have made it, never larger, and never
-  makes one where that reading made none. The disputed charge itself is
-  still not debited again (as before). (A dispute itself can still lead
+- After a lost dispute the rule can only make what is taken for a
+  charge smaller than the debit run's own reading would have made it,
+  never larger. One thing follows that looks like the opposite and is
+  not: a smaller part can fit under the rental's cap (no more on its
+  way than is owing in all) on a night when the larger one would have
+  waited, so a debit can be made a night sooner, for no more than the
+  list shows. The disputed charge itself is still not debited again (as
+  before). (A dispute itself can still lead
   to a debit that would not otherwise be made: cash with nothing ticked
   goes to the taken-back debt first in both readings, so a later charge
   stays owing and is debited. That is the list and the debit agreeing.)
@@ -817,6 +821,35 @@ run and Overdue's "booked debits" read it from). No database update.
   promised: the business's reading shows it paid and no debit takes
   anything for it; the debit run's own reading is checked where it is
   promised too.
+- Checked by two independent checkers (13 Dec), neither of whom found
+  a fault in the code. One drove about 6.1 million made-up ledger
+  states of its own through the rule, against a copy of the rule as it
+  was before: a debit never took more for a charge than the list
+  showed; nothing changed while no debit taken back stood; the cap on
+  the whole rental held; a split whose first part was taken back never
+  had that part debited again. It also measured the fault this closes:
+  in ledgers deliberately heavy with disputes and with no ticked
+  payment at all, the rule as it was would have debited a charge for
+  more than the list showed in about 1 ledger in 930. The other ran the
+  real debit run against a real database in 15 scenarios (the review's
+  case, a rental never disputed over three nights, splits, a dispute
+  lost then won, debits recorded but unsent) and read every place that
+  sizes or reads a debit. What they found was wording, now corrected
+  above and in docs/design/06-money.md: the rule holds as a debit is
+  made, not for one already at the bank; an unsent debit that is given
+  up leaves the part the list still shows to be collected by hand; "a
+  dispute can only make a debit smaller" was too strong (it is the rule
+  that can only make a charge's part smaller, and a smaller part can
+  fit under the rental's cap a night sooner). From their notes: one
+  more database test (an unsent debit is given up once the list shows
+  less than it, and is caught if the rule is taken out), the
+  end-to-end test now also checks that the debit run's own reading
+  really is short there, and the many-ledgers test compares a debit
+  with the tick list's own rows. Older behaviour they saw along the
+  way is on docs/launch-checklist.md (a left-out part labelled "Already
+  paid" beside a charge shown as owing; a week debited for less than
+  full rent after cash with nothing ticked; the fixed row order
+  slice 6's retry will need).
 
 Not from this work, noted on the launch checklist: the Renters list
 browser test fails if every web browser test is run in one go (its

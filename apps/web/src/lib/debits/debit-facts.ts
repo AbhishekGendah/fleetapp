@@ -425,8 +425,9 @@ function owingOfChargeIn(
  * charge from being debited for more than the business is shown as owing
  * on it (docs/plans/hand-payment-names-its-charge.md, "The debit run takes
  * no more than the list shows"; approved 13 Dec 2026). So the standing
- * reading can only make a debit smaller than the run's own reading would,
- * never larger.
+ * reading can only make what may be taken for a charge smaller than the
+ * run's own reading would, never larger. (A smaller part can still fit
+ * under the whole-rental cap on a night the larger one would have waited.)
  */
 export function chargeRoomOf(facts: RentalDebitFacts): (ledgerLineId: string) => ChargeRoom {
   const pendingByCharge = pendingCentsByCharge(facts.parts);
