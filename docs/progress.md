@@ -1696,9 +1696,9 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
 
 - A payment entered by hand can say which charge it is for (12 Dec;
   docs/plans/hand-payment-names-its-charge.md, approved by Abhi 12 Dec).
-  **Built on the working branch `ccr-46704b59-jjyhfo`, not yet merged
-  into main, so not yet on the dev site.** It needs database update 0071
-  (a new table), which runs by itself when the branch is merged.
+  **Merged into main on 13 Dec 2026 (Abhi: "Yes").** CI passed on main,
+  database update 0071 (a new table) ran on the dev database, and both
+  dev-site deployments completed.
   - "Record a payment" on a rental lists what is owing, to tick. Ticked
     money pays the ticked lines first (oldest ticked first); what they
     cannot take, and any payment with nothing ticked, pays the oldest
@@ -1888,15 +1888,11 @@ generator needs Abhi's say-so.
   Done). **For Abhi:** try O-590 to O-593 and the changed rows O-471,
   O-475, O-485 and O-553. Still **for Abhi to
   decide:** whether a charge may be dated in the future (B-04;
-  recommended no, and the hand-payment review gives one more reason),
-  and, for the hand-payment build
-  (docs/plans/hand-payment-names-its-charge.md; on the working branch,
-  checked three times, plus the debit-run change Abhi approved on 13 Dec
-  (a debit takes no more for a charge than the list shows), checked by
-  two independent checkers who found no fault in the code): **for Abhi:
-  say when to merge it into main.** Merging runs database
-  update 0071 (keep it away from the nightly jobs); then O-595 to O-603
-  and the changed rows can be tried. The rest (B-06, B-10, B-11, what the fix left open, and the
+  recommended no, and the hand-payment review gives one more reason).
+  The hand-payment build (docs/plans/hand-payment-names-its-charge.md)
+  is merged into main with the debit-run change (13 Dec; database
+  update 0071 applied on dev). **For Abhi:** try O-595 to O-603 and the
+  changed rows O-278, O-327, O-335, O-337, O-475, O-548 and O-594. The rest (B-06, B-10, B-11, what the fix left open, and the
   slice 7 notes B-07 and B-09) is on docs/launch-checklist.md under
   "Money review B".
 
