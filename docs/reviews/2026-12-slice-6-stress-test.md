@@ -963,7 +963,7 @@ Asked one at a time in chat; each answer is written into the plan's
 "Decisions" section with its date.
 
 1. A late fee only where the Renter's bank was the reason, and only
-   after any second try has failed. *Waiting.*
+   after any second try has failed. **Abhi, 13 Dec 2026: yes.**
 2. After two failed debits in a row at the Renter's bank, stop that
    rental's automatic debits until the business turns them back on.
    *Waiting.*

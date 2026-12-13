@@ -527,7 +527,7 @@ Asked one at a time; each answer is recorded here with its date.
    per missed week after the grace days, for every Renter. Tradeoff:
    fewer fees and later ones; in return no Renter is charged for a
    failure that was ours or Stripe's, or while the app is still trying.
-   *Waiting for Abhi.*
+   **Decided by Abhi 13 Dec 2026: yes, only the Renter's bank.**
 2. **After two failed debits in a row at the Renter's bank, stop that
    rental's automatic debits until the business turns them back on.**
    Stripe may cancel a direct debit after three in a row, and each
