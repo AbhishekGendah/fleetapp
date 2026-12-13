@@ -10,6 +10,7 @@ import { MOST_OF_A_KIND } from "../src/lib/dashboard/fleet-overview";
 import { loadOverdueRentals } from "../src/lib/dashboard/overdue-rentals";
 import {
   chargeRoomOf,
+  owingByCharge,
   selectDebitFacts,
   selectRentalDebitFacts,
 } from "../src/lib/debits/debit-facts";
@@ -162,12 +163,21 @@ describe("a hand payment that says what it is for", () => {
     });
   }
 
-  /** What a debit may take for a charge now. */
-  async function runReadsOwing(rentalId: string, lineId: string) {
-    const facts = await withTenant(web.db, actor.operatorId, (tx) =>
+  async function debitFactsOf(rentalId: string) {
+    return withTenant(web.db, actor.operatorId, (tx) =>
       selectRentalDebitFacts(tx, actor.operatorId, rentalId),
     );
-    return chargeRoomOf(facts)(lineId).owingCents;
+  }
+
+  /** What a debit may take for a charge now. */
+  async function debitMayTake(rentalId: string, lineId: string) {
+    return chargeRoomOf(await debitFactsOf(rentalId))(lineId).owingCents;
+  }
+
+  /** What the debit run's own reading has owing on a line, before the list's reading caps it. */
+  async function runAloneReads(rentalId: string, lineId: string) {
+    const owing = owingByCharge(await debitFactsOf(rentalId));
+    return owing.find((line) => line.id === lineId)?.owingCents ?? 0;
   }
 
   async function overdueOn(rentalId: string, day: string) {
@@ -257,7 +267,7 @@ describe("a hand payment that says what it is for", () => {
     await payCash(rentalId, 200_00, [tollId]);
 
     // $300.00 of the split is still to be debited, in three parts as booked; the toll is paid.
-    expect(await runReadsOwing(rentalId, repairId)).toBe(300_00);
+    expect(await debitMayTake(rentalId, repairId)).toBe(300_00);
     expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
     expect(await owingLines(rentalId)).toEqual([
       { lineId: repairId, owingCents: 300_00, onItsWayCents: 0, bookedCents: 300_00 },
@@ -306,8 +316,8 @@ describe("a hand payment that says what it is for", () => {
     // Exactly what the list shows for the week and the newer toll: both paid, the other untouched.
     await payCash(rentalId, RENT_CENTS - 100_00 + TOLL_CENTS, [tollId, week!.lineId]);
     expect(await owingLines(rentalId)).toMatchObject([{ lineId: leftAloneId, owingCents: 60_00 }]);
-    expect(await runReadsOwing(rentalId, week!.lineId)).toBe(0);
-    expect(await runReadsOwing(rentalId, tollId)).toBe(0);
+    expect(await debitMayTake(rentalId, week!.lineId)).toBe(0);
+    expect(await debitMayTake(rentalId, tollId)).toBe(0);
     await runDebits();
     expect(await debitsOf(rentalId, "pending")).toEqual([]);
     expect(await overdueOn(rentalId, daysOn(5))).toMatchObject({ overdueCents: 60_00 });
@@ -440,7 +450,7 @@ describe("a hand payment that says what it is for", () => {
     // older split in the debit run's reading and stop its last debits.
     await payCash(rentalId, RENT_CENTS, [weekId]);
 
-    expect(await runReadsOwing(rentalId, repairId)).toBe(300_00);
+    expect(await debitMayTake(rentalId, repairId)).toBe(300_00);
     expect(await owingLines(rentalId)).toEqual([
       { lineId: repairId, owingCents: 400_00, onItsWayCents: 0, bookedCents: 300_00 },
     ]);
@@ -473,16 +483,18 @@ describe("a hand payment that says what it is for", () => {
     expect(await owingLines(rentalId)).toContainEqual(
       expect.objectContaining({ lineId: tollId, owingCents: listedCents }),
     );
-    expect(await runReadsOwing(rentalId, tollId)).toBe(listedCents);
+    expect(await debitMayTake(rentalId, tollId)).toBe(listedCents);
 
     // The business ticks the toll and pays what the list shows for it.
     expect((await payCash(rentalId, listedCents, [tollId])).status).toBe("saved");
     expect((await owingLines(rentalId)).map((line) => line.lineId)).not.toContain(tollId);
+    // The run's own reading still has the toll short: it counted the cash against the debit taken back.
+    expect(await runAloneReads(rentalId, tollId)).toBe(TOLL_CENTS - listedCents);
 
     // The toll's debit day: nothing is taken for it.
     await notices.giveNotice(actor, tollId, today());
     await runDebits();
-    expect(await runReadsOwing(rentalId, tollId)).toBe(0);
+    expect(await debitMayTake(rentalId, tollId)).toBe(0);
     expect(await debitsOf(rentalId, "pending")).toEqual([]);
     // What is still owed is where the business is shown it: on the week.
     const ledger = await loadRentalLedger(web.db, actor.operatorId, rentalId);
@@ -498,14 +510,14 @@ describe("a hand payment that says what it is for", () => {
     // Paid by hand as well: the week is paid now, and the debit's money becomes credit.
     await payCash(rentalId, RENT_CENTS, [week!.lineId]);
     expect(await owingLines(rentalId)).toEqual([]);
-    expect(await runReadsOwing(rentalId, week!.lineId)).toBe(0);
+    expect(await debitMayTake(rentalId, week!.lineId)).toBe(0);
     await bankPays(rentalId);
     expect((await loadRentalLedger(web.db, actor.operatorId, rentalId)).balanceCents).toBe(
       -RENT_CENTS,
     );
     // Paid twice over: nothing is owing, overdue or left for the debit run in either reading.
     expect(await owingLines(rentalId)).toEqual([]);
-    expect(await runReadsOwing(rentalId, week!.lineId)).toBe(0);
+    expect(await debitMayTake(rentalId, week!.lineId)).toBe(0);
     expect(await overdueOn(rentalId, daysOn(5))).toBeNull();
   });
 
