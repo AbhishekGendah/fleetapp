@@ -54,8 +54,16 @@ test.describe.serial("weekly debits on the rental page", () => {
     ).toBeVisible();
     await expect(page.getByText(/^Last debit \$350\.00 cleared on /)).toBeVisible();
     const debits = page.getByRole("list", { name: "Debits from the Renter's bank" });
-    await expect(debits.getByRole("listitem")).toHaveCount(4);
-    await expect(debits).toContainText("Not enough money in the account");
+    await expect(debits.getByRole("listitem")).toHaveCount(6);
+    // Each failure in plain words, by whose it is: the bank's, Stripe's limit, or one not known.
+    await expect(debits).toContainText(
+      "The Renter's bank did not pay it (for example not enough money, or the Renter stopped it)",
+    );
+    await expect(debits).toContainText(
+      "Over your Stripe direct-debit limit for the week. Ask Stripe to raise it",
+    );
+    await expect(debits).toContainText("The bank did not pay it");
+    await expect(debits).not.toContainText("a_code_not_known_yet");
     // A week that was paid another way says so, in place of a debit.
     const leftOut = debits.getByRole("listitem").filter({ hasText: "Not debited" });
     await expect(leftOut).toContainText(/^Rent · week from /);
@@ -119,7 +127,7 @@ test.describe.serial("weekly debits on the rental page", () => {
     await expect(waiting).toContainText("One-off charge · Interior cleaning");
     await expect(waiting).toContainText("Waiting");
     await expect(waiting).toContainText(/Split over weekly debits, from \w{3} \d{1,2} \w{3}/);
-    await expect(debits.getByRole("listitem")).toHaveCount(5);
+    await expect(debits.getByRole("listitem")).toHaveCount(7);
     expect(await scriptKilobytes(page)).toBeLessThanOrEqual(RENTAL_PAGE_BUDGET_KB);
     await expectNoSidewaysScroll(page);
     await expectAccessible(page);

@@ -270,14 +270,19 @@ export async function recordDebits(rentalId: string): Promise<void> {
        VALUES ($1, $2, 'becs_debit', 'active', $3, $4, $5, now(), now()) RETURNING id`,
       [rental.operator_id, rental.renter_id, madeUp("seti"), madeUp("pm"), madeUp("mandate")],
     );
-    const debit = async (week: number, status: string, values: { fee?: number; code?: string }) => {
+    const debit = async (
+      week: number,
+      status: string,
+      values: { fee?: number; code?: string; source?: "bank" | "stripe_refused" },
+    ) => {
       const result = await client.query<{ id: string }>(
         `INSERT INTO payments (operator_id, renter_id, rental_id, purpose, method, amount_cents, status,
            mandate_id, period_starts_at, requested_at, stripe_payment_intent_id, stripe_fee_cents,
-           failure_code, settled_at)
+           failure_code, failure_source, settled_at, stripe_outcome_at)
          VALUES ($1, $2, $3, 'scheduled_debit', 'becs_debit', 35000, $4::payment_status, $5,
            $6::timestamptz + make_interval(days => $7::int), now(), $8, $9, $10,
-           CASE WHEN $4::text = 'pending' THEN NULL ELSE now() END)
+           $11::payment_failure_source, CASE WHEN $4::text = 'pending' THEN NULL ELSE now() END,
+           CASE WHEN $4::text = 'succeeded' THEN now() END)
          RETURNING id`,
         [
           rental.operator_id,
@@ -290,12 +295,17 @@ export async function recordDebits(rentalId: string): Promise<void> {
           madeUp("pi"),
           values.fee ?? null,
           values.code ?? null,
+          values.source ?? null,
         ],
       );
       return result.rows[0]!.id;
     };
     await debit(3, "pending", {});
-    await debit(2, "failed", { code: "insufficient_funds" });
+    // One the bank bounced, one Stripe refused when asked (over the business's limit), and
+    // one failed with a code this app has no words for.
+    await debit(5, "failed", { code: "a_code_not_known_yet", source: "bank" });
+    await debit(4, "failed", { code: "charge_exceeds_source_limit", source: "stripe_refused" });
+    await debit(2, "failed", { code: "refer_to_customer", source: "bank" });
     const cleared = await debit(1, "succeeded", { fee: 150 });
     const line = await client.query<{ id: string }>(
       `INSERT INTO ledger_lines (operator_id, rental_id, kind, amount_cents, gst_cents, description,
@@ -345,7 +355,7 @@ export async function recordChargeDebit(
     await client.query("SET LOCAL session_replication_role = replica");
     const updated = await client.query(
       `UPDATE payments SET status = $3::payment_status,
-         failure_code = CASE WHEN $3::text = 'failed' THEN 'insufficient_funds' END,
+         failure_code = CASE WHEN $3::text = 'failed' THEN 'refer_to_customer' END,
          settled_at = CASE WHEN $3::text = 'pending' THEN NULL ELSE now() END
        WHERE id IN (SELECT item.payment_id FROM debit_items item
          JOIN ledger_lines line ON line.id = item.ledger_line_id
@@ -371,7 +381,7 @@ export async function recordChargeDebit(
              status, mandate_id, requested_at, stripe_payment_intent_id, failure_code, settled_at)
            SELECT line.operator_id, rental.renter_id, line.rental_id, 'one_off_debit', 'becs_debit',
              line.amount_cents, $3::payment_status, mandate.id, now(), $4,
-             CASE WHEN $3::text = 'failed' THEN 'insufficient_funds' END,
+             CASE WHEN $3::text = 'failed' THEN 'refer_to_customer' END,
              CASE WHEN $3::text = 'pending' THEN NULL ELSE now() END
            FROM ledger_lines line
            JOIN rentals rental ON rental.id = line.rental_id
