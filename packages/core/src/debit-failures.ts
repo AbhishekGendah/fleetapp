@@ -170,7 +170,7 @@ const DEBIT_FAILURE_ROWS: Readonly<Record<string, DebitFailureRow>> = {
   [STRIPE_DISCONNECTED_CODE]: {
     group: "needs_checking",
     businessText:
-      "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it on the rental with 'Record this payment'",
+      "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it on its rental",
     renterOutcome: {
       status: NOT_CONFIRMED_LABEL,
       reason: "The business's Stripe account was disconnected before we heard how it ended",

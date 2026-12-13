@@ -363,7 +363,7 @@ describe("what a debit says", () => {
 describe("what a part left out of its debit says", () => {
   it("says taken back by the bank, never already paid, when the charge's debit was taken back", () => {
     expect(debitLeftOutText({ reason: "nothing_owing", wasDebitTakenBack: true })).toBe(
-      "Taken back by the bank, so it is not debited again. Collect it another way",
+      "An earlier debit for this was taken back by the bank, so it is not debited again. If it is still owing, collect it another way",
     );
     expect(debitLeftOutText({ reason: "nothing_owing", wasDebitTakenBack: false })).toBe(
       "Already paid, so nothing was taken",

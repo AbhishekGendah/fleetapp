@@ -148,10 +148,24 @@ describe("bond that was being paid when Stripe was disconnected", () => {
   const CLEARING = { unconfirmedCents: 500_00, unconfirmedPageCents: 0 };
   const ON_A_PAGE = { unconfirmedCents: 500_00, unconfirmedPageCents: 500_00 };
 
-  it("tells the business to check it in Stripe and record it by hand if it was paid", () => {
+  it("tells the business to check it in Stripe and record it from the payment's own row if it was paid", () => {
     const text = bondUnconfirmedText(CLEARING, { canRecordByHand: true });
     expect(text).toMatch(/^A bond payment of \$500\.00 through Stripe was under way/);
-    expect(text).toMatch(/If it was paid, record it here\.$/);
+    // Review of step 6b part 2, finding C4: the plain form here would not tie the entry to the payment.
+    expect(text).toMatch(
+      /If it was paid, use "Record this payment" beside that payment on this page/,
+    );
+    expect(text).not.toMatch(/record it here/);
+  });
+
+  it("says where each is recorded when a payment and a page were both cut off", () => {
+    const text = bondUnconfirmedText(
+      { unconfirmedCents: 500_00, unconfirmedPageCents: 200_00 },
+      { canRecordByHand: true },
+    );
+    expect(text).toMatch(
+      /use "Record this payment" beside that payment on this page, so the entry is tied to it\. If the page was paid, record it here\.$/,
+    );
   });
 
   it("says to refund it in Stripe where the rental takes no bond by hand any more", () => {

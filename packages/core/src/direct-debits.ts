@@ -192,20 +192,46 @@ export interface BondUnconfirmed {
   unconfirmedPageCents: number;
 }
 
+/** How much of it is a payment we know was made, and how much a page that may never have been paid. */
+function unconfirmedSplit(unconfirmed: BondUnconfirmed): {
+  paymentCents: number;
+  pageCents: number;
+} {
+  const pageCents = Math.min(
+    Math.max(unconfirmed.unconfirmedPageCents, 0),
+    unconfirmed.unconfirmedCents,
+  );
+  return { paymentCents: unconfirmed.unconfirmedCents - pageCents, pageCents };
+}
+
 /** What is said of each part: a payment we know was made, and a page that may never have been paid. */
 function unconfirmedParts(
   unconfirmed: BondUnconfirmed,
   texts: { payment: (amount: string) => string; page: (amount: string) => string },
 ): string[] {
-  const pageCents = Math.min(
-    Math.max(unconfirmed.unconfirmedPageCents, 0),
-    unconfirmed.unconfirmedCents,
-  );
-  const paymentCents = unconfirmed.unconfirmedCents - pageCents;
+  const { paymentCents, pageCents } = unconfirmedSplit(unconfirmed);
   return [
     ...(paymentCents > 0 ? [texts.payment(formatCents(paymentCents))] : []),
     ...(pageCents > 0 ? [texts.page(formatCents(pageCents))] : []),
   ];
+}
+
+const RECORD_PAGE_HERE_TEXT = "If it was paid, record it here.";
+const RECORD_PAYMENT_BESIDE_IT_TEXT =
+  'If it was paid, use "Record this payment" beside that payment on this page, so the entry is tied to it.';
+
+/**
+ * Where a part found paid is recorded: a payment from its own row, which
+ * ties the entry to it and takes it off the business's list to check; a
+ * page here, as it has no payment of ours to tie an entry to.
+ */
+function recordByHandText(split: { paymentCents: number; pageCents: number }): string {
+  if (split.paymentCents <= 0) {
+    return RECORD_PAGE_HERE_TEXT;
+  }
+  return split.pageCents > 0
+    ? `${RECORD_PAYMENT_BESIDE_IT_TEXT} If the page was paid, record it here.`
+    : RECORD_PAYMENT_BESIDE_IT_TEXT;
 }
 
 /**
@@ -235,7 +261,7 @@ export function bondUnconfirmedText(
     return "";
   }
   const whatToDo = rental.canRecordByHand
-    ? "If it was paid, record it here."
+    ? recordByHandText(unconfirmedSplit(unconfirmed))
     : "If it was paid, refund it from your Stripe dashboard.";
   // A bank debit made in the page's last minutes still shows as processing: "paid" means cleared.
   const whereToCheck = `Check it in your Stripe dashboard; a bank debit can take ${BANK_DEBIT_CLEARING_TEXT} to clear there.`;

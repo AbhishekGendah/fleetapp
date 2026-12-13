@@ -214,7 +214,7 @@ export const DEBIT_LEFT_OUT_REASON_LABELS: Readonly<Record<DebitLeftOutReason, s
  * owing again. "Already paid" beside a charge shown owing read as a fault.
  */
 export const LEFT_OUT_TAKEN_BACK_TEXT =
-  "Taken back by the bank, so it is not debited again. Collect it another way";
+  "An earlier debit for this was taken back by the bank, so it is not debited again. If it is still owing, collect it another way";
 
 /** What the business reads beside a part marked "Not debited". */
 export function debitLeftOutText(part: {
