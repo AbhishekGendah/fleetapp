@@ -49,7 +49,11 @@ export function RecordItem(props: RecordItemProps) {
       ) : null}
       {props.children}
       {props.actions ? (
-        <div className="flex flex-wrap items-center gap-2 border-t pt-3">{props.actions}</div>
+        // Not drawn while it holds nothing to press and nothing said: a pop-up kept after its
+        // button has gone (FormDialog's isTriggerHidden) leaves only its empty message line.
+        <div className="flex flex-wrap items-center gap-2 border-t pt-3 [&:not(:has(button,a)):has([role=status]:empty)]:hidden">
+          {props.actions}
+        </div>
       ) : null}
     </li>
   );

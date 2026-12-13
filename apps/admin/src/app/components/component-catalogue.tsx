@@ -1119,7 +1119,7 @@ export function ComponentCatalogue() {
 
       <CatalogueSection
         title="Pop-up form"
-        note="An Add or Edit button that opens its form in a pop-up: full screen on a phone. Saving closes it."
+        note="An Add or Edit button that opens its form in a pop-up: full screen on a phone. Saving closes it, and what it said shows beside the button. Where a form is offered once only (Record this payment), the button can go once it has saved while the message stays."
       >
         <FormDialog triggerLabel="Add an example" title="An example pop-up">
           <FormField htmlFor="example-dialog-box" label="A box inside">
