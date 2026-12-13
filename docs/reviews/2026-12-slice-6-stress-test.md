@@ -16,7 +16,7 @@ To be written when the steps below are done.
 - [ ] C4. The design, attacked (with numbers)
 - [ ] C5. Law and fairness
 - [ ] C6. Slices 7 and 8 checked against it
-- [ ] C7. The holiday library decision
+- [x] C7. The holiday library decision
 - [ ] C8. The plan rewritten and reviewed
 - [ ] C9. Decisions for Abhi, one at a time
 - [ ] C10. Stop: planned, waiting for approval
@@ -220,3 +220,70 @@ Dec).
 parts closed leftovers N1 and N14, but the launch checklist still shows
 both unticked (CL:310, CL:324). To be checked against the code in C1
 and the checklist corrected.
+
+### C7. The holiday calendar (rule 32)
+
+The plan of 5 Nov chose the `date-holidays` library at 3.37.0 to count
+"banking days" by the business's own state. Checked again 13 Dec 2026
+(`npm view`, the package's own files installed outside the repo, and
+the Reserve Bank's and Stripe's pages read first-hand). That choice no
+longer stands, for four reasons.
+
+1. **State holidays are the wrong calendar for a bank debit.** Money
+   between banks settles on the Reserve Bank's system, which the
+   Reserve Bank says is open "on days when banks generally are open for
+   business in Sydney or Melbourne" and closed only "on weekends and on
+   the following public holidays where they are observed in NSW and
+   Victoria: New Year's Day, Australia Day, Good Friday, Easter Monday,
+   Anzac Day, King's Birthday, Christmas Day and Boxing Day"
+   (rba.gov.au/payments-and-infrastructure/rits/business-hours.html,
+   read 13 Dec 2026). WA Day, the NSW Bank Holiday, Melbourne Cup Day
+   and the rest do not stop a debit. Counting them would only delay a
+   second try for no reason.
+2. **The licence does not meet rule 32, and the earlier plan misread
+   it.** The package's licence file says its holiday data is CC BY-SA
+   (share-alike), drawn from Wikipedia; only the short licence field
+   said CC-BY-3.0 at 3.37.0, and since 3.38.1 the field itself reads
+   `(ISC AND CC-BY-SA-4.0)`. Two packages it brings are also off the
+   list (`prepin`, Unlicense; `argparse`, PSF-2.0). Rule 32 allows MIT,
+   Apache-2.0, BSD and ISC.
+3. **It is already behind.** WA's holiday changes for 2028 (law passed
+   21 Oct 2026) are not in the latest release, so five WA weekdays are
+   wrong for 2028; it has no regional days; one-off days need a new
+   release. One maintainer; the installed tree is 47 MB, not the 11 MB
+   the plan said; version 4 needs Node 26 (the repo runs Node 24).
+4. **The government list is no help.** data.gov.au marks its public
+   holidays dataset inactive; its newest year is 2025. No other npm
+   package qualifies (the candidates either do not exist, were last
+   released in 2019, or have wrong dates).
+
+And a holiday does no harm anyway: Stripe says a debit "created on a
+non-business day or after the cutoff time" is "processed on the
+following business day" (docs.stripe.com/payments/au-becs-debit, read
+13 Dec 2026). A second try that lands on Good Friday is simply taken on
+the Tuesday.
+
+**Recommendation: no holiday calendar. Count weekdays, with
+`addBusinessDays` from `date-fns`** (already in the repo, pinned 4.4.0,
+MIT), in the business's own timezone. The setting reads "Try a failed
+debit again after [3] working days", and every date shown to a Renter
+or the business reads "on or after [date]".
+
+- Tradeoff: around Easter and Christmas a second try can reach the
+  Renter's bank a day or two sooner, counted in real banking days, than
+  a holiday-aware count would. Never sooner than three weekdays. In
+  return there is no holiday data to license, keep current or get
+  wrong, and nothing new is installed.
+- Second choice, if exact banking days are ever wanted: the Reserve
+  Bank's rule (weekdays except the eight days above when both NSW and
+  Victoria observe them), as a short list checked yearly against the
+  Reserve Bank's page. Not the state-by-state library.
+- Rule 32's "say why when nothing is installed": the browser's and
+  date-fns's weekday count does the job; a holiday library would count
+  the wrong days and its data licence is not allowed.
+
+This replaces decision 1 of the old plan (which asked Abhi to accept a
+data licence). It is put to him in C9 as a recommendation. The outline
+in docs/plans/phase-4.md and design 06 say "3 business days ... the
+Operator's state public holidays"; both are corrected with the plan.
+
