@@ -1737,17 +1737,19 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     in, when two debits for one charge were both taken back; and a
     database rule compared clock times where it now checks which
     transaction wrote the payment), and a further independent checker
-    then found both fixes sound. One thing is not fixed and is **for
-    Abhi to decide** (see Open items): after a debit is taken back by
-    the bank, the nightly debit run can still debit a charge for more
-    than the list shows owing on it, even one ticked and paid. This is
-    no worse than main, where it already happens for cash with nothing
-    ticked; the plan proposes the cure (the debit run takes no more for
-    a charge than the list shows). Known limits are in the plan's
-    "Review of the build" and on docs/launch-checklist.md.
+    then found both fixes sound. The one thing left was **decided by Abhi on 13 Dec ("Ok") and built
+    the same day: a debit never takes more for a charge than "Record a
+    payment" shows owing on it.** It only matters after a bank takes a
+    debit back (a lost dispute): until then the nightly debit run could
+    debit a charge for more than the list showed, even one ticked and
+    paid (no worse than main, where it already happened for cash with
+    nothing ticked). No database update. A rental that never had a
+    debit taken back is debited exactly as before. Two independent
+    checkers are reviewing this last change. Known limits are in the
+    plan's "Review of the build" and on docs/launch-checklist.md.
   - Checks: 2,038 automatic tests pass; typecheck, lint, duplicates,
     format, both builds; 255 web browser tests in CI's three groups.
-  - Test checklist: new rows O-595 to O-602; O-278, O-327, O-335,
+  - Test checklist: new rows O-595 to O-603; O-278, O-327, O-335,
     O-337, O-475, O-548 and O-594 updated and set back to "Not tested".
   - The mockup ("Record a payment: what is it for?") was made first but
     the form was coded in the same sitting, before Abhi had seen it.
@@ -1879,14 +1881,12 @@ generator needs Abhi's say-so.
   recommended no, and the hand-payment review gives one more reason),
   and, for the hand-payment build
   (docs/plans/hand-payment-names-its-charge.md; on the working branch,
-  checked three times, **ready to merge when Abhi says**): **whether
-  the debit run should take no more for a charge than "Record a
-  payment" shows owing on it** (recommended; it only matters after a
-  bank takes a debit back, and it changes the debit run, so it needs
-  his okay and its own check; see the plan's "Proposed after round
-  three"). Merging runs database update 0071 (keep it away from the
-  nightly jobs); then O-595 to O-602 and the changed rows can be
-  tried. The rest (B-06, B-10, B-11, what the fix left open, and the
+  checked three times, plus the debit-run change Abhi approved on 13 Dec
+  (a debit takes no more for a charge than the list shows), which is
+  being checked by two independent checkers): **for Abhi, when that
+  check is done: say when to merge it into main.** Merging runs database
+  update 0071 (keep it away from the nightly jobs); then O-595 to O-603
+  and the changed rows can be tried. The rest (B-06, B-10, B-11, what the fix left open, and the
   slice 7 notes B-07 and B-09) is on docs/launch-checklist.md under
   "Money review B".
 
