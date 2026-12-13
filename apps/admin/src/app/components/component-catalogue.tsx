@@ -65,6 +65,7 @@ import { WeekStrip, type WeekStripDay } from "@fleetapp/ui/week-strip";
 import { ImageViewer, ImageViewerOpener } from "@fleetapp/ui/image-viewer";
 import { PageHeader } from "@fleetapp/ui/page-header";
 import { ProblemPanel } from "@fleetapp/ui/problem-panel";
+import { Pager } from "@fleetapp/ui/pager";
 import { RecordItem, RecordList } from "@fleetapp/ui/record-list";
 import { Menu } from "@fleetapp/ui/menu";
 import { QuickSearch, type QuickSearchGroup } from "@fleetapp/ui/quick-search";
@@ -1070,6 +1071,13 @@ export function ComponentCatalogue() {
             }
           />
         </RecordList>
+      </CatalogueSection>
+
+      <CatalogueSection
+        title="Pager"
+        note="Previous and Next for a list shown a page at a time. Plain links; nothing shows for a list of one page."
+      >
+        <Pager page={2} pageCount={5} hrefFor={(page) => `?page=${page}`} />
       </CatalogueSection>
 
       <CatalogueSection

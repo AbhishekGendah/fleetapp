@@ -17,6 +17,7 @@ import { cn } from "../lib/utils";
 import { Button } from "./button";
 import { Card, CardContent } from "./card";
 import { ListToolbar } from "./list-toolbar";
+import { Pager } from "./pager";
 
 export interface DataListColumn<Row> extends ListColumn<Row> {
   /** How the cell looks. Left out, the export value is shown as text. */
@@ -293,31 +294,14 @@ function Cards<Row extends RowData>(props: DataListProps<Row> & { table: ListTab
 
 function Paging<Row>(props: DataListProps<Row>) {
   const { page, query, definition } = props;
-  if (page.pageCount <= 1) {
-    return null;
-  }
-  const hrefFor = (target: number) =>
-    `${props.basePath}${listQueryString(definition, query, { page: target })}`;
   return (
-    <nav aria-label="Pages" className="flex items-center justify-between gap-2 text-sm">
-      {page.page > 1 ? (
-        <Button asChild variant="outline">
-          <a href={hrefFor(page.page - 1)}>Previous</a>
-        </Button>
-      ) : (
-        <span />
-      )}
-      <span className="text-muted-foreground">
-        Page {page.page} of {page.pageCount}
-      </span>
-      {page.page < page.pageCount ? (
-        <Button asChild variant="outline">
-          <a href={hrefFor(page.page + 1)}>Next</a>
-        </Button>
-      ) : (
-        <span />
-      )}
-    </nav>
+    <Pager
+      page={page.page}
+      pageCount={page.pageCount}
+      hrefFor={(target) =>
+        `${props.basePath}${listQueryString(definition, query, { page: target })}`
+      }
+    />
   );
 }
 

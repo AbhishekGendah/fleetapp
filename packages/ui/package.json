@@ -40,6 +40,7 @@
     "./logo": "./src/components/logo.tsx",
     "./money-input": "./src/components/money-input.tsx",
     "./page-header": "./src/components/page-header.tsx",
+    "./pager": "./src/components/pager.tsx",
     "./problem-panel": "./src/components/problem-panel.tsx",
     "./qr-code": "./src/components/qr-code.tsx",
     "./record-list": "./src/components/record-list.tsx",
