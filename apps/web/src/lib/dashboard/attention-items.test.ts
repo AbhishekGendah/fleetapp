@@ -1,3 +1,4 @@
+import { debitFailureText, debitNextStepText, NEW_DIRECT_DEBIT_TEXT } from "@fleetapp/core";
 import { describe, expect, it } from "vitest";
 
 import { attentionList, attentionSearchText, type AttentionInput } from "./attention-items";
@@ -14,6 +15,8 @@ function input(changes: Partial<AttentionInput>): AttentionInput {
   return {
     window: { today: TODAY },
     overduePayments: none,
+    overLimit: null,
+    directDebitsEnded: none,
     rentals: [],
     notReady: [],
     paperworkDue: none,
@@ -67,6 +70,7 @@ function overdueRental(id: string, overdue: OverdueRental["overdue"]): OverdueRe
     vehicleId: `car-${id}`,
     rego: `REGO${id}`,
     overdue,
+    failedDebit: null,
   };
 }
 
@@ -152,6 +156,87 @@ describe("the Needs attention list", () => {
       more: ["9 days late", { text: "REGOo1", href: "/cars/car-o1" }],
     });
     expect(attentionSearchText(item!)).toContain("$450.00 overdue · 9 days late");
+  });
+
+  it("says why the debit for overdue money failed and what happens next", () => {
+    const overdue = overdueRental("o1", {
+      overdueCents: 450_00,
+      daysLate: 9,
+      oldestDueOn: "2026-10-28",
+    });
+    const [item] = attentionList(
+      input({
+        overduePayments: {
+          total: 1,
+          items: [
+            {
+              ...overdue,
+              failedDebit: { failureCode: "account_closed", failureSource: "bank" },
+            },
+          ],
+        },
+      }),
+      TIME_ZONE,
+    ).items;
+
+    expect(item?.more).toEqual([
+      "9 days late",
+      debitFailureText("account_closed", "bank"),
+      debitNextStepText("account_closed", null, TODAY),
+      { text: "REGOo1", href: "/cars/car-o1" },
+    ]);
+    expect(item?.more).toContain(NEW_DIRECT_DEBIT_TEXT);
+  });
+
+  it("shows one line for debits refused over the Stripe limit, opening payment settings", () => {
+    const list = attentionList(
+      input({ overLimit: { count: 2, since: new Date("2026-11-04T01:00:00Z") } }),
+      TIME_ZONE,
+    );
+
+    expect(list.total).toBe(1);
+    expect(list.items[0]).toMatchObject({
+      key: "stripe_limit",
+      kind: "stripe_limit",
+      urgency: "red",
+      label: "Refused",
+      who: { text: "Stripe direct-debit limit", href: "/settings/payments" },
+      fix: { text: "2 debits refused: over your Stripe limit", href: "/settings/payments" },
+      more: ["Ask Stripe to raise it"],
+      waitingSince: "2026-11-04T12:00",
+    });
+  });
+
+  it("shows a Renter whose direct debit ended, opening the rental to ask for a new one", () => {
+    const list = attentionList(
+      input({
+        directDebitsEnded: {
+          total: 1,
+          items: [
+            {
+              renterId: "renter-e1",
+              renterFullName: "Renter e1",
+              rentalId: "e1",
+              vehicleId: "car-e1",
+              rego: "REGOe1",
+              endedAt: new Date("2026-11-03T01:00:00Z"),
+            },
+          ],
+        },
+      }),
+      TIME_ZONE,
+    );
+
+    expect(list.total).toBe(1);
+    expect(list.items[0]).toMatchObject({
+      key: "direct_debit_ended-renter-e1",
+      kind: "direct_debit_ended",
+      urgency: "red",
+      label: "Ended",
+      who: { text: "Renter e1", href: "/renters/renter-e1" },
+      fix: { text: "Direct debit ended", href: "/rentals/e1" },
+      more: [NEW_DIRECT_DEBIT_TEXT, "ended Tue 3 Nov", { text: "REGOe1", href: "/cars/car-e1" }],
+    });
   });
 
   it("puts the longest waiting first within a colour, dates and moments together", () => {

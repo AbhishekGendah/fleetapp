@@ -6,7 +6,8 @@ import type { PaymentsReach } from "../rentals/booking-checks";
 import type { RentalClock } from "../rentals/rental-records";
 import { loadOperatorSettings } from "../settings/operator-settings";
 import { loadBondsToRefund, type BondToRefund } from "./bonds-to-refund";
-import { loadOverdueRentals, type OverdueRental } from "./overdue-rentals";
+import { loadDirectDebitsEnded, type DirectDebitEnded } from "./direct-debits-ended";
+import { loadOverdueRentals, type OverdueRental, type OverLimitRefusals } from "./overdue-rentals";
 import {
   loadLicencesDue,
   loadPaperworkDue,
@@ -30,6 +31,10 @@ export interface AttentionSources {
   window: DashboardWindow;
   /** Rentals with money owing past the business's grace days, longest late first. */
   overduePayments: FewOfMany<OverdueRental>;
+  /** Debits refused over the business's own Stripe limit, still unpaid; none when there are none. */
+  overLimit: OverLimitRefusals | null;
+  /** Renters with a car out whose direct debit ended, the longest ended first. */
+  directDebitsEnded: FewOfMany<DirectDebitEnded>;
   /** This week's rentals: the overdue and late ones, and today's and the week's moments. */
   rentals: RentalThisWeek[];
   notReady: BookingReadiness[];
@@ -73,6 +78,7 @@ export async function loadAttentionSources(
     reviewsWaiting,
     openDamage,
     bonds,
+    directDebitsEnded,
   ] = await Promise.all([
     loadOverdueRentals(database, operatorId, overdueRequest),
     loadRentalsThisWeek(database, operatorId, window, clock),
@@ -82,11 +88,14 @@ export async function loadAttentionSources(
     loadReviewsWaiting(database, operatorId, limitPerKind),
     loadOpenDamage(database, operatorId, limitPerKind),
     loadBondsToRefund(database, operatorId, limitPerKind),
+    loadDirectDebitsEnded(database, operatorId, limitPerKind),
   ]);
   const notReady = await loadBookingReadiness(database, operatorId, rentals, clock, request.reach);
   return {
     window,
-    overduePayments,
+    overduePayments: { total: overduePayments.total, items: overduePayments.items },
+    overLimit: overduePayments.overLimit,
+    directDebitsEnded,
     rentals,
     notReady,
     paperworkDue,

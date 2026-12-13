@@ -1,8 +1,14 @@
-import { overdueOf, type Overdue } from "@fleetapp/core";
-import type { AnyDatabase } from "@fleetapp/db/client";
-import { rentals, renters, vehicles } from "@fleetapp/db/schema";
+import {
+  isStripeLimitFailure,
+  lateCharges,
+  overdueOf,
+  type DebitFailureSource,
+  type Overdue,
+} from "@fleetapp/core";
+import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
+import { debitItems, payments, rentals, renters, vehicles } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 
 import { selectRentalStandings } from "../debits/debit-standing";
 import { CAR_OF_RENTAL, RENTER_OF_RENTAL } from "../rentals/rental-queries";
@@ -16,6 +22,83 @@ export interface OverdueRental {
   vehicleId: string;
   rego: string;
   overdue: Overdue;
+  /** Why the debit behind the overdue money failed (the latest, where several did); none when no debit failed. */
+  failedDebit: FailedDebitReason | null;
+}
+
+/** A failed debit's reason as recorded: Stripe's code and how the failure arrived. */
+export interface FailedDebitReason {
+  failureCode: string | null;
+  failureSource: DebitFailureSource | null;
+}
+
+/**
+ * Debits Stripe refused over the business's own direct-debit limit whose
+ * charges are still late: how many, and since when the oldest has waited.
+ */
+export interface OverLimitRefusals {
+  count: number;
+  since: Date;
+}
+
+/** The overdue rentals shown, how many there are, and the limit refusals among every one of them. */
+export type OverdueRentals = FewOfMany<OverdueRental> & { overLimit: OverLimitRefusals | null };
+
+/** A failed debit of a late charge, newest first when read. */
+interface FailedDebitOfCharge extends FailedDebitReason {
+  rentalId: string;
+  paymentId: string;
+  failedAt: Date;
+}
+
+/**
+ * The failed debits of these charges, newest first. A charge is named only
+ * when its latest try failed and money is still late on it, so a debit
+ * since tried again and paid is never read as the reason.
+ */
+async function selectFailedDebitsOf(
+  tx: AnyTransaction,
+  operatorId: string,
+  chargeIds: readonly string[],
+): Promise<FailedDebitOfCharge[]> {
+  if (chargeIds.length === 0) {
+    return [];
+  }
+  const rows = await tx
+    .select({
+      rentalId: debitItems.rentalId,
+      paymentId: payments.id,
+      failureCode: payments.failureCode,
+      failureSource: payments.failureSource,
+      failedAt: payments.createdAt,
+    })
+    .from(debitItems)
+    .innerJoin(
+      payments,
+      and(eq(payments.id, debitItems.paymentId), eq(payments.operatorId, debitItems.operatorId)),
+    )
+    .where(
+      and(
+        eq(debitItems.operatorId, operatorId),
+        inArray(debitItems.ledgerLineId, [...chargeIds]),
+        eq(payments.status, "failed"),
+      ),
+    )
+    .orderBy(desc(payments.createdAt), desc(payments.id));
+  return rows;
+}
+
+/** The refusals over the business's Stripe limit among these failed debits, each debit counted once. */
+function overLimitOf(failed: readonly FailedDebitOfCharge[]): OverLimitRefusals | null {
+  const refused = new Map(
+    failed
+      .filter((debit) => isStripeLimitFailure(debit.failureCode))
+      .map((debit) => [debit.paymentId, debit.failedAt]),
+  );
+  const oldest = [...refused.values()].sort(
+    (first, second) => first.getTime() - second.getTime(),
+  )[0];
+  return oldest ? { count: refused.size, since: oldest } : null;
 }
 
 /** The longest late first, then a steady order. */
@@ -38,24 +121,34 @@ function longestLateFirst(
  * and each is worked out by `overdueOf` from its own (rule 11), inside the
  * Operator's tenant context (rules 1 and 2). Read only. Money on its way by
  * debit, or booked for a debit whose day has not passed, is not overdue; a
- * failed debit is overdue at once (docs/plans/overdue-and-direct-debits.md).
+ * failed debit is overdue at once (docs/plans/overdue-and-direct-debits.md),
+ * and its rental carries why it failed (docs/plans/phase-4-slice-6.md, 6b).
  */
 export async function loadOverdueRentals(
   database: AnyDatabase,
   operatorId: string,
   request: { today: string; graceDays: number; limit: number },
-): Promise<FewOfMany<OverdueRental>> {
+): Promise<OverdueRentals> {
   return withTenant(database, operatorId, async (tx) => {
     const standings = await selectRentalStandings(tx, operatorId, "every_rental", request.today);
     const overdueRentals = [...standings]
       .flatMap(([rentalId, { lines, debits }]) => {
         const overdue = overdueOf(lines, request.today, request.graceDays, debits);
-        return overdue ? [{ rentalId, overdue }] : [];
+        const failedChargeIds = lateCharges(lines, debits)
+          .filter((charge) => charge.hasFailedDebit)
+          .map((charge) => charge.id);
+        return overdue ? [{ rentalId, overdue, failedChargeIds }] : [];
       })
       .sort(longestLateFirst);
+    const failed = await selectFailedDebitsOf(
+      tx,
+      operatorId,
+      overdueRentals.flatMap((rental) => rental.failedChargeIds),
+    );
+    const overLimit = overLimitOf(failed);
     const shown = overdueRentals.slice(0, request.limit);
     if (shown.length === 0) {
-      return { total: overdueRentals.length, items: [] };
+      return { total: overdueRentals.length, items: [], overLimit };
     }
     const details = await tx
       .select({
@@ -80,8 +173,13 @@ export async function loadOverdueRentals(
     const detailsById = new Map(details.map((row) => [row.rentalId, row]));
     const items = shown.flatMap(({ rentalId, overdue }) => {
       const rental = detailsById.get(rentalId);
-      return rental ? [{ ...rental, overdue }] : [];
+      // Newest first, so the first of the rental's is its latest failure.
+      const latest = failed.find((debit) => debit.rentalId === rentalId);
+      const failedDebit = latest
+        ? { failureCode: latest.failureCode, failureSource: latest.failureSource }
+        : null;
+      return rental ? [{ ...rental, overdue, failedDebit }] : [];
     });
-    return { total: overdueRentals.length, items };
+    return { total: overdueRentals.length, items, overLimit };
   });
 }

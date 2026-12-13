@@ -118,7 +118,7 @@ describe("overdue", () => {
     expect((await overdueFor(operatorB)).items[0]?.overdue.overdueCents).toBe(250_00);
 
     await pay(250_00);
-    expect(await overdueFor(operatorB)).toEqual({ total: 0, items: [] });
+    expect(await overdueFor(operatorB)).toEqual({ total: 0, items: [], overLimit: null });
   });
 
   it("saves the grace days setting, logs the change, and Needs attention follows it", async () => {
@@ -149,7 +149,11 @@ describe("overdue", () => {
     });
     // Nine days late is inside ten days' grace.
     const settings = await loadOperatorSettings(web.db, operatorA.operatorId);
-    expect(await overdueFor(operatorA, settings.paymentGraceDays)).toEqual({ total: 0, items: [] });
+    expect(await overdueFor(operatorA, settings.paymentGraceDays)).toEqual({
+      total: 0,
+      items: [],
+      overLimit: null,
+    });
     // The other business keeps its own setting.
     const [otherRow] = await withTenant(web.db, operatorB.operatorId, (tx) =>
       tx
@@ -211,7 +215,7 @@ describe("overdue", () => {
     await cancelledWith(100_00);
     await cancelledWith(150_00);
 
-    expect(await overdueFor(operatorD)).toEqual({ total: 0, items: [] });
+    expect(await overdueFor(operatorD)).toEqual({ total: 0, items: [], overLimit: null });
   });
 
   it("takes only a whole number of days from 0 to 30 in the box, checked again on the server", () => {

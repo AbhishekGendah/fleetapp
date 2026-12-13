@@ -3,11 +3,14 @@ import {
   CLAIM_STATUS_LABELS,
   daysBetween,
   daysLateText,
+  debitFailureText,
+  debitNextStepText,
   formatCents,
   formatShortCalendarDate,
   formatShortDayInTimeZone,
   formatTimeInTimeZone,
   MOMENTS_BEFORE_HANDOVER,
+  NEW_DIRECT_DEBIT_TEXT,
   todayInTimeZone,
   utcToLocalDateTime,
   VEHICLE_STATUS_LABELS,
@@ -17,6 +20,7 @@ import type { DamageOnDashboard } from "../damage/damage-queries";
 import {
   carDamagePath,
   carPath,
+  PAYMENT_SETTINGS_PATH,
   rentalMoneyPath,
   rentalPath,
   renterPath,
@@ -24,7 +28,8 @@ import {
 } from "../paths";
 import type { AttentionSources } from "./attention-sources";
 import type { BondToRefund } from "./bonds-to-refund";
-import type { OverdueRental } from "./overdue-rentals";
+import type { DirectDebitEnded } from "./direct-debits-ended";
+import type { OverdueRental, OverLimitRefusals } from "./overdue-rentals";
 import { handoverBlockerLabel } from "./dashboard-labels";
 import type {
   CarInWorkshop,
@@ -42,6 +47,8 @@ import type { BookingReadiness, RentalThisWeek } from "./rentals-this-week";
  */
 export const ATTENTION_KINDS = [
   "overdue_payment",
+  "stripe_limit",
+  "direct_debit_ended",
   "overdue_return",
   "late_pickup",
   "not_ready",
@@ -57,6 +64,8 @@ export type AttentionKind = (typeof ATTENTION_KINDS)[number];
 /** Each kind as the full page's filter names it. */
 export const ATTENTION_KIND_LABELS: Readonly<Record<AttentionKind, string>> = {
   overdue_payment: "Overdue payments",
+  stripe_limit: "Refused: over your Stripe limit",
+  direct_debit_ended: "Direct debits ended",
   overdue_return: "Late back from a rental",
   late_pickup: "Late pickups",
   not_ready: "Not ready for handover",
@@ -130,6 +139,8 @@ type RentalForAttention = Pick<
 export interface AttentionInput extends Pick<
   AttentionSources,
   | "overduePayments"
+  | "overLimit"
+  | "directDebitsEnded"
   | "notReady"
   | "paperworkDue"
   | "workshopLate"
@@ -195,9 +206,14 @@ function blockerLabels(rentalId: string, notReady: readonly BookingReadiness[]):
   return blockers.map(handoverBlockerLabel);
 }
 
-/** Money owing past its grace days: "$450.00 overdue · 9 days late", opening the rental's Money tab. */
-function overduePaymentItem(rental: OverdueRental): AttentionItem {
+/**
+ * Money owing past its grace days: "$450.00 overdue · 9 days late", opening
+ * the rental's Money tab. Where a debit failed for it, why in plain words
+ * and what happens next (docs/plans/phase-4-slice-6.md, step 6b).
+ */
+function overduePaymentItem(rental: OverdueRental, clock: Clock): AttentionItem {
   const { overdueCents, daysLate, oldestDueOn } = rental.overdue;
+  const failed = rental.failedDebit;
   return {
     key: `overdue_payment-${rental.rentalId}`,
     kind: "overdue_payment",
@@ -208,8 +224,57 @@ function overduePaymentItem(rental: OverdueRental): AttentionItem {
       text: `${formatCents(overdueCents)} overdue`,
       href: rentalMoneyPath(rental.rentalId),
     },
-    more: [daysLateText(daysLate), carLink(rental)],
+    more: [
+      daysLateText(daysLate),
+      ...(failed
+        ? [
+            debitFailureText(failed.failureCode, failed.failureSource),
+            // The second try (step 6c) will give its day here; until then there is none.
+            debitNextStepText(failed.failureCode, null, clock.today),
+          ]
+        : []),
+      carLink(rental),
+    ],
     waitingSince: oldestDueOn,
+  };
+}
+
+/**
+ * Debits Stripe refused over the business's own direct-debit limit, still
+ * unpaid: one line for the business, since only Stripe raising the limit
+ * helps. Each rental's own Overdue line says the same of its debit.
+ */
+function stripeLimitItem(refusals: OverLimitRefusals, clock: Clock): AttentionItem {
+  return {
+    key: "stripe_limit",
+    kind: "stripe_limit",
+    urgency: "red",
+    label: "Refused",
+    who: { text: "Stripe direct-debit limit", href: PAYMENT_SETTINGS_PATH },
+    fix: {
+      text: `${plural(refusals.count, "debit")} refused: over your Stripe limit`,
+      href: PAYMENT_SETTINGS_PATH,
+    },
+    more: ["Ask Stripe to raise it"],
+    waitingSince: utcToLocalDateTime(refusals.since, clock.timeZone),
+  };
+}
+
+/** A Renter with a car out and no direct debit since theirs ended: only a new one helps. */
+function directDebitEndedItem(ended: DirectDebitEnded, clock: Clock): AttentionItem {
+  return {
+    key: `direct_debit_ended-${ended.renterId}`,
+    kind: "direct_debit_ended",
+    urgency: "red",
+    label: "Ended",
+    who: renterLink(ended),
+    fix: { text: "Direct debit ended", href: rentalPath(ended.rentalId) },
+    more: [
+      NEW_DIRECT_DEBIT_TEXT,
+      `ended ${formatShortDayInTimeZone(ended.endedAt, clock.timeZone, clock.today)}`,
+      carLink(ended),
+    ],
+    waitingSince: utcToLocalDateTime(ended.endedAt, clock.timeZone),
   };
 }
 
@@ -455,7 +520,9 @@ export function attentionList(input: AttentionInput, timeZone: string): Attentio
   const clock = { today: input.window.today, timeZone };
   const rentalRows = rentalItems(input, clock);
   const items = [
-    ...input.overduePayments.items.map(overduePaymentItem),
+    ...input.overduePayments.items.map((rental) => overduePaymentItem(rental, clock)),
+    ...(input.overLimit ? [stripeLimitItem(input.overLimit, clock)] : []),
+    ...input.directDebitsEnded.items.map((ended) => directDebitEndedItem(ended, clock)),
     ...rentalRows,
     ...input.paperworkDue.items.map((car) => paperworkItem(car, input.vehicleWarningDays, clock)),
     ...input.openDamage.items.map((damage) => damageItem(damage, clock)),
@@ -466,8 +533,10 @@ export function attentionList(input: AttentionInput, timeZone: string): Attentio
   ].sort(compareAttention);
   const total =
     rentalRows.length +
+    (input.overLimit ? 1 : 0) +
     [
       input.overduePayments,
+      input.directDebitsEnded,
       input.paperworkDue,
       input.openDamage,
       input.workshopLate,
