@@ -13,6 +13,11 @@ import { formatCents } from "./money";
 export const MANDATE_METHODS = ["becs_debit"] as const satisfies readonly PaymentMethod[];
 export type MandateMethod = (typeof MANDATE_METHODS)[number];
 
+/** Whether a method is a debit from a bank account, which clears or bounces days later (a card is refused at once). */
+export function isBankDebitMethod(method: PaymentMethod): boolean {
+  return MANDATE_METHODS.some((bankDebit) => bankDebit === method);
+}
+
 /** How a Renter pays through Stripe's page: by card, or a debit from their bank. */
 export const STRIPE_PAYMENT_METHODS = [
   "card",
@@ -127,6 +132,11 @@ export function directDebitState(
     return "waiting";
   }
   return mandates.some((mandate) => mandate.endReason === "cancelled") ? "cancelled" : "not_set_up";
+}
+
+/** Whether the Renter has a direct debit working, or a new one being checked: none needs asking for. */
+export function isDirectDebitInHand(state: DirectDebitState): boolean {
+  return state === "active" || state === "waiting";
 }
 
 /**
