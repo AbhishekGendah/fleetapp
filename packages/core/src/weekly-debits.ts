@@ -207,6 +207,26 @@ export const DEBIT_LEFT_OUT_REASON_LABELS: Readonly<Record<DebitLeftOutReason, s
 };
 
 /**
+ * Said instead of "Already paid" of a part left out with nothing owing
+ * when an earlier debit for the same charge had been taken back by the
+ * bank by then: the debit run still counts that debit as paying the charge
+ * (it is never debited twice), while the business is shown the charge as
+ * owing again. "Already paid" beside a charge shown owing read as a fault.
+ */
+export const LEFT_OUT_TAKEN_BACK_TEXT =
+  "Taken back by the bank, so it is not debited again. Collect it another way";
+
+/** What the business reads beside a part marked "Not debited". */
+export function debitLeftOutText(part: {
+  reason: DebitLeftOutReason;
+  wasDebitTakenBack: boolean;
+}): string {
+  return part.reason === "nothing_owing" && part.wasDebitTakenBack
+    ? LEFT_OUT_TAKEN_BACK_TEXT
+    : DEBIT_LEFT_OUT_REASON_LABELS[part.reason];
+}
+
+/**
  * What comes of one part when its turn comes: taken in the debit at this
  * amount, left out for good, or left to wait (it has something to take, but
  * money already on its way covers it for now, so nothing is recorded and it

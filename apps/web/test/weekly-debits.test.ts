@@ -1861,6 +1861,63 @@ describe("weekly debits", () => {
       expect(weekThree).toMatchObject({ amountCents: RENT_CENTS + 100_00 });
     });
 
+    it("says a part left out after its charge's debit was taken back was taken back, never already paid", async () => {
+      const { rentalId, renterId } = await outForThreeWeeks();
+      await payCash(rentalId, RENT_CENTS);
+      const lineId = await addOldCleaning(
+        rentalId,
+        { plan: "split", weeks: 2, isStripeReady: true },
+        200_00,
+      );
+      await giveNotice(lineId, -7);
+      const first = await debitWeekTwo(rentalId);
+      await deliver(stripe.settleDebit(first.stripePaymentIntentId!, true));
+      // The bank takes the whole debit back for good; the Renter then pays $100 for the cleaning by hand.
+      await deliver(
+        stripe.takeBackDebit(first.stripePaymentIntentId!, {
+          kind: "dispute",
+          amountCents: first.amountCents,
+        }).event,
+      );
+      await recordPayment(web.db, actor, rentalId, {
+        amountCents: 100_00,
+        method: "cash",
+        reference: null,
+        occurredOn: "2026-11-09",
+        namedLineIds: [lineId],
+      });
+      await runAt(new Date());
+      // The debit run still counts the taken-back debit as paying the first part, so the second is left out.
+      expect(await partsFor(rentalId, lineId)).toEqual([
+        expect.objectContaining({ paymentId: first.id, instalment: 1 }),
+        expect.objectContaining({ paymentId: null, instalment: 2, leftOutReason: "nothing_owing" }),
+      ]);
+      const state = await loadRentalDebitState(
+        web.db,
+        actor.operatorId,
+        { id: rentalId, renterId, status: "active", settingsSnapshot: {} },
+        { now: new Date(), timeZone: "Australia/Perth" },
+      );
+      expect(state.leftOut).toEqual([
+        expect.objectContaining({ reason: "nothing_owing", wasDebitTakenBack: true }),
+      ]);
+    });
+
+    it("still says already paid of a part left out with no debit taken back", async () => {
+      const { rentalId, renterId } = await rentalOut();
+      await payCash(rentalId, 2 * RENT_CENTS);
+      await runAt(new Date());
+      const state = await loadRentalDebitState(
+        web.db,
+        actor.operatorId,
+        { id: rentalId, renterId, status: "active", settingsSnapshot: {} },
+        { now: new Date(), timeZone: "Australia/Perth" },
+      );
+      expect(state.leftOut).toEqual([
+        expect.objectContaining({ reason: "nothing_owing", wasDebitTakenBack: false }),
+      ]);
+    });
+
     it("closes that week as paid when the money on its way arrives instead", async () => {
       const { rentalId } = await outForThreeWeeks();
       const second = await debitWeekTwo(rentalId);

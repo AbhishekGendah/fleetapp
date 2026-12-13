@@ -8,7 +8,14 @@ import {
   type RentalStatus,
 } from "@fleetapp/core";
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
-import { debitItems, debitNotices, debitPlans, ledgerLines, rentals } from "@fleetapp/db/schema";
+import {
+  debitItems,
+  debitNotices,
+  debitPlans,
+  ledgerLines,
+  paymentLedgerLines,
+  rentals,
+} from "@fleetapp/db/schema";
 import { qualified } from "@fleetapp/db/qualified";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
@@ -61,7 +68,35 @@ export interface LeftOutPartRow {
   weekStartsAt: Date | null;
   /** The charge itself, as the Renter reads it. */
   description: string;
+  /** An earlier debit for the same charge had been taken back by the bank by then. */
+  wasDebitTakenBack: boolean;
 }
+
+/**
+ * Whether, when a part was left out, the bank had taken back a debit that
+ * collected for the same charge and the business had not won it back: the
+ * debit's own parts, the line that took its money back, and no line since
+ * for the same dispute giving it back.
+ */
+const WAS_DEBIT_TAKEN_BACK = sql<boolean>`exists (
+  select 1
+  from ${debitItems} as earlier
+  inner join ${paymentLedgerLines} as lost
+    on lost.operator_id = earlier.operator_id
+    and lost.payment_id = earlier.payment_id
+    and lost.reason = 'dispute_lost'
+  where earlier.operator_id = ${qualified(debitItems.operatorId)}
+    and earlier.ledger_line_id = ${qualified(debitItems.ledgerLineId)}
+    and lost.created_at <= ${qualified(debitItems.createdAt)}
+    and not exists (
+      select 1
+      from ${paymentLedgerLines} as won
+      where won.operator_id = lost.operator_id
+        and won.payment_id = lost.payment_id
+        and won.stripe_object_id = lost.stripe_object_id
+        and won.reason = 'dispute_won'
+    )
+)`;
 
 async function loadLeftOutParts(
   tx: AnyTransaction,
@@ -75,6 +110,7 @@ async function loadLeftOutParts(
       leftOutAt: debitItems.createdAt,
       weekStartsAt: ledgerLines.periodStartsAt,
       description: ledgerLines.description,
+      wasDebitTakenBack: WAS_DEBIT_TAKEN_BACK,
     })
     .from(debitItems)
     .innerJoin(

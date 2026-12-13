@@ -1,6 +1,6 @@
 import {
   BOND_NEXT_STEP_TEXT,
-  DEBIT_LEFT_OUT_REASON_LABELS,
+  debitLeftOutText,
   debitFailureText,
   debitListTitle,
   debitNextStepText,
@@ -206,7 +206,11 @@ function LeftOutPart({ part, timeZone }: { part: LeftOutPartRow; timeZone: strin
       aside={<Badge>Not debited</Badge>}
       details={
         <>
-          {part.reason ? <span>{DEBIT_LEFT_OUT_REASON_LABELS[part.reason]}</span> : null}
+          {part.reason ? (
+            <span>
+              {debitLeftOutText({ reason: part.reason, wasDebitTakenBack: part.wasDebitTakenBack })}
+            </span>
+          ) : null}
           <span>Checked {formatDateTimeInTimeZone(part.leftOutAt, timeZone)}</span>
         </>
       }

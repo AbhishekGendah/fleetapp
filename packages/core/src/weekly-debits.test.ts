@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   debitDescription,
+  debitLeftOutText,
   debitPartOutcomes,
   canPlanBeDebited,
   debitPlansOffered,
@@ -356,6 +357,23 @@ describe("what a debit says", () => {
     expect(
       debitDescription({ kind: "one_off", requestedAt: WEEK_2 }, "1BRT482", "Australia/Perth"),
     ).toBe("Charges 1BRT482, Tue 10 Nov 2026");
+  });
+});
+
+describe("what a part left out of its debit says", () => {
+  it("says taken back by the bank, never already paid, when the charge's debit was taken back", () => {
+    expect(debitLeftOutText({ reason: "nothing_owing", wasDebitTakenBack: true })).toBe(
+      "Taken back by the bank, so it is not debited again. Collect it another way",
+    );
+    expect(debitLeftOutText({ reason: "nothing_owing", wasDebitTakenBack: false })).toBe(
+      "Already paid, so nothing was taken",
+    );
+  });
+
+  it("keeps the under-50c wording whatever was taken back", () => {
+    expect(debitLeftOutText({ reason: "under_minimum", wasDebitTakenBack: true })).toBe(
+      "Less than 50c was left to pay, so nothing was taken",
+    );
   });
 });
 
