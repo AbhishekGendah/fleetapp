@@ -1,5 +1,5 @@
 import { addDays, todayInTimeZone } from "@fleetapp/core";
-import { activityLog, handPaymentNamedLines, payments } from "@fleetapp/db/schema";
+import { activityLog, handPaymentNamedLines, ledgerLines, payments } from "@fleetapp/db/schema";
 import { connectAs, type TestConnection } from "@fleetapp/db/testing";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, asc, eq } from "drizzle-orm";
@@ -28,10 +28,12 @@ import { PAYMENTS_WEBHOOK_SECRET, paymentsTestKit } from "./payment-fixtures";
 /** The test booking's weekly rent (attemptTestBooking). */
 const RENT_CENTS = 350_00;
 const TOLL_CENTS = 80_00;
+const REPRICED_CENTS = 150_00;
 const GRACE_DAYS = 2;
 const PERTH = "Australia/Perth";
 const INVOICE_ONLY = { plan: "not_debited", weeks: null, isStripeReady: true } as const;
 const SPLIT_IN_FOUR = { plan: "split", weeks: 4, isStripeReady: true } as const;
+const OWN_DEBIT = { plan: "own_debit", weeks: null, isStripeReady: true } as const;
 
 /**
  * A payment entered by hand that says what it is for
@@ -137,7 +139,30 @@ describe("a hand payment that says what it is for", () => {
     return added.lineId;
   }
 
-  /** What the debit run reads as owing on a charge. */
+  /**
+   * A rent week re-priced after the fact, as the rent job writes it: one
+   * more line of that week, dearer (a charge) or cheaper (a credit).
+   */
+  async function repriceWeek(rentalId: string, weekLineId: string, kind: "charge" | "credit") {
+    await withTenant(web.db, actor.operatorId, async (tx) => {
+      const [week] = await tx.select().from(ledgerLines).where(eq(ledgerLines.id, weekLineId));
+      await tx.insert(ledgerLines).values({
+        operatorId: actor.operatorId,
+        rentalId,
+        kind,
+        chargeTypeId: week!.chargeTypeId,
+        amountCents: REPRICED_CENTS,
+        gstCents: 0,
+        description: "Rent: correction",
+        effectiveOn: today(),
+        periodStartsAt: week!.periodStartsAt,
+        periodEndsAt: week!.periodEndsAt,
+        isCorrection: true,
+      });
+    });
+  }
+
+  /** What a debit may take for a charge now. */
   async function runReadsOwing(rentalId: string, lineId: string) {
     const facts = await withTenant(web.db, actor.operatorId, (tx) =>
       selectRentalDebitFacts(tx, actor.operatorId, rentalId),
@@ -424,6 +449,44 @@ describe("a hand payment that says what it is for", () => {
       overdueCents: 100_00,
       oldestDueOn: daysOn(-5),
     });
+  });
+
+  it("does not debit a ticked, paid charge after the bank took a debit back, though the debit run's own reading is short on it", async () => {
+    // The week is debited and paid, then the bank takes the debit back.
+    const { rentalId } = await rentalWithFirstWeekPaid();
+    await runDebits();
+    await bankPays(rentalId);
+    const [debit] = await debitsOf(rentalId, "succeeded");
+    await deliver(
+      stripe.takeBackDebit(debit!.intentId!, { kind: "dispute", amountCents: RENT_CENTS }).event,
+    );
+    const [week] = await owingLines(rentalId);
+    // A toll to be debited on its own day; then the week is re-priced dearer and that waived.
+    const tollId = await addChargeOf(rentalId, { amountCents: TOLL_CENTS, collection: OWN_DEBIT });
+    await repriceWeek(rentalId, week!.lineId, "charge");
+    await repriceWeek(rentalId, week!.lineId, "credit");
+
+    // Cash that names nothing: the list counts it against the week and then the toll, where
+    // the debit run's own reading counts it against the money the bank took back.
+    await payCash(rentalId, 250_00);
+    const listedCents = 30_00;
+    expect(await owingLines(rentalId)).toContainEqual(
+      expect.objectContaining({ lineId: tollId, owingCents: listedCents }),
+    );
+    expect(await runReadsOwing(rentalId, tollId)).toBe(listedCents);
+
+    // The business ticks the toll and pays what the list shows for it.
+    expect((await payCash(rentalId, listedCents, [tollId])).status).toBe("saved");
+    expect((await owingLines(rentalId)).map((line) => line.lineId)).not.toContain(tollId);
+
+    // The toll's debit day: nothing is taken for it.
+    await notices.giveNotice(actor, tollId, today());
+    await runDebits();
+    expect(await runReadsOwing(rentalId, tollId)).toBe(0);
+    expect(await debitsOf(rentalId, "pending")).toEqual([]);
+    // What is still owed is where the business is shown it: on the week.
+    const ledger = await loadRentalLedger(web.db, actor.operatorId, rentalId);
+    expect(ledger.balanceCents).toBe(REPRICED_CENTS);
   });
 
   it("says what is on its way for an owing line, so paying it twice is seen first", async () => {

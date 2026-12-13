@@ -65,7 +65,7 @@ function bookedChargesOf(
       (total, part) => total + part,
       0,
     );
-    // No more than the debit run will take: it sizes each part by its own reading of the charge.
+    // No more than the debit run will take: it sizes each part by the same room.
     const { owingCents, pendingCents } = roomOf(plan.lineId);
     const cents = Math.min(plannedCents, owingCents - pendingCents);
     return cents > 0 ? [{ rentalId, lineId: plan.lineId, plan: plan.plan, cents }] : [];

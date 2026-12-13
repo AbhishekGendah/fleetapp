@@ -26,7 +26,9 @@ import { standingDisputesOf } from "./standing-disputes";
  * from it and Overdue ages what is unpaid from it, so the two agree on
  * which charge is the unpaid one. The one difference is deliberate: after a
  * lost dispute Overdue reads the disputed charge as owing again
- * (`standingDirectedMoneyOf`), and what the run debits next is unchanged.
+ * (`standingDirectedMoneyOf`), and the debit run does not debit it again.
+ * Where the two then differ on any other charge, a debit takes the lesser
+ * (`chargeRoomOf`): never more for a charge than the business is shown.
  */
 
 /** Which rentals to read: these, or every rental of the business. */
@@ -393,27 +395,48 @@ export function owingByCharge(facts: RentalDebitFacts): OwingCharge[] {
   return owingChargesWith(facts.lines, directedMoneyOf(facts));
 }
 
-/** What the debit run reads as owing on a charge (with the lines it stands for), and what is on its way for it. */
+/** What a debit may still take for a charge (with the lines it stands for), and what is on its way for it. */
 export interface ChargeRoom {
   owingCents: number;
   pendingCents: number;
 }
 
+/** What a reading says is owing on a charge, with the lines it stands for. */
+function owingOfChargeIn(
+  owing: readonly OwingCharge[],
+  chargeIdsOf: (chargeId: string) => string[],
+): (ledgerLineId: string) => number {
+  const owingById = new Map(owing.map((line) => [line.id, line.owingCents]));
+  return (ledgerLineId) =>
+    chargeIdsOf(ledgerLineId).reduce((total, lineId) => total + (owingById.get(lineId) ?? 0), 0);
+}
+
 /**
- * The debit run's reading of each charge of a rental (`owingByCharge`): a
- * debit takes no more for a charge than is owing on it beyond what is
- * already on its way. Overdue reads the same, so it never counts on a
- * booked debit for more than the run will take.
+ * The room for a debit on each charge of a rental: a debit takes no more
+ * for a charge than is owing on it beyond what is already on its way.
+ * Overdue reads the same, so it never counts on a booked debit for more
+ * than the run will take.
+ *
+ * What is owing on a charge is the lesser of two readings: the debit run's
+ * own (`owingByCharge`) and the business's standing (the "Record a payment"
+ * list, Overdue). With no debit taken back by the bank the two are the same
+ * sums. After one they can differ: the run's reading keeps a taken-back
+ * charge from being debited again, and the standing one keeps any other
+ * charge from being debited for more than the business is shown as owing
+ * on it (docs/plans/hand-payment-names-its-charge.md, "Proposed after round
+ * three"; approved 13 Dec 2026). So a dispute can only ever make a debit
+ * smaller.
  */
 export function chargeRoomOf(facts: RentalDebitFacts): (ledgerLineId: string) => ChargeRoom {
   const pendingByCharge = pendingCentsByCharge(facts.parts);
-  const owingByChargeId = new Map(owingByCharge(facts).map((line) => [line.id, line.owingCents]));
   const chargeIdsOf = chargeGroupsOf(facts.lines);
+  const runOwingOf = owingOfChargeIn(owingByCharge(facts), chargeIdsOf);
+  const shownOwingOf =
+    standingDisputesOf(facts).length === 0
+      ? runOwingOf
+      : owingOfChargeIn(owingChargesWith(facts.lines, standingDirectedMoneyOf(facts)), chargeIdsOf);
   return (ledgerLineId) => ({
-    owingCents: chargeIdsOf(ledgerLineId).reduce(
-      (total, lineId) => total + (owingByChargeId.get(lineId) ?? 0),
-      0,
-    ),
+    owingCents: Math.min(runOwingOf(ledgerLineId), shownOwingOf(ledgerLineId)),
     pendingCents: pendingByCharge.get(ledgerLineId) ?? 0,
   });
 }
@@ -424,7 +447,8 @@ export function chargeRoomOf(facts: RentalDebitFacts): (ledgerLineId: string) =>
  * won since) no longer pays its charges. Its money counts against the line
  * that took it back first, so the charges it had paid are owing again from
  * their own dates, not from the day the bank took the money. The debit run
- * keeps `directedMoneyOf`: what it debits next is not changed by a dispute.
+ * keeps `directedMoneyOf` for the charge itself, so it is not debited
+ * again, and takes the lesser of the two for every charge (`chargeRoomOf`).
  */
 export function standingDirectedMoneyOf(facts: RentalDebitFacts): DirectedMoney[] {
   const amountOf = new Map(facts.lines.map((line) => [line.id, line.amountCents]));

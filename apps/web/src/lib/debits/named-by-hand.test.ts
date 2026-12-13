@@ -88,6 +88,10 @@ function sameInBoth(read: RentalDebitFacts, owing: object): void {
   expect(bothReadings(read)).toEqual({ run: owing, standing: owing });
 }
 
+/** The most a debit may take for a charge now. */
+const debitRoomCents = (read: RentalDebitFacts, lineId: string): number =>
+  chargeRoomOf(read)(lineId).owingCents;
+
 const cash = (id: string, amountCents: number, effectiveOn: string): DebitLedgerLine =>
   line(id, "payment", amountCents, effectiveOn);
 
@@ -614,10 +618,13 @@ describe("a named payment after the bank took back a debit for two charges", () 
 
     // The run reads the earlier cash as paying the repair, where Overdue reads it as paying the
     // week: the totals agree, and the run takes no more for the repair than is shown as owing.
-    expect(bothReadings(paid(before, cash("cash", 250_00, "2026-12-21"), ["week"]))).toEqual({
+    const read = paid(before, cash("cash", 250_00, "2026-12-21"), ["week"]);
+
+    expect(bothReadings(read)).toEqual({
       run: { repair: 200_00, "taken-back": 200_00 },
       standing: { repair: 400_00 },
     });
+    expect(debitRoomCents(read, "repair")).toBe(200_00);
   });
 });
 
@@ -761,14 +768,15 @@ describe("a named payment after the bank took back two debits for one charge", (
 });
 
 /**
- * Known limits, kept here so a change to them is noticed
- * (docs/launch-checklist.md): after a lost dispute the two readings count
- * money that named nothing against different lines of the same debt, so
- * the debit run can read as part owing a charge the business ticked and
- * paid in full from its list. The total is right in both.
+ * After a lost dispute the two readings count money that named nothing
+ * against different lines of the same debt, so the debit run's own reading
+ * can show as part owing a charge the business ticked and paid in full
+ * from its list (the total is right in both). A debit takes the lesser of
+ * the two for each charge (`chargeRoomOf`), so it takes nothing for that
+ * charge. The readings themselves are kept here so a change is noticed.
  */
 describe("money that named nothing, after the bank took a debit back", () => {
-  it("leaves the run reading short on a ticked week, when a charge is dated after its own debit was taken back", () => {
+  it("takes nothing for a ticked week the run reads as short, when a charge is dated after its own debit was taken back", () => {
     const before = facts({
       lines: [
         cash("paid", 300_00, "2026-12-02"),
@@ -783,13 +791,18 @@ describe("money that named nothing, after the bank took a debit back", () => {
       disputes: [{ lostLineId: "taken-back", paymentLineId: "paid", wonLineId: null }],
     });
 
-    expect(bothReadings(paid(before, cash("cash", 250_00, "2026-12-09"), ["week"]))).toEqual({
+    const read = paid(before, cash("cash", 250_00, "2026-12-09"), ["week"]);
+
+    expect(bothReadings(read)).toEqual({
       run: { "taken-back": 200_00, week: 100_00 },
       standing: { repair: 300_00 },
     });
+    expect(debitRoomCents(read, "week")).toBe(0);
+    // Nor for the repair, whose debit was taken back: it is not debited again.
+    expect(debitRoomCents(read, "repair")).toBe(0);
   });
 
-  it("leaves the run reading short on a ticked toll, when the taken-back week is re-priced afterwards", () => {
+  it("takes nothing for a ticked toll the run reads as short, when the taken-back week is re-priced afterwards", () => {
     const repriced = 150_00;
     const before = facts({
       lines: [
@@ -815,13 +828,18 @@ describe("money that named nothing, after the bank took a debit back", () => {
     const listed = 30_00;
     expect(owingLinesOf(before).find((owing) => owing.lineId === "toll")?.owingCents).toBe(listed);
 
-    expect(bothReadings(paid(before, cash("cash", listed, "2026-12-30"), ["toll"]))).toEqual({
+    // Before the tick the run already read more on the toll than the list showed.
+    expect(debitRoomCents(before, "toll")).toBe(listed);
+    const read = paid(before, cash("cash", listed, "2026-12-30"), ["toll"]);
+
+    expect(bothReadings(read)).toEqual({
       run: { "taken-back": 100_00, toll: 50_00 },
       standing: { dearer: repriced },
     });
+    expect(debitRoomCents(read, "toll")).toBe(0);
   });
 
-  it("leaves the run reading short on a ticked week, when its taken-back debit had collected for another charge too", () => {
+  it("takes nothing for a ticked week the run reads as short, when its taken-back debit had collected for another charge too", () => {
     const week = { periodStartsAt: WEEK_STARTS_AT, isCorrection: true };
     const weekDebited = 45_68;
     const repair = 260_00;
@@ -856,11 +874,12 @@ describe("money that named nothing, after the bank took a debit back", () => {
       disputes: [{ lostLineId: "taken-back", paymentLineId: "paid", wonLineId: null }],
     };
 
-    expect(
-      bothReadings(paid(takenBack, cash("cash-3", weekDebited, "2027-01-02"), ["week"])),
-    ).toEqual({
+    const read = paid(takenBack, cash("cash-3", weekDebited, "2027-01-02"), ["week"]);
+
+    expect(bothReadings(read)).toEqual({
       run: { "dearer-2": 24_32, "taken-back": 235_68 },
       standing: { repair },
     });
+    expect(debitRoomCents(read, "week")).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-import { owingChargesWith, type OwingCharge } from "@fleetapp/core";
+import { debitPartOutcomes, owingChargesWith, type OwingCharge } from "@fleetapp/core";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
@@ -11,6 +11,7 @@ import {
   type RentalDebitFacts,
 } from "./debit-facts";
 import { owingLinesOf, paidPartsOf } from "./owing-lines";
+import { standingDisputesOf } from "./standing-disputes";
 
 /**
  * What "Record a payment" promises (docs/plans/hand-payment-names-its-charge.md),
@@ -21,6 +22,11 @@ import { owingLinesOf, paidPartsOf } from "./owing-lines";
  * have earlier money that part-paid a ticked line, weeks with corrections,
  * debits the bank took back, several named payments, and between them more
  * cash, new charges, corrections, debits and lost disputes.
+ *
+ * And what the debit run promises beside it (approved 13 Dec 2026): a debit
+ * never takes more for a charge than that list shows as owing on it, also
+ * through reversals, charges dated earlier, re-priced weeks and disputes
+ * lost and won.
  */
 
 const DAYS = ["2026-11-20", "2026-11-24", "2026-11-27", "2026-12-01", "2026-12-04"] as const;
@@ -28,6 +34,7 @@ const WEEKS = [new Date("2026-11-20T00:00:00Z"), new Date("2026-11-27T00:00:00Z"
 const TEN_DOLLARS = 10_00;
 const MOST_LINES = 7;
 const MOST_STEPS = 6;
+const MOST_STEPS_OF_EVERY_KIND = 10;
 /** Steps are dated one a day from here, after every line the ledger starts with. */
 const FIRST_STEP_DAY = 11;
 const LOST_LINE_PREFIX = "taken-back";
@@ -56,9 +63,16 @@ interface MadeUpDispute {
  * `correction`: a new one-off charge, or more charged for a week. `debit`:
  * a debit clears for one owing charge, sized as the debit run sizes it.
  * `lost`: the bank takes the latest such debit back.
+ *
+ * And the later changes only the debit-room check enters: `earlier_charge`,
+ * a one-off charge dated before the steps; `week_credit`, less charged for
+ * a week; `reversal`, a charge, credit or payment by hand reversed; `won`,
+ * the bank gives a taken-back debit's money back.
  */
+type LaterChange = "earlier_charge" | "week_credit" | "reversal" | "won";
+
 interface MadeUpStep {
-  what: "ticked" | "cash" | "charge" | "correction" | "debit" | "lost";
+  what: "ticked" | "cash" | "charge" | "correction" | "debit" | "lost" | LaterChange;
   ticks: boolean[];
   pays: "exactly" | "less" | "more";
   pick: number;
@@ -104,6 +118,27 @@ const madeUpStepOf = (what: fc.Arbitrary<MadeUpStep["what"]>): fc.Arbitrary<Made
   });
 const stepsOf = (...kinds: MadeUpStep["what"][]): fc.Arbitrary<MadeUpStep[]> =>
   fc.array(madeUpStepOf(kindsOf(...kinds)), { minLength: 1, maxLength: MOST_STEPS });
+const STEPS_OF_EVERY_KIND: fc.Arbitrary<MadeUpStep[]> = fc.array(
+  madeUpStepOf(
+    kindsOf<MadeUpStep["what"]>(
+      "ticked",
+      "ticked",
+      "cash",
+      "cash",
+      "charge",
+      "correction",
+      "debit",
+      "debit",
+      "lost",
+      "lost",
+      "earlier_charge",
+      "week_credit",
+      "reversal",
+      "won",
+    ),
+  ),
+  { minLength: 1, maxLength: MOST_STEPS_OF_EVERY_KIND },
+);
 
 function ledgerLine(
   id: string,
@@ -164,6 +199,9 @@ const NO_FACTS: RentalDebitFacts = {
 };
 const isMainCharge = (line: DebitLedgerLine): boolean =>
   line.kind === "charge" && !line.isCorrection;
+
+const reversedIdsOf = (facts: RentalDebitFacts): Set<string> =>
+  new Set(facts.lines.flatMap((line) => (line.reversesId ? [line.reversesId] : [])));
 
 /** The rental once the bank has taken this debit back. */
 function withDebitLost(
@@ -232,7 +270,9 @@ function readingsOf(facts: RentalDebitFacts): Readings {
  * ticked payment paid in full. Where the ledger has money that named
  * nothing, that money pays the oldest charge first, so more charged for a
  * rent week can draw it back from a line it had part-paid: then only what
- * the ticked payment itself paid of a line is sure to stay.
+ * the ticked payment itself paid of a line is sure to stay. `paidInRun`
+ * holds the lines the debit run's own reading must also show as paid; what
+ * a debit may take for a paid line is nothing either way (`checkDebitRoom`).
  */
 interface Entered {
   facts: RentalDebitFacts;
@@ -315,11 +355,21 @@ function enterTicked(state: Entered, made: MadeUpStep, day: string): Entered {
   if (payment.cents < payment.listedCents) {
     return { ...state, facts };
   }
+  // Paid in full from the list: no debit takes anything more for it.
+  const roomOf = chargeRoomOf(facts);
+  for (const lineId of payment.memberIds) {
+    expect(roomOf(lineId).owingCents).toBe(0);
+  }
+  // The debit run's own reading agrees, except where money that named nothing meets a debit
+  // the bank took back: there it may read part of a paid line as owing (and takes nothing).
+  const isPaidForTheRunToo = !(state.hasOldestFirstMoney && standingDisputesOf(facts).length > 0);
   return {
     ...state,
     facts,
     paidInStanding: new Set([...state.paidInStanding, ...payment.memberIds]),
-    paidInRun: new Set([...state.paidInRun, ...payment.memberIds]),
+    paidInRun: isPaidForTheRunToo
+      ? new Set([...state.paidInRun, ...payment.memberIds])
+      : state.paidInRun,
   };
 }
 
@@ -333,7 +383,10 @@ function enterDebit(state: Entered, made: MadeUpStep, day: string): Entered {
   const owing = owingByCharge(facts).filter((charge) => !isLostLine(charge.id));
   const picked = owing[made.pick % Math.max(owing.length, 1)];
   const memberIds = picked ? chargeGroupsOf(facts.lines)(picked.id) : [];
-  const charge = facts.lines.find((line) => memberIds.includes(line.id) && isMainCharge(line));
+  const reversedIds = reversedIdsOf(facts);
+  const charge = facts.lines.find(
+    (line) => memberIds.includes(line.id) && isMainCharge(line) && !reversedIds.has(line.id),
+  );
   const isWeekDebited =
     charge?.periodStartsAt != null &&
     facts.clearedParts.some((part) => memberIds.includes(part.chargeId));
@@ -354,15 +407,32 @@ function enterDebit(state: Entered, made: MadeUpStep, day: string): Entered {
   };
 }
 
-/** The bank takes the latest debit back. What Overdue showed as paid may be owing again; the run's reading of a charge is not changed by a dispute. */
+/**
+ * The bank takes the latest debit back. What Overdue showed as paid may be
+ * owing again. The debit run still reads a one-off charge as it did. A rent
+ * week with a correction it may now read as part owing where it read the
+ * week as paid (the week owes that much again for the business too, and a
+ * week is debited once, so nothing is taken for it;
+ * docs/plans/hand-payment-names-its-charge.md, round three).
+ */
 function enterLost(state: Entered, day: string): Entered {
-  if (state.latestDebitLineId === null) {
+  const { facts, latestDebitLineId } = state;
+  if (latestDebitLineId === null) {
     return state;
   }
+  const membersOf = chargeGroupsOf(facts.lines);
+  const weeksOfDebit = new Set(
+    facts.clearedParts
+      .filter((part) => part.paymentLineId === latestDebitLineId)
+      .map((part) => membersOf(part.chargeId))
+      .filter((memberIds) => memberIds.length > 1)
+      .flat(),
+  );
   return {
     ...state,
-    facts: withDebitLost(state.facts, state.latestDebitLineId, day),
+    facts: withDebitLost(facts, latestDebitLineId, day),
     paidInStanding: new Set(),
+    paidInRun: new Set([...state.paidInRun].filter((lineId) => !weeksOfDebit.has(lineId))),
     latestDebitLineId: null,
   };
 }
@@ -399,6 +469,70 @@ function enterStep(state: Entered, made: MadeUpStep, day: string): Entered {
       return enterDebit(state, made, day);
     case "lost":
       return enterLost(state, day);
+    default:
+      return { ...state, facts: withLaterChange(state.facts, { ...made, what: made.what }, day) };
+  }
+}
+
+/** The rental once a line the business can still reverse is reversed: never a debit's own line, or one the bank's dispute made. */
+function withReversal(facts: RentalDebitFacts, pick: number, day: string): RentalDebitFacts {
+  const reversedIds = reversedIdsOf(facts);
+  const fromTheBank = new Set([
+    ...facts.clearedParts.map((part) => part.paymentLineId),
+    ...facts.disputes.flatMap((dispute) => [dispute.lostLineId, dispute.wonLineId ?? ""]),
+  ]);
+  const canBeReversed = facts.lines.filter(
+    (line) => line.kind !== "reversal" && !reversedIds.has(line.id) && !fromTheBank.has(line.id),
+  );
+  const target = canBeReversed[pick % Math.max(canBeReversed.length, 1)];
+  if (!target) {
+    return facts;
+  }
+  const reversal = { reversesId: target.id };
+  return entered(
+    facts,
+    ledgerLine(`reversal-${day}`, "reversal", target.amountCents, day, reversal),
+  );
+}
+
+/** The rental once the bank gives back the money of the debit it took back last. */
+function withDisputeWon(facts: RentalDebitFacts, day: string): RentalDebitFacts {
+  const lost = [...facts.disputes].reverse().find((dispute) => dispute.wonLineId === null);
+  const lostLine = facts.lines.find((line) => line.id === lost?.lostLineId);
+  if (!lost || !lostLine) {
+    return facts;
+  }
+  const wonLineId = `given-back-${day}`;
+  return {
+    ...entered(facts, ledgerLine(wonLineId, "payment", lostLine.amountCents, day)),
+    disputes: facts.disputes.map((dispute) =>
+      dispute === lost ? { ...dispute, wonLineId } : dispute,
+    ),
+  };
+}
+
+/** The rental once one of the later changes is entered. */
+function withLaterChange(
+  facts: RentalDebitFacts,
+  made: MadeUpStep & { what: LaterChange },
+  day: string,
+): RentalDebitFacts {
+  const cents = made.tens * TEN_DOLLARS;
+  const weeks = facts.lines.filter((line) => isMainCharge(line) && line.periodStartsAt);
+  const week = weeks[made.pick % Math.max(weeks.length, 1)];
+  switch (made.what) {
+    case "earlier_charge": {
+      const earlier = DAYS[made.pick % DAYS.length] ?? DAYS[0];
+      return entered(facts, ledgerLine(`earlier-${day}`, "charge", cents, earlier));
+    }
+    case "week_credit": {
+      const less = { periodStartsAt: week?.periodStartsAt ?? null, isCorrection: true };
+      return week ? entered(facts, ledgerLine(`less-${day}`, "credit", cents, day, less)) : facts;
+    }
+    case "reversal":
+      return withReversal(facts, made.pick, day);
+    case "won":
+      return withDisputeWon(facts, day);
   }
 }
 
@@ -448,25 +582,78 @@ function checkStillPaid(state: Entered, readings: Readings): void {
   }
 }
 
+/**
+ * What a debit may take for each charge (with the lines it stands for) is
+ * never more than the list shows as owing on it, nor more than the debit
+ * run itself reads; and while no debit taken back by the bank stands, it is
+ * exactly what the debit run reads, as before.
+ */
+function checkDebitRoom(facts: RentalDebitFacts): void {
+  const membersOf = chargeGroupsOf(facts.lines);
+  const roomOf = chargeRoomOf(facts);
+  const standing = standingOf(facts);
+  const readings = { shown: centsById(standing), run: centsById(owingByCharge(facts)) };
+  const ofCharge = (owing: Record<string, number>, lineId: string): number =>
+    membersOf(lineId).reduce((total, memberId) => total + (owing[memberId] ?? 0), 0);
+  const hasStandingDispute = standingDisputesOf(facts).length > 0;
+  for (const line of facts.lines) {
+    const room = roomOf(line.id);
+    const shownCents = ofCharge(readings.shown, line.id);
+    const runCents = ofCharge(readings.run, line.id);
+
+    expect(room.owingCents).toBeLessThanOrEqual(shownCents);
+    expect(room.owingCents).toBeLessThanOrEqual(runCents);
+    expect(hasStandingDispute || room.owingCents === runCents).toBe(true);
+    // As the debit run sizes a part for this charge, planned for all of it.
+    const [outcome] = debitPartOutcomes({
+      parts: [{ plannedCents: line.amountCents, ...room }],
+      owingCents: totalOf(standing),
+      pendingCents: 0,
+    });
+    expect(outcome?.kind === "taken" ? outcome.cents : 0).toBeLessThanOrEqual(shownCents);
+  }
+}
+
+const dayOfStep = (index: number): string => `2026-12-${FIRST_STEP_DAY + index}`;
+
+const startingFrom = (facts: RentalDebitFacts, hasOldestFirstMoney: boolean): Entered => ({
+  facts,
+  hasOldestFirstMoney,
+  paidInStanding: new Set(),
+  paidInRun: new Set(),
+  latestDebitLineId: null,
+});
+
+/**
+ * Enters steps of every kind one after another, checking after each that
+ * both readings add up to the same and that no debit could take more for a
+ * charge than the list shows. (A ticked payment is checked against its
+ * promise as it is entered.)
+ */
+function checkDebitRoomOverSteps(start: RentalDebitFacts, steps: readonly MadeUpStep[]): void {
+  let state = startingFrom(start, true);
+  checkDebitRoom(state.facts);
+  steps.forEach((made, index) => {
+    state = enterStep(state, made, dayOfStep(index));
+    readingsOf(state.facts);
+    checkDebitRoom(state.facts);
+  });
+}
+
 /** Enters the steps one after another, a day apart, checking after each. */
 function checkSteps(
   start: RentalDebitFacts,
   steps: readonly MadeUpStep[],
   checkStep: ((before: Readings, after: Readings, change: StepChange) => void) | null = null,
 ): void {
-  let state: Entered = {
-    facts: start,
-    hasOldestFirstMoney: checkStep === null,
-    paidInStanding: new Set(),
-    paidInRun: new Set(),
-    latestDebitLineId: null,
-  };
+  let state = startingFrom(start, checkStep === null);
   steps.forEach((made, index) => {
     const factsBefore = state.facts;
     const before = readingsOf(factsBefore);
-    state = enterStep(state, made, `2026-12-${FIRST_STEP_DAY + index}`);
+    state = enterStep(state, made, dayOfStep(index));
     const after = readingsOf(state.facts);
     checkStillPaid(state, after);
+    checkDebitRoom(state.facts);
     if (made.what !== "ticked") {
       checkStep?.(before, after, stepChangeOf(factsBefore, state.facts));
     }
@@ -529,6 +716,15 @@ describe("what the tick list promises, over many made-up ledgers", () => {
           pays: step.pays === "more" ? ("exactly" as const) : step.pays,
         }));
         checkSteps(ledgerOf(made, dispute), exactOrLess, checkOnlyItsOwnCharge);
+      }),
+      RUNS,
+    );
+  });
+
+  it("never leaves a debit room for more than the list shows on a charge, whatever is entered", () => {
+    fc.assert(
+      fc.property(lines, fc.option(madeUpDispute), STEPS_OF_EVERY_KIND, (made, dispute, steps) => {
+        checkDebitRoomOverSteps(ledgerOf(made, dispute), steps);
       }),
       RUNS,
     );

@@ -38,7 +38,10 @@ export interface DebitRoom {
  * What is owing on a charge: money a debit collected counts against the
  * charges that debit named (so the rest of a split, or a charge waiting for
  * its debit, is never read as paid by another debit's money); money paid by
- * hand and other credits pay the oldest charges first, as on a statement.
+ * hand pays the lines it named; hand money that named nothing and other
+ * credits pay the oldest charges first, as on a statement. After a debit
+ * was taken back by the bank, never more than the business is shown as
+ * owing on that charge (`chargeRoomOf`).
  */
 export async function debitRoomOf(
   tx: AnyTransaction,
