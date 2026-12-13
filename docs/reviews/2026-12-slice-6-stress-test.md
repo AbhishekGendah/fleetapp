@@ -14,7 +14,7 @@ To be written when the steps below are done.
 - [ ] C2. Fold in the two money reviews and everything left "for slice 6"
 - [x] C3. Failure reasons, from Stripe's own documentation
 - [x] C4. The design, attacked (with numbers)
-- [ ] C5. Law and fairness
+- [x] C5. Law and fairness
 - [x] C6. Slices 7 and 8 checked against it
 - [x] C7. The holiday library decision
 - [ ] C8. The plan rewritten and reviewed
@@ -435,7 +435,7 @@ it; that stays. Needs sandbox: Stripe's test account for a dispute
 
 #### Finding
 
-**S6-01 · Medium · Being checked by two independent checkers ·
+**S6-01 · Medium · Confirmed by two independent checkers (13 Dec) ·
 The app looks for the wrong Stripe codes for "over your limit"**
 
 - **What is wrong.** The app recognises a debit refused over the
@@ -463,6 +463,22 @@ The app looks for the wrong Stripe codes for "over your limit"**
   each code into "the Renter's bank", "Stripe refused the business" or
   "ours" in one place that the alert, the emails, the second try and
   the late fee all read.
+- **What the checkers added.** Both tried to break it and could not.
+  The code Stripe gives is stored unchanged by all three routes (the
+  refusal when asked, the webhook, the follow-up), so nothing
+  translates it. `payment_method_amount_too_large` is on none of
+  Stripe's pages and not in the installed Stripe library: it is not a
+  Stripe code at all. The existing tests pass only because the stand-in
+  bank is told to refuse with the guessed code
+  (`apps/web/test/weekly-debits.test.ts:443-452`); the stand-in's
+  default failure is `insufficient_funds`, which Stripe does not list
+  for Australia either. The Renter's own copy of their records
+  (`renterPaymentOutcome`, `packages/core/src/weekly-debits.ts:470-476`)
+  would show the raw code. One overstatement in the claim: if Stripe
+  raises the limit refusal as an error type the app does not treat as a
+  refusal (`stripe-provider.ts:343-348`), the debit would end as "Not
+  sent to Stripe" instead; wrong either way, and the reminder still
+  does not show. How the refusal arrives needs the sandbox.
 - **Test that would catch it.** A table test that every code Stripe
   lists for Australian bank debits has plain words and a "whose
   failure" answer, and that the two limit codes show the reminder and
@@ -580,6 +596,16 @@ Added after reading Stripe's pages (C3):
 | N8 | A failed bond payment (a Renter paying a bond by bank debit) | Slice 4 left it here | Told the same way: the business, and the Renter with their payment link. No second try (the Renter starts a bond payment themselves) |
 | N9 | The direct debit is cancelled by the Renter or their bank | Alert and email | Kept, once per direct debit. Not when the business itself ended it (a replacement, or slice 7's cancel at closing) |
 
+Added after the law was read (C5):
+
+| # | Scenario | Old plan | Refreshed plan |
+| --- | --- | --- | --- |
+| N10 | Week 3 fails, its second try fails, week 4 fails, a one-off debit fails: four emails to one Renter in nine days | One email per failure, no limit | At most 3 failure emails in any 7 days and 10 in any 30 per rental (the regulators' guideline). Past that the Renter's email is held and the business is told |
+| N11 | The follow-up records a failure at 3:30am Perth time | Emailed at once | The Renter's email waits for the first run after 7:30am, and none goes after 9pm |
+| N12 | The Renter's partner sees the phone's notification | Subject "Your payment failed" | Subject "About your payment to [business]"; the detail is inside |
+| N13 | The rental's contract has no late fee | Not said | The email never mentions a fee. Where the contract has one, it says the amount and the day it would apply |
+| D10 | The business presses "Debit what's owing now" | The Renter learns from Stripe's email or their bank | The app emails the Renter at once: the amount and what it is for |
+
 #### What this changes in the plan
 
 - The slice is built as six steps, each its own reviewed change, in
@@ -592,6 +618,245 @@ Added after reading Stripe's pages (C3):
   cap on the whole rental.
 
 
+
+### C5. Law and fairness
+
+Read 13 Dec 2026. "Opened" means the page itself was read that day;
+"unverified" means the official site refused this session and the point
+rests on a search summary or is not confirmed at all. None of this is
+legal advice: it is what the sources say and what has to go to the
+lawyer.
+
+What could be opened: legislation.gov.au (the Acts and regulations
+below), ASIC (the ACCC and ASIC debt collection guideline, RG 96, April
+2021; RG 203), and Stripe's legal pages (C3). What could not: the ACCC,
+the tax office, the privacy and communications regulators, Moneysmart,
+AustLII, the High Court and the payments network (AusPayNet) all
+refused or were not reachable. So the penalty cases, every rule of the
+bank debit scheme itself, and the tax office's view on GST are
+**unverified**.
+
+#### The one that reaches past this slice
+
+**L-01 · High · Being checked by two independent checkers · An ongoing
+weekly rental to a person may be a regulated "consumer lease"**
+
+- **What is wrong.** The legal notes never ask whether a rental made
+  with this app falls under the National Credit Code's consumer-lease
+  rules. Until 12 June 2023 a lease with no end date was outside them.
+  Since then it is outside only if the business is not a company (and
+  two other conditions). Section 171(1A), opened: "This Part does not
+  apply to a consumer lease for an indefinite period unless: (a) the
+  lessor is a constitutional corporation at the time that the lease is
+  entered into; or (b) the lease was entered into in the course of
+  constitutional trade and commerce; or (c) the lease was entered into
+  using postal, telegraphic, telephonic or other like services".
+  ASIC's own guide (RG 203, 2017) still shows the old position.
+- **How it could apply.** A company rents a car week by week with no
+  end date to a person who uses it mainly for private driving. The
+  other tests still have to be met: a natural person; "wholly or
+  predominantly for personal, domestic or household purposes"; and the
+  hire charges "together with any other amount payable" exceeding "the
+  cash price of the goods" (s 170(1)). A fixed period of 4 months or
+  less is out (s 171(1)). A rideshare driver who signs a business-use
+  declaration in the prescribed words is presumed to be out, unless the
+  business should have known the use was mainly private (s 172,
+  regulation 104). How "exceeds the cash price" works for a rental with
+  no end date, and whether a week-by-week rental is "indefinite", the
+  text does not say.
+- **Why it matters here.** If a rental is a regulated consumer lease:
+  the business needs a credit licence, and so may anyone "exercising
+  the rights of a lessor … on behalf of the lessor" (NCCP Act s 6),
+  which could reach AGS; a Renter may give a hardship notice that must
+  be answered in writing within 21 days (s 177B); the **first failed
+  direct debit** needs a notice in a prescribed form within 14 days
+  (s 179C); and enforcement needs a 30-day default notice (s 179D).
+  Slice 6's failure email, second try and late fee would all have to
+  fit those.
+- **Evidence.** National Consumer Credit Protection Act 2009, Schedule
+  1, ss 169 to 172, 177B, 179C, 179D, and s 6 of the Act
+  (legislation.gov.au/C2009A00134/latest/text, compilation of 1 Jul
+  2026, opened 13 Dec 2026); `docs/legal-notes.md` (no mention of
+  consumer leases or the Credit Code).
+- **Fix.** Not a code change. Put the question to the lawyer before any
+  real business uses the app, with the facts: who rents (people or
+  businesses), for what use, for how long, and what a car costs
+  against what a long rental adds up to. The answer decides whether
+  the rental contract needs a business-use declaration, whether the
+  failure notice needs the prescribed form, and whether the late fee
+  can be offered for private rentals at all. Until answered, slice 6's
+  late fee stays off by default and its launch is gated on the answer.
+- **Test that would catch it.** None in code. A line on the launch
+  checklist that cannot be ticked without the lawyer's written answer.
+
+#### Late fees
+
+- **Unfair contract terms (opened, Australian Consumer Law ss 23 to
+  28).** A term of a standard-form consumer or small business contract
+  is void if unfair. Since 9 Nov 2023 it is also a contravention to
+  propose one, or to "apply or rely on, or purport to apply or rely on"
+  one, with penalties for a company of the greater of $100,000,000,
+  three times the benefit, or 30% of turnover (s 224). A term that
+  "penalises, or has the effect of penalising, one party (but not
+  another party) for a breach" is a listed example of a term that may
+  be unfair (s 25(c)), and a term is presumed not reasonably necessary
+  unless the business proves it (s 24(4)). A rental business is nearly
+  always a small business itself, and so is a business Renter, so both
+  kinds of Renter are covered.
+- **The penalty rule (unverified).** The cases could not be opened.
+  From search summaries only: a late fee is not a penalty merely
+  because it is more than the direct cost of the late payment; it is
+  one if it is "out of all proportion" to the business's real interest
+  in being paid on time. No official source gives a safe amount. The
+  ACCC accepted a $25 cap in one undertaking (unverified).
+- **What Stripe's agreement allows (opened).** "The Merchant may charge
+  additional dishonour fees in accordance with your agreement with the
+  Merchant": only what the rental contract provides for.
+- **GST (unverified).** The tax office's rulings could not be opened.
+  From search summaries: a late payment charge can be a financial
+  supply (no GST), a dishonour fee can be no supply at all, and "the
+  description given to the charge by the parties is relevant but not
+  conclusive". A flat fee per missed week is not directly covered. The
+  app's built-in late fee type charges GST by default. For the
+  accountant before 6f is switched on.
+- **What the design does about it.** Off by default. Only where the
+  signed contract carries the late-fee field. One fee per missed rent
+  week, never on anything else. Only where the Renter's bank was the
+  reason (never ours, Stripe's, or the business's limit). Never while a
+  debit or a second try is still to come. Never where less than the fee
+  is owing. Never while debits are paused for an arrangement. The
+  setting's help text says the amount should reflect what a late
+  payment really costs (Stripe's A$2.50 failed-payment fee and the
+  time to chase it) and to check it with an adviser.
+- **Needs a lawyer:** the contract's late-fee wording; whether a fee
+  added week after week ($150 after six missed weeks at $25) stays
+  defensible; whether AGS "applies" a business's unfair term when the
+  app adds the fee automatically (s 23(2C)).
+
+#### Trying a debit again, and debits outside the weekly schedule
+
+- **The bank debit scheme's own rules: unverified.** AusPayNet's
+  procedures could not be opened. No official page seen sets a rule
+  for trying a failed debit again, for a debit of a changing amount on
+  request, or for notice before a single debit.
+- **Stripe's agreement with the Renter (opened, C3)** promises "at
+  least 30 days' notice in writing of any changes to the terms of the
+  drawing arrangements" and says nothing about a second try. Stripe
+  emails the Renter the day before each debit by default.
+- **What the design does about it.** A second try only where Stripe
+  says the direct debit is still good. The Renter is told the day of
+  the second try in the failure email. "Debit what's owing now" emails
+  the Renter what is being taken and for which charges when the
+  business presses it, takes only charges the Renter has already been
+  invoiced or scheduled for, and never a one-off charge without its
+  notice.
+- **Needs a lawyer (and a question to Stripe support):** that the
+  rental contract and the Direct Debit Request together allow a second
+  try on a new day and a debit of money owing outside the weekly
+  schedule, and what notice each needs.
+
+#### Chasing money: the regulators' guideline
+
+The ACCC and ASIC debt collection guideline (RG 96, opened) covers a
+business collecting its own debts. It "does not have legal force", but
+it is how the regulators read the laws against harassment and
+misleading conduct (Australian Consumer Law ss 18, 21, 29, 50, opened).
+What it says that touches this slice, and what the design does:
+
+| The guideline says | The design |
+| --- | --- |
+| Every email or text is a separate "contact"; no exception for automatic ones. "We recommend that you do not contact a debtor more than three times per week, or 10 times per month" per account (s 5) | A new rule: the app sends a Renter at most 3 failure emails in any 7 days and 10 in any 30, per rental. Past that the business is told and the Renter's email is held, and the row says so. Failures recorded the same day go in one email |
+| Contact "at reasonable hours". It gives hours for phone calls only (7:30am to 9pm weekdays, 9am to 9pm weekends, none on national public holidays); none for email (s 4) | Failure emails to Renters are sent only between 7:30am and 9pm in the business's timezone; a failure recorded overnight waits for the morning run |
+| Messages others might see "should be phrased so as to avoid a third party inferring" the debt (s 8) | The subject line says "About your payment to [business]", never "failed" or "overdue". It goes only to the Renter's own address, never a driver or a second contact |
+| Letters must match the records and never claim fees "you are not legally entitled to claim" (ss 12, 19) | The email shows this debit's amount, read from the ledger under the rental's lock at that moment. It mentions a late fee only when this rental's signed contract has one |
+| Avoid "an unwarranted sense of urgency" (s 12) | Plain facts: what was not paid, when it will be tried again, how to pay instead, who to contact |
+| If the debt is disputed, "all collection activity should be suspended" on the disputed part (ss 11, 13) | A charge whose debit the bank took back is never debited again or charged a fee by the app. The business can pause debits for a rental, which also stops the emails and fees |
+| While a payment arrangement is kept, do not contact the debtor (s 15) | While debits are paused: no second try, no failure email, no late fee |
+| Keep "records of all correspondence sent" and all payments (s 10) | Every notice has a row: which debit, who it went to, when, and which wording version. Never the address or the text |
+
+Needs a lawyer: whether a plain "your debit was not paid" notice
+counts toward the three a week; state laws on collection (Victoria and
+South Australia have their own; not opened).
+
+#### Hardship
+
+No general duty to offer hardship terms was found outside credit law
+(opened: the consumer law sections above; RG 96 "encourages"
+arrangements). If L-01 applies, there is a formal one. Either way the
+design gives the business the tools: pause debits for a rental (built),
+which stops second tries, emails and late fees, and a line in the
+Operator help text that says so.
+
+#### Spam Act (opened)
+
+A message of "no more than factual information" with the sender's name
+and contact details is exempt from the consent and unsubscribe rules
+but must still "clearly and accurately identify the individual or
+organisation who authorised the sending" and how to contact them,
+valid for 30 days (s 17, Schedule 1). What a link in the message leads
+to counts too (s 6(1)(c)). So: the failure emails carry facts only,
+name the business with its contact details, and link only to the
+Renter's own payment page, which carries no promotion. The shared
+email layout already has no product promotion or marketing link
+(`packages/email/src/templates/email-layout.tsx`). The regulator's own
+guidance could not be opened (unverified).
+
+#### Privacy (opened, Privacy Act 1988)
+
+- The Owing list is personal information about Renters: the business's
+  Users only, AGS admin none (rule 5), nothing in logs (rule 7).
+- The bank's reason for a failure is never sent to the Renter by email
+  and never leaves the business's screens.
+- **Credit reporting.** A business that hires out goods for 7 days or
+  more without a deposit equal to their value can be a "credit
+  provider" even when small (s 6G(3)), and telling a credit reporting
+  body about a default needs membership of a dispute scheme, written
+  notice and 14 days (s 21D). The app reports nothing to anyone and
+  this slice adds no export built for that. Needs a lawyer: whether
+  rent paid weekly in advance makes the business a credit provider at
+  all.
+- Stripe's agreement tells the Renter their information goes to the
+  United States (C3); Stripe is already in the overseas table of the
+  legal notes.
+
+#### Record keeping (opened)
+
+Companies: 7 years after the transactions are completed (Corporations
+Act s 286). Tax and GST: 5 years (ITAA 1936 s 262A; Taxation
+Administration Act Schedule 1 s 382-5). Stripe's terms: each Direct
+Debit Request for 7 years (C3). So notice rows, second-try rows and
+late fees are kept with the ledger for 7 years, not the "at least 5"
+the old plan said.
+
+#### For the lawyer, in order
+
+1. Is a rental made with the app ever a regulated consumer lease, and
+   if so what must the contract, the failure notice and the app do
+   (L-01)?
+2. The late-fee wording for the contract template, the amount's
+   fairness, fees adding up week after week, and AGS's own exposure
+   when the app applies the fee.
+3. A second try and "Debit what's owing now" under the Direct Debit
+   Request, with the notice each needs; the 3-day notice for one-off
+   charges already on the list (CL:319).
+4. GST on a late fee (with the accountant).
+5. Whether the failure notice counts as a collection "contact", and
+   the state collection laws.
+6. Whether a rental business is a "credit provider" under the Privacy
+   Act.
+
+Sources opened 13 Dec 2026: Competition and Consumer Act 2010 Schedule
+2 (legislation.gov.au/C2004A00109/latest/text); National Consumer
+Credit Protection Act 2009 and Regulations 2010
+(legislation.gov.au/C2009A00134/latest/text,
+legislation.gov.au/F2010L00631/latest/text); Spam Act 2003 and Spam
+Regulations 2021 (legislation.gov.au/C2004A01214/latest/text);
+Privacy Act 1988 (legislation.gov.au/C2004A03712/latest/text);
+Corporations Act 2001 s 286; ITAA 1936 s 262A; Taxation Administration
+Act 1953 Schedule 1; RG 96
+(download.asic.gov.au/media/hw4nf11g/rg96-published-13-april-2021.pdf);
+RG 203
+(download.asic.gov.au/media/z15jyjsx/rg203-published-12-october-2017-20250508.pdf).
 
 ### C6. Slices 7 and 8 checked against it
 
