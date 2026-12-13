@@ -19,3 +19,7 @@ export function textHref(phone: string): string {
 export function emailHref(email: string): string {
   return `mailto:${email}`;
 }
+
+/** A "Call" or "Text" link beside a phone number: bold teal, tall enough to tap (rules 24 and 34). */
+export const CONTACT_LINK_CLASSES =
+  "text-teal hover:text-primary inline-flex min-h-11 items-center px-2 text-sm font-bold";

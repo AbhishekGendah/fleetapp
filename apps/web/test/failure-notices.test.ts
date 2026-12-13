@@ -1,4 +1,8 @@
-import { FAILURE_NOTICE_WORDING_VERSION, type NoticeReader } from "@fleetapp/core";
+import {
+  DEBIT_CANCELLED_CODE,
+  FAILURE_NOTICE_WORDING_VERSION,
+  type NoticeReader,
+} from "@fleetapp/core";
 import {
   activityLog,
   debitFailureNotices,
@@ -20,6 +24,7 @@ import type { ActingUser } from "../src/lib/acting-user";
 import { setDebitsPaused } from "../src/lib/debits/debit-pause";
 import { debitsForOperator } from "../src/lib/debits/debit-run";
 import { recordPayment } from "../src/lib/ledger/ledger-records";
+import { loadRenterTold } from "../src/lib/notices/renter-told";
 import type { NoticeDependencies } from "../src/lib/notices/notice-business";
 import { runFailureNotices, sendNoticesForOperator } from "../src/lib/notices/send-failure-notices";
 import { handlePaymentEvent, type PaymentDependencies } from "../src/lib/payments/payment-accounts";
@@ -293,6 +298,30 @@ describe("telling people of a payment not paid", () => {
       }
     });
 
+    it("fails a debit cancelled in the business's Stripe account at once, with its own reason, for the business alone", async () => {
+      const owner = await newBusiness();
+      const made = await debitOnItsWay(owner, emailOf("cancelled"));
+      const cancelledAt = new Date(Date.now() - 60_000);
+
+      await deliver(
+        stripe.cancelDebit(made.debit.stripePaymentIntentId!, { occurredAt: cancelledAt }),
+      );
+
+      const [debit] = await withTenant(web.db, owner.operatorId, (tx) =>
+        tx.select().from(payments).where(eq(payments.id, made.debit.id)),
+      );
+      expect(debit).toMatchObject({
+        status: "failed",
+        failureCode: DEBIT_CANCELLED_CODE,
+        // Nobody's bank reported anything: never read as the Renter's bank refusing it.
+        failureSource: null,
+        stripeOutcomeAt: cancelledAt,
+      });
+      expect(statesOf(await failureNoticesOf(owner, made.rentalId))).toEqual({
+        business: "waiting",
+      });
+    });
+
     it("logs each notice as the system's, with no address or wording", async () => {
       const owner = await newBusiness();
       const email = emailOf("logged");
@@ -442,6 +471,43 @@ describe("telling people of a payment not paid", () => {
       expect(
         sent.filter((message) => message.subject.startsWith(RENTER_SUBJECT_START)),
       ).toHaveLength(1);
+    });
+  });
+
+  describe("what the rental's page says the Renter was told", () => {
+    it("follows the Renter's notice, gives their phone, and is read by their own business only", async () => {
+      const owner = await newBusiness();
+      const other = await newBusiness();
+      const { rentalId, renterId, debit } = await failedDebit(owner, emailOf("told"));
+      const rental = { id: rentalId, renterId };
+
+      const before = await loadRenterTold(web.db, owner.operatorId, rental);
+      expect(before.byPayment.get(debit.id)).toEqual({ state: "waiting", sentAt: null });
+      expect(before.directDebitEnd).toBeNull();
+      expect(before.phone).toBe("0412 345 678");
+
+      const sentAt = nextPerth(12);
+      await sendAt(sentAt, owner);
+      const after = await loadRenterTold(web.db, owner.operatorId, rental);
+      expect(after.byPayment.get(debit.id)).toEqual({ state: "sent", sentAt });
+
+      const seenByOther = await loadRenterTold(web.db, other.operatorId, rental);
+      expect(seenByOther).toEqual({ byPayment: new Map(), directDebitEnd: null, phone: null });
+    });
+
+    it("has nothing for a failure the Renter is not told of, and the latest end of their direct debit", async () => {
+      const owner = await newBusiness();
+      const { rentalId, renterId, debit } = await failedDebit(
+        owner,
+        emailOf("not-told"),
+        OVER_LIMIT,
+      );
+      await endDirectDebit(owner, renterId);
+
+      const told = await loadRenterTold(web.db, owner.operatorId, { id: rentalId, renterId });
+
+      expect(told.byPayment.has(debit.id)).toBe(false);
+      expect(told.directDebitEnd).toEqual({ state: "waiting", sentAt: null });
     });
   });
 

@@ -16,7 +16,12 @@ import { appDb } from "../../../lib/app-db";
 import { carPath } from "../../../lib/paths";
 import type { RentalClock } from "../../../lib/rentals/rental-records";
 import type { SignedInUser } from "../../../lib/require-user";
-import { callHref, emailHref, textHref } from "../../../lib/renters/contact-links";
+import {
+  callHref,
+  CONTACT_LINK_CLASSES,
+  emailHref,
+  textHref,
+} from "../../../lib/renters/contact-links";
 import { listLicenceScans } from "../../../lib/renters/licence-scans";
 import { licenceIssuedInText } from "../../../lib/renters/licence-text";
 import { listNotes } from "../../../lib/renters/notes";
@@ -31,9 +36,6 @@ import { CarsDrivenCard, DrivesForCard } from "./driver-cards";
 import { SharedContactNote, StillNeededCard } from "./renter-alerts";
 import type { RenterPageData } from "./renter-page-data";
 import { RENTER_TAB_LINKS } from "./renter-tabs";
-
-const CONTACT_LINK_CLASSES =
-  "text-teal hover:text-primary inline-flex min-h-11 items-center px-2 text-sm font-bold";
 
 /** What a Renter owes in large type, and how many days late when overdue. */
 export function OwingLine({ data }: { data: Pick<RenterPageData, "ledger" | "overdue"> }) {

@@ -1,7 +1,9 @@
 import {
+  BOND_NEXT_STEP_TEXT,
   DEBIT_LEFT_OUT_REASON_LABELS,
   debitFailureText,
   debitListTitle,
+  debitNextStepText,
   debitPlanLabelOn,
   DIRECT_DEBIT_STATE_LABELS,
   formatCents,
@@ -10,7 +12,9 @@ import {
   PAYMENT_STATUS_LABELS,
   STRIPE_DISCONNECTED_CODE,
   BOND_PAYMENT_DISCONNECTED_TEXT,
+  NEW_DIRECT_DEBIT_TEXT,
   renterFirstName,
+  renterToldText,
   type DirectDebitState,
 } from "@fleetapp/core";
 import { ActionButton } from "@fleetapp/ui/action-button";
@@ -36,6 +40,7 @@ import {
   type LeftOutPartRow,
   type RentalDebitState,
 } from "../../../lib/debits/rental-debits";
+import { loadRenterTold, type RenterTold } from "../../../lib/notices/renter-told";
 import { appPaymentsLinkDependencies } from "../../../lib/payments/app-payments-links";
 import { loadPaymentsLink } from "../../../lib/payments/payments-links";
 import { isStripeOfferedToRenters } from "../../../lib/payments/renter-checkout";
@@ -45,6 +50,7 @@ import {
 } from "../../../lib/payments/renter-payment-records";
 import { PAYMENT_SETTINGS_PATH } from "../../../lib/paths";
 import type { RentalDetail } from "../../../lib/rentals/rental-queries";
+import { callHref, CONTACT_LINK_CLASSES } from "../../../lib/renters/contact-links";
 import type { RentalClock } from "../../../lib/rentals/rental-records";
 import { NoBusinessEmailWarning } from "../../../components/no-business-email-warning";
 import type { SignedInUser } from "../../../lib/require-user";
@@ -89,9 +95,25 @@ function NotOfferedCard(props: { isSiteReady: boolean; heading: string }) {
   );
 }
 
-/** What Stripe has recorded for the rental: the Renter's direct debit and each payment. */
-function PaymentRecords(props: { payments: RentalPayments; timeZone: string }) {
-  const { payments, timeZone } = props;
+/** A payment that failed while Stripe was connected: one whose Renter can be told and can pay again. */
+function isFailedForGood(payment: { status: string; failureCode: string | null }): boolean {
+  return payment.status === "failed" && payment.failureCode !== STRIPE_DISCONNECTED_CODE;
+}
+
+/** The business's clock, for wording a day ("Sat 12 Dec"). */
+interface ToldClock {
+  timeZone: string;
+  today: string;
+}
+
+/**
+ * What Stripe has recorded for the rental: the Renter's direct debit and
+ * each payment. Where the direct debit ended or a bond payment failed:
+ * what to do next, and whether the Renter has been told.
+ */
+function PaymentRecords(props: { payments: RentalPayments; told: RenterTold; clock: ToldClock }) {
+  const { payments, told, clock } = props;
+  const { timeZone } = clock;
   return (
     <>
       <p className="flex flex-wrap items-center gap-2 text-sm">
@@ -100,6 +122,12 @@ function PaymentRecords(props: { payments: RentalPayments; timeZone: string }) {
           {DIRECT_DEBIT_STATE_LABELS[payments.directDebit]}
         </Badge>
       </p>
+      {payments.directDebit === "cancelled" ? (
+        <ul className="text-muted-foreground flex flex-col gap-1 text-sm">
+          <li>{NEW_DIRECT_DEBIT_TEXT}</li>
+          <li>{renterToldText(told.directDebitEnd, clock)}</li>
+        </ul>
+      ) : null}
       {payments.payments.length > 0 ? (
         <RecordList label="Payments through Stripe">
           {payments.payments.map((payment) => (
@@ -120,6 +148,12 @@ function PaymentRecords(props: { payments: RentalPayments; timeZone: string }) {
                       {payment.isDisputed ? "Disputed by the Renter's bank: " : "Refunded: "}
                       {formatCents(payment.takenBackCents)}
                     </span>
+                  ) : null}
+                  {isFailedForGood(payment) ? (
+                    <>
+                      <span>{BOND_NEXT_STEP_TEXT}</span>
+                      <span>{renterToldText(told.byPayment.get(payment.id) ?? null, clock)}</span>
+                    </>
                   ) : null}
                 </>
               }
@@ -180,7 +214,10 @@ function LeftOutPart({ part, timeZone }: { part: LeftOutPartRow; timeZone: strin
   );
 }
 
-function DebitRecord({ debit, timeZone }: { debit: RentalDebitRow; timeZone: string }) {
+/** A debit asked of the Renter's bank. One that failed says why, what happens next and whether the Renter was told. */
+function DebitRecord(props: { debit: RentalDebitRow; told: RenterTold; clock: ToldClock }) {
+  const { debit, told, clock } = props;
+  const { timeZone } = clock;
   return (
     <RecordItem
       title={debitListTitle(debit, timeZone)}
@@ -191,7 +228,12 @@ function DebitRecord({ debit, timeZone }: { debit: RentalDebitRow; timeZone: str
           <span>Asked for {formatDateTimeInTimeZone(debit.requestedAt, timeZone)}</span>
           {debit.feeCents !== null ? <span>Stripe fee {formatCents(debit.feeCents)}</span> : null}
           {debit.status === "failed" ? (
-            <span>{debitFailureText(debit.failureCode, debit.failureSource)}</span>
+            <>
+              <span>{debitFailureText(debit.failureCode, debit.failureSource)}</span>
+              {/* The second try (step 6c) will give its day here; until then there is none. */}
+              <span>{debitNextStepText(debit.failureCode, null, clock.today)}</span>
+              <span>{renterToldText(told.byPayment.get(debit.id) ?? null, clock)}</span>
+            </>
           ) : null}
         </>
       }
@@ -204,7 +246,7 @@ function DebitRecord({ debit, timeZone }: { debit: RentalDebitRow; timeZone: str
  * it left out, newest first, after the one-off charges still waiting for
  * theirs.
  */
-function DebitRecords(props: { state: RentalDebitState; timeZone: string }) {
+function DebitRecords(props: { state: RentalDebitState; told: RenterTold; clock: ToldClock }) {
   const { debits, leftOut } = props.state;
   const waiting = props.state.plans.filter(isWaitingForDebit);
   if (debits.length === 0 && waiting.length === 0 && leftOut.length === 0) {
@@ -213,11 +255,11 @@ function DebitRecords(props: { state: RentalDebitState; timeZone: string }) {
   const records = [
     ...debits.map((debit) => ({
       at: debit.requestedAt,
-      item: <DebitRecord key={debit.id} debit={debit} timeZone={props.timeZone} />,
+      item: <DebitRecord key={debit.id} debit={debit} told={props.told} clock={props.clock} />,
     })),
     ...leftOut.map((part) => ({
       at: part.leftOutAt,
-      item: <LeftOutPart key={part.id} part={part} timeZone={props.timeZone} />,
+      item: <LeftOutPart key={part.id} part={part} timeZone={props.clock.timeZone} />,
     })),
   ].sort((first, second) => second.at.getTime() - first.at.getTime());
   return (
@@ -296,6 +338,19 @@ async function PaymentsLinkActions(props: { rentalId: string; user: SignedInUser
 }
 
 /**
+ * Whether the page gives the Renter's phone to call: a debit or bond payment
+ * failed, or their direct debit ended (SMS waits for a provider, so a call
+ * is the business's quick way to reach them).
+ */
+function isRenterToCall(payments: RentalPayments, debits: RentalDebitState): boolean {
+  return (
+    payments.directDebit === "cancelled" ||
+    payments.payments.some((payment) => payment.status === "failed") ||
+    debits.debits.some((debit) => debit.status === "failed")
+  );
+}
+
+/**
  * The Renter's direct debit and the bond paid through Stripe, and the link
  * that gets them done: emailed, or shown as a code to scan on the spot.
  * The Renter always types their own details, on Stripe's page. What Stripe
@@ -311,16 +366,19 @@ export async function PaymentsCard(props: {
   const { rental, user, clock } = props;
   const isOpen = BOND_OPEN_STATUSES.has(rental.status);
   const deps = appPaymentsLinkDependencies(user.operatorTimezone);
-  const [isOffered, payments, debits] = await Promise.all([
+  const [isOffered, payments, told, debits] = await Promise.all([
     isStripeOfferedToRenters(deps, user.operatorId),
     loadRentalPayments(appDb, user.operatorId, rental),
+    loadRenterTold(appDb, user.operatorId, rental),
     loadRentalDebitState(appDb, user.operatorId, rental, {
       now: clock.now,
       timeZone: user.operatorTimezone,
     }),
   ]);
   // "How Jamie pays": direct debit and the bond, by Stripe.
-  const heading = `How ${renterFirstName(rental.renterFullName, rental.renterPreferredName)} pays`;
+  const firstName = renterFirstName(rental.renterFullName, rental.renterPreferredName);
+  const heading = `How ${firstName} pays`;
+  const toldClock = { timeZone: user.operatorTimezone, today: debits.notice.today };
   const hasRecords =
     payments.payments.length > 0 ||
     debits.debits.length > 0 ||
@@ -353,8 +411,16 @@ export async function PaymentsCard(props: {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <PaymentRecords payments={payments} timeZone={user.operatorTimezone} />
-        <DebitRecords state={debits} timeZone={user.operatorTimezone} />
+        <PaymentRecords payments={payments} told={told} clock={toldClock} />
+        <DebitRecords state={debits} told={told} clock={toldClock} />
+        {told.phone && isRenterToCall(payments, debits) ? (
+          <p className="flex flex-wrap items-center gap-x-2 text-sm">
+            {firstName}&apos;s phone: {told.phone}
+            <a href={callHref(told.phone)} className={CONTACT_LINK_CLASSES}>
+              Call
+            </a>
+          </p>
+        ) : null}
         {rental.status === "active" && rental.isLongTerm && payments.directDebit === "active" ? (
           <DebitPauseActions rentalId={rental.id} state={debits} />
         ) : null}
