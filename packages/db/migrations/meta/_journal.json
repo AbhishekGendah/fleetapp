@@ -512,6 +512,13 @@
       "when": 1797145352335,
       "tag": "0072_debit_tries_and_failure_facts",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797164869668,
+      "tag": "0073_failure_notices",
+      "breakpoints": true
     }
   ]
 }

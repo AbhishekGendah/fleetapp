@@ -99,6 +99,10 @@ export const ACTIVITY_ENTITY_TYPES = {
   debitPlan: "debit_plan",
   /** The Renter as a customer on the business's own Stripe account (review KL-7). */
   stripeCustomer: "stripe_customer",
+  /** A failed payment to tell the business or the Renter about (slice 6 step 6b). Never the address or the text. */
+  failureNotice: "failure_notice",
+  /** A direct debit the Renter or their bank ended, to tell the business or the Renter about. */
+  mandateEndNotice: "mandate_end_notice",
 } as const;
 
 /** What happened to it. No free text at call sites. */
