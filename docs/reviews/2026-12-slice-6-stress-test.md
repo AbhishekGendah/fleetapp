@@ -13,7 +13,7 @@ To be written when the steps below are done.
 - [x] C1. Is the plan still true? (names, rules and numbers checked against the code)
 - [ ] C2. Fold in the two money reviews and everything left "for slice 6"
 - [ ] C3. Failure reasons, from Stripe's own documentation
-- [ ] C4. The design, attacked (with numbers)
+- [x] C4. The design, attacked (with numbers)
 - [ ] C5. Law and fairness
 - [ ] C6. Slices 7 and 8 checked against it
 - [x] C7. The holiday library decision
@@ -286,4 +286,105 @@ This replaces decision 1 of the old plan (which asked Abhi to accept a
 data licence). It is put to him in C9 as a recommendation. The outline
 in docs/plans/phase-4.md and design 06 say "3 business days ... the
 Operator's state public holidays"; both are corrected with the plan.
+
+### C4. The design, attacked
+
+Each part of the old plan was walked through with real amounts against
+the code as it is. "Hole" means the old plan would have done the wrong
+thing or could not be built; the answer beside it is what the refreshed
+plan does. Rent is $350 a week unless said. "The list" is what "Record
+a payment" and Overdue show.
+
+#### The second try (the old plan's "retry")
+
+| # | Scenario | Old plan | Refreshed plan |
+| --- | --- | --- | --- |
+| R1 | Week 3's $350 debit bounces Monday. The Renter pays $100 cash on Tuesday, ticked for week 3. Second try Thursday | "Capped at what is owing less what is pending": by the whole balance, not by the week | Sized by the shared rule for that week: the list shows $250 on week 3, so $250 is taken. Paid in full: nothing is taken and the try is recorded as "nothing owing". Cash with nothing ticked that the list counts against an older week leaves week 3 at $350, and $350 is taken: it matches what the business is shown |
+| R2 | The database, as it stands | Hole: a second part row for the same week is a unique-rule error the debit run does not catch, so that rental's whole night fails; ten readers would count the week as two parts | Step 6a: a part can have numbered tries, one live at a time; "parts dealt with" counts parts, not rows; proved on a filled database before anything uses it |
+| R3 | A one-off charge ("Debit on 3 Dec", $180) bounces on 5 Dec; second try three working days later, 10 Dec | Hole: the database refuses a one-off part more than 7 days after its notice date | The failure email to the Renter states the new day and is recorded as a fresh notice for that charge; the second try needs that notice. No email sent (no address, or the send failed for 3 days): no automatic second try for that charge; the business is told |
+| R4 | The second try for week 3 lands on day 8 to 12 of the week | Hole: only weeks begun in the last 7 days are debited | The 7-day rule is for first tries (no surprise catch-up). A second try was announced to the Renter with its day, so it is exempt, for 7 days after its day; then it lapses |
+| R5 | Week 3 bounces; the car is returned the next day | Hole: the night does not visit a rental that is back | The night also visits rentals with a second try due, while the rental is out or back (not closed, not cancelled) and the direct debit is active |
+| R6 | Week 3's second try (Thursday) and week 4's first debit (Wednesday) | Not considered | Two separate debits a day apart, $700 in all, each for its own week. Kept separate on purpose: one can clear when both cannot. The failure email names the day, so the Renter knows a debit is coming. The cap still holds: all debits together never exceed what is owing less what is on its way |
+| R7 | Week 3 bounces, the second try clears | Hole: "a debit failed" stays set on the week for good, so a later $50 correction to week 3 is "overdue at once" | "Failed" is read from the part's latest try. Cleared: not failed |
+| R8 | The first debit was ours ("not sent"), then it is sent again and bounces at the bank | One retry in all, so the Renter's bank is never tried twice | Two separate allowances: one re-send of a debit that was never sent (the next night, while the week is inside its 7 days), and one second try after the Renter's bank refuses. At most three tries on a part, never two for the same reason |
+| R9 | A debit recorded but dropped unsent because the list fell below it ($80 toll, list now $30) | Nothing: the $30 is never debited (found 13 Dec) | It is a failure of ours, so the re-send allowance applies: the next night's try is sized afresh and takes $30 |
+| R10 | The business's Stripe weekly limit is reached (Stripe's default is $10,000 a week across all bank debits: 29 rentals at $350) and Stripe refuses the 29th | "Over the limit" listed as not retried, but recorded like a bank failure, so the Renter would be emailed and could be charged a late fee | Step 6a keeps "refused by Stripe" apart from "the bank did not pay". Refused: the business is told at once and what to do; no Renter email, no late fee, no automatic second try (the limit will not have moved). "Debit what's owing now" once Stripe raises it |
+| R11 | Direct debit replaced by a new bank account between the bounce and the second try | Uses the active one | Kept. Direct debit cancelled: no second try; the business is told why |
+| R12 | Debits paused for a payment arrangement on the second try's day | "Not made later" | Not made while paused. Resumed within 7 days of the day: made (the business turned debits back on). After that it has lapsed |
+| R13 | Stripe says "failed", we try again, then Stripe says the first one was paid after all | Not considered | Stripe's pages do not describe this for bank debits (C3). If it ever happens both are recorded (today's alert to AGS stays, and "record this payment" puts the money on the ledger as credit to refund). Before a re-send of a "not sent" debit, Stripe is asked once more whether it has it |
+| R14 | Week 3 was debited with a $50 cleaning charge "with the next weekly debit", and the $400 debit bounces | One retry of "the failed debit's amount" | One second try carrying a try for each part, each sized afresh; the cleaning charge's part only with its fresh notice (R3), otherwise rent alone |
+| R15 | Part 2 of a 4-part split bounces | Not considered | Part 2 gets its second try; parts 3 and 4 carry on with their weeks. Money on its way still never shortens a part |
+| R16 | Week 3 cleared; the rent job later adds a $50 correction to week 3 | Not considered: nothing ever collects the $50 | Shown on the Owing list as "Not being collected"; "Debit what's owing now" can take it as a new try on week 3. So two cleared debits for one week become possible, which is why 6a gives the money reader a fixed order first (CL:426, CL:434) |
+| R17 | When is the second try's day? | "The failure's day (Stripe's time)" | Stripe's time of the failure is not kept. The day we recorded the failure, in the business's timezone, plus the rental's working days. Honest name in the code and on screen ("on or after") |
+
+#### Debit what's owing now
+
+| # | Scenario | Old plan | Refreshed plan |
+| --- | --- | --- | --- |
+| D1 | The business types $400 with weeks 2 and 3 owing | Hole: a debit with no parts. Overdue would still show both weeks late while it is on its way, and when it cleared the money would pay the oldest charge, not what was meant | The same tick list as "Record a payment": the business ticks what the debit is for; it carries a part for each ticked charge, oldest ticked first, sized by the shared rule |
+| D2 | Week 3 already has $350 on its way | "Owing less pending" in total | The line shows "$350 on its way" and cannot be ticked |
+| D3 | Two phones press at once for week 3 | "A database rule allows one pending owing-now debit per rental": cannot be built as written, and would also stop a second, different week | One live try per part. The second press finds week 3's try already there: "A debit for this is already on its way". A different week on the second phone is fine |
+| D4 | A one-off charge with no notice, or before its day | Recommended to cap it out | Not offered: it shows "Give notice first". With a current notice whose day has come: can be ticked |
+| D5 | Week 1 (never debited automatically), or a week skipped by a pause | Covered by amount | Can be ticked: its first try |
+| D6 | Debits are paused, the business is suspended, the direct debit is not active, the rental is closed | Refused | Refused, each with its own plain reason |
+| D7 | It bounces | Never retried automatically | Kept. The business and the Renter are told as for any bank failure |
+| D8 | A charge whose debit the bank took back (lost dispute) | Not considered | Never offered: the shared rule gives it no room (the Renter disputed it). Collected by hand |
+| D9 | Does the Renter get warning? | Not considered | Stripe emails the customer when each debit is made (C3). Whether a debit outside the weekly schedule needs notice in advance is put to Abhi in C9 with what the Direct Debit Request says (C5) |
+
+#### The late fee
+
+| # | Scenario | Old plan | Refreshed plan |
+| --- | --- | --- | --- |
+| F1 | Grace is 2 days. Week 3 is charged Monday, its debit bounces Wednesday, the second try is due the next Monday | Fee on Thursday, with a second try still to come | No fee while a debit for the week is on its way or a second try is still to come. If the second try clears: no fee (put to Abhi in C9) |
+| F2 | The week is unpaid because we never sent the debit, Stripe refused it, or Stripe was disconnected | A fee | Never. The fee needs the Renter to be the one who did not pay |
+| F3 | The Renter pays cash on day 3 of a 2-day grace | A fee | A fee: the week was late. Dated the day it is added |
+| F4 | The Renter paid on day 2, the business enters it on day 4, dated day 2 | A fee stays | Recording a payment dated inside the grace days for a week that has a fee asks "Reverse the $25 late fee?" (yes by default). The same when a debit's payment is dated before the fee (A-04, fixed first) |
+| F5 | $0.40 is left on week 3 (under Stripe's 50c minimum) | A $25 fee | No fee when less than the fee itself is owing on the week |
+| F6 | A $25 fee is added; the car comes back early and week 3 is credited $200 | Fee stays | Fee stays: $150 was late. Reversing week 3 altogether offers to reverse its fee |
+| F7 | Six weeks unpaid | Six fees | Six fees ($150), one per missed week as approved, each needing its own missed week. Flagged for the lawyer: a fee far above the real cost of a late payment may not be enforceable (C5) |
+| F8 | The fee line itself is unpaid | Not said | Never attracts a fee: rent weeks only |
+| F9 | Debits paused for an arrangement | Not said | No fee for a week that falls late while paused |
+| F10 | The week is late only because the bank took a paid debit back | Not said | Put to Abhi in C9 with the lawyer's note; recommendation: no fee |
+| F11 | Who adds the fee? | "The daily rent run", through a function that needs a signed-in User | A system-added charge (actor "system" in the activity log), decided under the rental's lock, once per rent week by a unique rule |
+| F12 | Older rentals | "Read off" | Off unless the rental's own copy of the settings has the fee on **and** its signed contract's template has the late-fee field. Turning it on changes new rentals only |
+| F13 | A rental without weekly rent in advance | Not said | No late fee: "a missed rent week" has no meaning there |
+| F14 | A business Renter | Not said | The same rule; the fee's invoice goes to the business Renter's contact, never to a driver |
+| F15 | GST | The type's treatment | Kept; the accountant confirms how a late fee is treated (C5) |
+
+#### The Owing list
+
+| # | Scenario | Old plan | Refreshed plan |
+| --- | --- | --- | --- |
+| O1 | How late is "late"? | A new function with its own bands | The same per-charge list Overdue reads (`lateCharges`), so the two can never disagree. Bands from days late in the business's own calendar days: not yet late; 1 to 7; 8 to 14; 15 to 30; over 30. Tested at 7/8, 14/15 and 30/31, in Perth and Sydney and across a daylight-saving change |
+| O2 | A debit on its way; a debit booked for a day to come | "Pending covers the oldest first" (wrong) | Each counts against its own charges and is shown apart ("On its way", "Booked"), never as late |
+| O3 | A Renter owing $700 on one rental and $120 in credit on another | One row | One row for the Renter, each rental under it. Credit on one rental is not set against another (moving credit between rentals is not built); the credit is shown as a note |
+| O4 | Money nothing will collect by itself | Not said | Every owing charge says how it will be collected. "Not being collected" is the list's most useful line |
+| O5 | 500 Renters, two years of weeks (about 150,000 ledger lines) | "Adds up every ledger line on each visit … fine for v1" | Find the rentals with a balance above zero by one database sum, then read only those in full. Measured in the database tests at 500 Renters with a time limit that fails the build; reads never name rows one by one (the 65,000 limit) |
+| O6 | A page or a column? | A new page in the navigation | The Renters list already shows Owing and an Overdue badge. The new page is the collection worklist (bands, how each will be collected, last payment), reached from Home's "Owing" count and from Renters, with no seventh navigation item. A mockup is made and shown first (rule 34) |
+| O7 | A closed rental still owing; a bond never confirmed after a Stripe disconnect | Listed / not said | Both listed, the second as "To check" |
+
+#### Telling people
+
+| # | Scenario | Old plan | Refreshed plan |
+| --- | --- | --- | --- |
+| N1 | Stripe's "failed" message arrives twice, or the follow-up reads the same failure | A notice row "made before sending" | The notice rows are written in the same step that records the failure, with the rental locked; a unique rule per debit and reader means a second message adds nothing |
+| N2 | The email cannot be sent | Retried by the debit run for 3 days | Retried by the follow-up (six times a day) for 3 days; then the dashboard is the record and the row says so |
+| N3 | Which failures tell the Renter? | Any but "not sent" | Only a failure at the Renter's bank. Never ours, Stripe's refusal, the business's limit, a disconnect or "needs checking" |
+| N4 | What does the Renter's email say? | The amount, "their bank did not pay it" | The debit's amount and what it was for; that the bank did not pay it (never the bank's reason); the day of the second try, or that there will be none; how to pay instead; the business's name and contact. Never a total "you owe" figure and never the word overdue: only facts about this debit |
+| N5 | Where does the business's email go? | Not said | The business's own email from Business details; if empty, the User's sign-in email |
+| N6 | A business Renter | Not said | Its contact's email, as invoices are; never a driver |
+| N7 | Email at all? | Assumed | Only the test inbox exists today (Postmark is a launch item). Everything is built and tested against it; real sending is a launch gate, as for every other email |
+| N8 | A failed bond payment (a Renter paying a bond by bank debit) | Slice 4 left it here | Told the same way: the business, and the Renter with their payment link. No second try (the Renter starts a bond payment themselves) |
+| N9 | The direct debit is cancelled by the Renter or their bank | Alert and email | Kept, once per direct debit. Not when the business itself ended it (a replacement, or slice 7's cancel at closing) |
+
+#### What this changes in the plan
+
+- The slice is built as six steps, each its own reviewed change, in
+  this order: 6a foundations (no screen changes), 6b telling people,
+  6c the second try, 6d "Debit what's owing now", 6e the Owing list,
+  6f the late fee.
+- "Debit what's owing now" names its charges; there is no amount-only
+  debit anywhere in the app.
+- One rule sizes every debit: the shared room for each charge, and the
+  cap on the whole rental.
 
