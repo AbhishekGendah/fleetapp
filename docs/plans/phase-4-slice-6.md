@@ -1,7 +1,9 @@
 # Phase 4 slice 6: failed payments and money owing
 
-Status: **approved by Abhi 13 Dec 2026. Step 6a is built (13 Dec 2026,
-"What 6a built" below); 6b is next, once 6a is live on the dev site.**
+Status: **approved by Abhi 13 Dec 2026. Step 6a is built and live on
+the dev site (13 Dec 2026, "What 6a built" below). Step 6b part 1,
+telling people, is built ("What 6b built, part 1" below); part 2, its
+three leftovers, is next.**
 It replaces the draft of 5 Nov 2026.
 
 Workings and evidence for everything here:
@@ -283,6 +285,167 @@ not real; the rest are in docs/launch-checklist.md ("Slice 6 step 6a").
   past 50.
 - A charge whose debit the bank took back reads "Taken back by the
   bank", not "Already paid".
+
+#### What 6b built, part 1: telling people (13 Dec 2026)
+
+Migration `0073_failure_notices`. Step 6b is built in two parts, each
+reviewed by itself. This part is "telling people". Part 2 (migration
+0074) is the three leftovers under "Also in this step": "Record this
+payment" from a closed debit, the "Checked" tick and paging on Payments
+to check, and "Taken back by the bank".
+
+The choices made while building, each the cautious one:
+
+- **A notice is written with the failure, never later.** One row per
+  failed payment, reader (the business, the Renter) and reason, in the
+  same database step that records the failure as final, with the rental
+  locked. The reason is part of it because one debit can fail twice: a
+  debit we marked "not sent" that Stripe had after all and the bank
+  then bounced is news again, and its first notice, if still waiting,
+  is withdrawn. A debit that is only "not sent for now" (it will be looked up
+  again) writes none until it is final. The Renter's row is written
+  only where the table above says the Renter's bank was the reason. A
+  bond payment gets one only when it was a bank debit that failed. A
+  direct debit that ended gets one only when it went from working to
+  ended while the Renter has a car out; never for one replaced by a
+  newer one. It names the Renter's rental that is out longest, and one
+  whose debits are paused only if no other is out. Where a debit under
+  it failed with the reason about the account holder (the bank says
+  they may have died), the Renter's address is never emailed about its
+  end either.
+- **One email, not two, for a failure that ends the direct debit.** The
+  failed debit's email says the direct debit has ended, from the
+  failure's own reason: it does not wait for Stripe's separate word of
+  the end, which can arrive before or after. The direct debit's own
+  notice waits 15 minutes; if the failed debit's notice is going in the
+  same email it goes with it, and if that email already went it is
+  marked "covered". It is covered only by an email that was really
+  sent: where the failed debit's notice came to nothing (paid another
+  way, held, no address, given up), the Renter is still told the direct
+  debit ended, by itself. If the two arrive more than 15 minutes apart,
+  two emails can go. A failed bond payment never says a direct debit
+  ended: a bond is paid on Stripe's page, under none.
+- **Sent by the follow-up job only** (six times a day), as a second
+  part of that job, Renters first and then the business. What it cannot
+  reach is counted for AGS's alert but never makes the job redo debits.
+- **The business's email:** one per run, listing every problem waiting
+  (up to 50; the rest go in the next run), at any hour, to the email in
+  Business details or else its User's sign-in email. The subject names
+  no Renter. A payment whose outcome is not known (cut off when Stripe
+  was disconnected, not matching our record, cancelled in Stripe) is
+  headed "to check", never "not paid". The reason is in plain words, except where the bank
+  says the account holder may have died: an email can be read by more
+  people than the rental's page, so it says "The reason is on the
+  rental's page".
+- **The Renter's email:** one per rental per run, covering the failures
+  recorded together. Only between 7:30am and 9pm on the business's
+  clock, and from 9am on a Saturday or Sunday (the plan said 7:30am
+  every day; the guideline's weekend hours for phone calls are 9am to
+  9pm, and the cautious reading is kept for email too). At most 3 in
+  any 7 days and 10 in any 30 for a rental, judged when the email would
+  go; past that the notice is held for good and the business's screens
+  say so ("three already sent in the last 7 days", which is what is
+  counted, where the plan had "this week"). Not sent, and the row says why, when: the rental's debits are
+  paused; the Renter has no email address; the business has no phone or
+  email in Business details for the Renter to answer to (a new state,
+  "no contact": an email that leaves nobody to ask is not sent); the
+  debit's charges were paid another way, or tried again, before the
+  email could go; a new direct debit is already working or being
+  checked; the bond is no longer to collect; the Renter is archived.
+  All of that is decided at every run, at any hour, so the business's
+  email never says "will be emailed" of a Renter who never will be;
+  only the sending itself waits for the hours.
+- **What the Renter is told:** the amount, what it was for (the
+  charges' own words from the ledger), that their bank did not pay it,
+  "We will not try this debit again automatically" (step 6c will give
+  the day of the second try instead), the business's "How to pay" text,
+  and the business's name and contact details. Never the bank's reason,
+  a total owing, a fee, or the word "overdue". No late fee is mentioned
+  until step 6f adds it to the contract.
+- **A payments link goes in the Renter's email** only where the direct
+  debit ended (and no new one is in hand) or a bond payment failed, and
+  only while Stripe is offered to Renters. The system issues it (the
+  activity log says so); like any new payments link it replaces the
+  rental's earlier one (only one may be in play), lasts as long as any
+  other, and needs the one-time code on a new device. It goes to the
+  address read under the Renter's lock at that moment. The link is
+  saved before the email is sent, as every link is (review KS-5), so a
+  link that failed to save is never emailed. If the email then does not
+  go, the link is cancelled at once so the rental's page never shows a
+  link nobody holds, and the next run makes a new one. Known limit: the
+  rental's earlier link has stopped working by then, until that next
+  run a few hours later.
+- **Sent once.** A row is taken (its try counted, with the time)
+  before the email is sent and marked sent after. Two runs cannot both
+  send: taking a row is one database step that succeeds only for a row
+  still waiting that nobody took in the last 10 minutes, and a run
+  sends only what it took. (The taking itself is not written to the
+  activity log, an exception to rule 19: it is not a change a person
+  would look up, and every change of state is logged.) An email
+  that was sent but could not be marked (a crash in between) goes again
+  at the next run: at least once, never silently lost. A send that
+  fails is tried at each run for 3 days, then the row says "gave up"
+  and the business's screens say to call. An archived business sends
+  nothing and is no longer visited. A business with no address to be
+  told at is reported to AGS at each run until its notices are given
+  up.
+- **What is kept:** which payment or direct debit, which reader, the
+  failure reason (the code), the state, when it was sent, the tries,
+  and the wording version (1).
+  Never the address or the text. The activity log records each notice
+  made, each change of state and each send as the system's.
+- **Needs attention.** An Overdue line whose debit failed now says why
+  and what happens next ("No automatic second try", or "Ask the Renter
+  for a new direct debit"; "We'll try again on or after …" comes with
+  step 6c). Two new red kinds: "Refused: over your Stripe limit" (one
+  line for the business while a limit refusal is the latest try of
+  money still late, opening Settings → Payments) and "Direct debits
+  ended" (one line per Renter with a car out whose direct debit has ended and who
+  has no new one working or being checked). Left out of
+  "Direct debits ended": a rental whose debits the business has paused,
+  everything while Stripe is not ready for the business, and a Renter
+  whose Overdue line already says the direct debit ended (one alert,
+  not two; once that money is paid the "ended" line takes over).
+- **The rental's page.** Each failed debit says what happens next and
+  where the Renter's email stands ("An email was sent to the Renter on
+  …", "will be emailed", held, no address, no contact details, could
+  not be sent, not emailed because it was no longer needed, or "The
+  Renter is not emailed about this one"). A failed bond payment and an
+  ended direct debit say the same; under an ended direct debit the line
+  is about that direct debit only, never an older one's.
+  The Renter's phone is shown with a Call link while anything failed or
+  the direct debit ended (SMS waits for a provider).
+- **A debit cancelled in the business's own Stripe account** is now
+  heard at once (`payment_intent.canceled`) and fails with a reason of
+  our own, "Cancelled in Stripe, so nothing was taken" (who cancelled
+  it is not read), dated by Stripe's own time of the cancelling. How it arrived is "not known" (no bank
+  reported anything), so it is never put on the Renter's bank: no email
+  to the Renter, and later no second try or fee. A debit that failed at
+  the bank and was cancelled afterwards keeps the bank's reason and
+  the bank's day.
+
+**Review (13 Dec 2026).** Deep review by three separate reviewers, each
+finding then checked by two independent checkers. Nothing moved money
+wrongly. Fixed, each with a test: two runs at once could both email the
+business; a Renter could be left never told that their direct debit
+ended while the page said they were; the business could be told "will
+be emailed" of a Renter who never would be; a failed bond could be
+worded as a direct debit ending; a debit failing a second time told the
+business nothing; the email could go with no way to reach the business;
+a notice of an older direct debit could show under a newer one; two
+Needs attention lines for one failure; and smaller wording points.
+
+Left as the approved plan has them, for the lawyer (launch checklist):
+the limits are counted per rental, not per person; national public
+holidays are not known to the app. Known limits written in the launch
+checklist: a split charge whose failed instalment was paid by hand can
+still email the Renter about that debit; the hours and the job's time
+budget are checked per rental, not per second; the over-limit count
+counts each failed try (only first tries exist until 6c); a direct
+debit that failed its set-up checks also reads "Direct debit ended";
+after a wrong-BSB failure the Renter's email carries no link for a new
+direct debit, though the business is told to ask for one (what Stripe
+does to the direct debit then is a sandbox check).
 
 ### 6c. The second try
 

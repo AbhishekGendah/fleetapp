@@ -1753,3 +1753,103 @@ Nothing new needs disclosing to Renters or businesses.
   balances are always added up from the ledger, but one statement's
   closing figure is then not the next one's opening figure. This was
   already possible for a payment recorded by hand with an earlier date.
+
+## Slice 6 step 6b, part 1: telling people about a payment not paid (13 Dec 2026, built)
+
+Plan and choices: docs/plans/phase-4-slice-6.md ("What 6b built, part
+1"). Only the test inbox exists today; nothing reaches a real Renter
+until Postmark is switched on at launch (docs/launch-checklist.md).
+
+- **Who is emailed, and about what (Privacy Act, APP 6).** A Renter is
+  emailed only about their own payment to the business they rent from,
+  at the email address they gave that business, which is the purpose it
+  was given for. A business Renter's contact is emailed, never its
+  driver. The business is emailed about its own Renters only, one
+  business at a time (rule 3); its email names the Renter, the car, the
+  amount and the reason, and goes to the business's own address
+  (Business details, or the User's sign-in email) by ordinary email,
+  which may be a shared inbox: said in the Operator help text when that
+  is written.
+- **The app emails Renters in the business's name, by itself.** There
+  is no switch to turn these emails off (pausing a rental's debits
+  stops them for that rental), and the business's own "How to pay" text
+  goes out as typed. Both go in the Operator terms and help text
+  (launch checklist).
+- **A reason that is sensitive (APP 3 and 11).** Where the bank says
+  the account holder may have died, the business's email does not say
+  so ("The reason is on the rental's page"): an inbox can be shared or
+  forwarded, the rental's page needs a sign-in. The Renter's email
+  never carries any bank reason.
+- **What is kept (APP 11, rule 7).** A notice row keeps which payment
+  or direct debit, which reader, the failure's code, its state, when it
+  was sent, how many tries, and the wording version. Never the address
+  or the text. "Sent" means handed to the email provider: a bounce is
+  not read back (launch checklist). The
+  activity log and the server logs carry our own record IDs only. The
+  email itself is held by the email provider (Postmark, already
+  disclosed; test inbox until launch).
+- **Accuracy (APP 10; Australian Consumer Law ss 18 and 29).** The
+  Renter is told facts about one payment: its amount, what it was for,
+  that their bank did not pay it, that it will not be tried again
+  automatically, and how to pay. No bank reason (the app does not know
+  it for sure), no total owing, no fee, no word "overdue", no
+  consequence threatened. The email is not sent at all when the payment
+  was paid or put right before it could go. A failure that was Stripe's
+  limit, the business's doing or ours never emails the Renter. "Your
+  direct debit has ended" is said only for a debit taken under one,
+  never for a bond paid on Stripe's page. The reasons shown to the
+  business are the bank's codes as Stripe passes them on, not checked
+  by anyone: its screens word them as what the bank says. A payment
+  whose outcome is not known is headed "to check", never "not paid".
+  Known limit: where one instalment of a split charge failed and was
+  then paid by hand, the Renter can still be emailed that the debit was
+  not paid (true of the debit, but already made good).
+- **A reason about the account holder.** After a failure where the bank
+  says the account holder may have died, the Renter's address is never
+  emailed: not about the debit, and not about the direct debit ending
+  with it.
+- **Debt collection guideline (ASIC and ACCC, RG 96).** An email about
+  a missed payment is treated as a contact about a debt. So: only
+  between 7:30am and 9pm on the business's clock on weekdays and from
+  9am at weekends (the guideline gives these hours for phone calls and
+  none for email; the app keeps them for email); at most 3 in any 7
+  days and 10 in any 30 for a rental, counted on the app's own emails
+  actually sent (it cannot know of the business's calls or texts); held
+  for good past that, and the business told.
+  Not checked by the app, for the lawyer (launch checklist): national
+  public holidays (the app keeps no holiday calendar, a decision of
+  this plan); the Renter's own timezone when it differs from the
+  business's; and that the limits are counted per rental, where the
+  guideline counts contacts with a person (a Renter with two rentals
+  from one business could get up to twice as many).
+- **Hardship.** Pausing a rental's debits stops these emails for it;
+  the row says so. Said in the Operator help text when that is written.
+- **Spam Act 2003.** The emails are factual messages about an existing
+  agreement, with no offer or promotion, and name the business with its
+  phone or email (s 17). A business with neither in Business details
+  sends its Renters none of these emails; its screens say why and to
+  call instead. The payments link in the Renter's email is
+  the way to make the payment the email is about, not an offer. The
+  lawyer confirms this reading before real sending (launch checklist);
+  if it is not accepted, an unsubscribe is needed.
+- **The payments link.** Single-purpose, expiring, revocable, only its
+  hash stored, a one-time code on a new device (rule 26). Issued by the
+  system and logged as such. It replaces the rental's earlier payments
+  link, as any new one does. If its email does not go, it is cancelled
+  at once.
+- **A third party's terms (Stripe).** Stripe is understood to send the
+  customer nothing when a debit fails, so these emails should not
+  double up on Stripe's; checked in Stripe's sandbox before launch
+  (launch checklist).
+  Listening for one more event (`payment_intent.canceled`) is ordinary
+  use of Stripe's interface.
+- **Records.** Notice rows are kept with the ledger (7 years) and are
+  never hard-deleted.
+- **Sent overseas (APP 8).** No new recipient: the email provider and
+  Stripe are already disclosed. New: the email provider now carries the
+  fact that a named Renter's payment was not paid, and to the business
+  the reason. The privacy notice's list of what the provider handles is
+  checked against this before launch (launch checklist).
+- **Renters who share an email address** (a couple, a family business)
+  each get their own email at that address; nothing in one names the
+  other.

@@ -1831,6 +1831,48 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     added that business's second week. Code smell flagged: test files
     share one database and run side by side, so any test that reads
     across businesses can be tripped the same way.
+- **Slice 6 step 6b, part 1: telling people about a failed payment
+  (13 Dec; Abhi's go-ahead 13 Dec).** On the working branch
+  `ccr-46704b59-jjyhfo`, not main yet.
+  - Plan and what was built: docs/plans/phase-4-slice-6.md ("What 6b
+    built, part 1"). Database update `0073_failure_notices` (not applied
+    anywhere until merged to main).
+  - When a debit or a bond payment fails, or a direct debit ends, the
+    app writes a notice in the same step. The follow-up job (six times a
+    day) emails the business (one email per run, any hour) and, only
+    where the Renter's bank was the reason, the Renter (one per rental;
+    7:30am to 9pm on the business's clock, from 9am at weekends; at most
+    3 in 7 days and 10 in 30).
+  - Each email goes once: a notice is taken before sending and marked
+    after; a send that fails is tried for 3 days, then says "gave up".
+  - The Renter is not emailed, and the screens say why, when: debits
+    are paused, there is no email address, the business has no phone or
+    email in Business details, the money was paid another way, or a new
+    direct debit is already in hand.
+  - Needs attention: an Overdue line says why its debit failed and what
+    happens next; new red lines "Refused: over your Stripe limit" and
+    "Direct debits ended". The rental's Money tab says the next step
+    and where the Renter's email stands, with the Renter's phone.
+  - A debit cancelled in the business's own Stripe account is heard at
+    once and reads "Cancelled in Stripe, so nothing was taken".
+  - Review: three reviewers, every finding checked by two independent
+    checkers. Nothing moved money wrongly. Every confirmed finding
+    is fixed with a test (the list is in the plan); the rest are the plan's
+    own choices or known limits, on docs/launch-checklist.md ("Slice 6
+    step 6b, part 1").
+  - Legal: docs/legal-notes.md ("Slice 6 step 6b, part 1"): the emails
+    are service messages, not marketing; hours and limits follow the
+    regulators' debt collection guideline; for the lawyer, whether the
+    limits should be per person and the public-holiday hours.
+  - Test checklist: new rows O-608 to O-616; O-557 and O-591 changed
+    and set back to "Not tested".
+  - Code smells flagged, not fixed: three readers in
+    `renter-payment-records.ts` (`recordBondPayment`,
+    `applyMandateStatus`, `isMandateKnown`) rely on the database's own
+    tenant rule without also naming the business in the query; the
+    badge "Cancelled by the bank" shows even when Stripe or a failed
+    set-up check ended the direct debit; `attention-row.tsx` keys line
+    parts by their text.
 
 ## Next
 
@@ -1838,8 +1880,11 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
 slice 5 (weekly debits) is live; next slice 6 (failed payments and
 money owing), approved 13 Dec and built in six steps
 (docs/plans/phase-4-slice-6.md): **step 6a (foundations) is built and on
-main (13 Dec). Step 6b (telling people) is next, on Abhi's go-ahead,
-once he has tried 6a on the dev site.**
+main (13 Dec). Step 6b part 1 (telling people) is built and reviewed on
+the working branch (13 Dec), waiting for Abhi's say-so to merge. Next:
+step 6b part 2 (database update 0074): "Record this payment" from a
+failed or closed debit, the "Checked" tick and paging on Payments to
+check, and "Taken back by the bank".**
 Then 7 (closing a rental: bond refund, closing statement) and 8
 (profit per car, money on the dashboard), whose plans (5 Nov) still
 need refreshing and his approval; each now lists where it no longer
@@ -1952,6 +1997,20 @@ metadata generator (about 40 KB off each form page); running the
 generator needs Abhi's say-so.
 
 ## Open items
+
+- **Slice 6 step 6b, part 1 (built 13 Dec, on the working branch).**
+  **For Abhi:** (1) say whether to merge it into main (that applies
+  database update 0073 to the dev database). (2) In the dev Stripe
+  account, add `payment_intent.canceled` to the events the app is sent
+  (one step at a time, when he is ready; again for live at launch).
+  (3) Try O-608 to O-616 and the changed rows O-557 and O-591; the
+  Renter's email goes at about 9:30am or 3:30pm Perth time. (4) Decide:
+  one email per Renter covering all their cars, instead of one per
+  rental (recommended, with step 6c). Choices made without asking, to
+  tell him: weekend emails from 9am (the plan said 7:30am every day);
+  "in the last 7 days" where the plan said "this week"; no Renter email
+  when Business details has no phone or email; one Needs attention line,
+  not two, when a failure ends the direct debit.
 
 - **Slice 6 (approved 13 Dec; step 6a built 13 Dec).** The plan
   (docs/plans/phase-4-slice-6.md) and step 6a are on main (13 Dec).

@@ -515,12 +515,14 @@ Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
       seconds); past that the payment is dated the day the app recorded
       it and the server log says "Gave up looking for Stripe's time of a
       debit's outcome". Watch for that line once a busy business is live.
-- [ ] A debit cancelled in the business's own Stripe account sends an
+- [x] A debit cancelled in the business's own Stripe account sends an
       event the app does not listen for (`payment_intent.canceled`), so
       the debit reads "on its way" until the 7-day re-read, holding back
       other charges, and then reads failed with no reason. Listen for it
       (in the code and in the Stripe destination's list of events) in
-      step 6b. Older than 6a.
+      step 6b. Older than 6a. Done in the code 13 Dec 2026 (step 6b);
+      the Stripe destination's own list is the first item under "Slice 6
+      step 6b" below.
 - [ ] Before step 6c's tests: give Stripe's stand-in a clock, so a repeated
       request is forgotten after 24 hours as at Stripe (it now replays the
       first answer, a refusal too, until a test tells it to forget), and
@@ -559,6 +561,78 @@ Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
       made final or follows Stripe. Dev data only today; check the
       night's run finished and AGS got no "found after all" alert it
       cannot explain.
+
+## Slice 6 step 6b, part 1: telling people (13 Dec 2026)
+
+Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
+6b built, part 1"; docs/legal-notes.md, "Slice 6 step 6b, part 1").
+
+- [ ] By hand in Stripe, for the dev destination now and the live one at
+      launch: add `payment_intent.canceled` to the destination's list of
+      events. Until then a debit cancelled in Stripe is only seen at the
+      7-day re-read (it then reads "Cancelled in Stripe").
+- [ ] **Before any real Renter is emailed** (with Postmark going live):
+      the lawyer has read the two emails (packages/email, "payment not
+      paid" and "payment problems") and answered the points below.
+- [ ] Lawyer: whether a plain failure notice is a "contact" under the
+      debt collection guideline; whether the 3-in-7-days and 10-in-30
+      limits are per rental (as built) or per person, and whether the
+      business's own calls and texts count toward them; the hours
+      (7:30am to 9pm, from 9am at weekends, on the business's clock, not
+      the Renter's) and national public holidays, which the app does not
+      know (no holiday calendar: a decision of the plan).
+- [ ] Lawyer: Spam Act. That these are factual, not commercial, messages;
+      that the business's name with its phone or email is enough (s 17);
+      otherwise an unsubscribe is needed.
+- [ ] Lawyer: that "We will not try this debit again automatically" and
+      "The direct debit you set up has ended" sit with the Direct Debit
+      Request and the rental contract; with L-01, whether a prescribed
+      default notice is needed instead of, or as well as, this email.
+- [ ] Operator terms and help text: the app emails Renters in the
+      business's name by itself, with no off switch (pausing a rental's
+      debits stops them for that rental); the "How to pay" text goes out
+      as typed; the business's own email goes by ordinary email and may
+      be a shared inbox; a business with no phone or email in Business
+      details sends its Renters none of these emails.
+- [ ] Privacy notice: the email provider now carries the fact that a
+      named Renter's payment was not paid (and, to the business, why).
+      Check its list of what the provider handles covers this.
+- [ ] In Stripe's sandbox: what a debit cancelled in Stripe sends, and
+      that nothing is taken; whether Stripe itself emails the Renter
+      when a debit fails or a direct debit ends (the app assumes not);
+      what happens to a direct debit after each "ended" reason and
+      after `invalid_routing_number`; the order and gap between the
+      failed debit's message and the direct debit's (the app waits 15
+      minutes to send one email, not two).
+- [ ] Bounces are not read: "An email was sent to the Renter" means the
+      email provider took it. Read Postmark's bounce messages and show
+      "could not be delivered" once Postmark is live.
+- [ ] At least once: an email that went but could not be marked sent (a
+      crash in between) goes again at the next run. Rare; say so in the
+      Operator help text.
+- [ ] One email per rental: a business Renter with several cars whose
+      debits fail together gets one email per car. One email per Renter
+      listing every car is put to Abhi for step 6c.
+- [ ] Known limits, to fix when next in the area: (1) a split charge
+      whose failed instalment was paid by hand, naming the charge, can
+      still email the Renter about that debit (whether anything is
+      "still owing" is read per charge, not per instalment); (2) the
+      job's time budget is checked per business, not per email, so a
+      business with hundreds of Renter emails in one run could run past
+      it; (3) the over-limit line counts each failed try and dates from
+      when the debit was made (only first tries exist until step 6c),
+      and a late correction line of a week whose debit named another
+      line shows no reason; (4) a direct debit that failed its set-up
+      checks also reads "Direct debit ended" on Needs attention and
+      "Cancelled by the bank" on the rental's page; (5) after a
+      wrong-BSB failure the business is told to ask for a new direct
+      debit but the Renter's email carries no link for one; (6) if the
+      email carrying a new payments link does not go, the rental's
+      earlier link has already stopped working until the next run.
+- [ ] When a business can have more than one User: decide which User's
+      email the business's failure email falls back to, and who a link
+      the app makes itself is recorded as made by (today the first User
+      made who is not archived).
 
 ## Documents
 
