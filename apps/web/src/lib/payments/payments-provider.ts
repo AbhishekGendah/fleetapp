@@ -129,6 +129,13 @@ export interface DebitRead {
   feeCents: number | null;
 }
 
+/** A debit's outcome whose time at Stripe is asked for: no earlier than `since`. */
+export interface DebitOutcomeQuery {
+  paymentIntentId: string;
+  status: "succeeded" | "failed";
+  since: Date;
+}
+
 /** What Stripe answered a debit request: made (on its way, or already settled), or refused at once. */
 export type DebitAnswer =
   | { status: "sent"; debit: DebitRead }
@@ -195,6 +202,14 @@ export interface PaymentsProvider {
     accountId: string,
     reference: { customerId: string; paymentId: string; createdSince: Date },
   ): Promise<DebitRead | null>;
+  /**
+   * Stripe's own time for a debit's outcome: when Stripe said it cleared, or
+   * failed. For a debit whose outcome was learned by reading it (a look-up,
+   * the 7-day re-read), where no message from Stripe carried the time; a
+   * debit as read has no such time on it. Null when Stripe no longer has it
+   * (it keeps them 30 days) or it can't be found.
+   */
+  findDebitOutcomeTime(accountId: string, outcome: DebitOutcomeQuery): Promise<Date | null>;
   /**
    * The last four digits of the bank account a direct debit takes from, to
    * tell the Renter which account a one-off charge will come from

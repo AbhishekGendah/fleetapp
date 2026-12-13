@@ -1,8 +1,11 @@
 import {
-  STRIPE_DISCONNECTED_CODE,
+  type DebitFailureSource,
   DEBIT_NOT_SENT_CODE,
+  isStripeLimitFailure,
   DEBIT_UNMATCHED_CODE,
   type PaymentPurpose,
+  storableFailureCode,
+  STRIPE_DISCONNECTED_CODE,
 } from "@fleetapp/core";
 import { recordActivity } from "@fleetapp/db/activity";
 import type { AnyTransaction } from "@fleetapp/db/client";
@@ -33,6 +36,7 @@ interface LockedDebit {
   stripePaymentIntentId: string | null;
   stripeFeeCents: number | null;
   failureCode: string | null;
+  notSentFinalAt: Date | null;
 }
 
 /**
@@ -100,12 +104,21 @@ async function debitOfRead(
   return reserved ? { unmatchedId: reserved.id } : null;
 }
 
+/** One payment of this business: scoped by the business as every query is (rule 1), not by ID alone. */
+function ownPayment(operatorId: string, paymentId: string) {
+  return and(eq(payments.operatorId, operatorId), eq(payments.id, paymentId));
+}
+
 /**
  * The debit, locked FOR UPDATE ("Lock order", kept as FOR UPDATE): saving
  * Stripe's ID writes a column with a unique key, which takes that lock
  * anyway, so it is taken here at the start. Always under the rental's lock.
  */
-async function lockDebit(tx: AnyTransaction, paymentId: string): Promise<LockedDebit | null> {
+async function lockDebit(
+  tx: AnyTransaction,
+  operatorId: string,
+  paymentId: string,
+): Promise<LockedDebit | null> {
   const [debit] = await tx
     .select({
       id: payments.id,
@@ -116,18 +129,107 @@ async function lockDebit(tx: AnyTransaction, paymentId: string): Promise<LockedD
       stripePaymentIntentId: payments.stripePaymentIntentId,
       stripeFeeCents: payments.stripeFeeCents,
       failureCode: payments.failureCode,
+      notSentFinalAt: payments.notSentFinalAt,
     })
     .from(payments)
-    .where(eq(payments.id, paymentId))
+    .where(ownPayment(operatorId, paymentId))
     // eslint-disable-next-line no-restricted-syntax -- a unique key is written: see above.
     .for("update");
   return debit ?? null;
 }
 
-/** Stripe's ID and fee, each written once; the status moved on if Stripe says it settled. */
-function changesFor(debit: LockedDebit, read: DebitRead, now: Date) {
-  const isSettling =
-    (debit.status === "pending" && read.status !== "processing") || isNotSentButPaid(debit, read);
+/**
+ * When Stripe's news is applied: our own clock, and Stripe's own time of
+ * the outcome when Stripe gave one (its message's time, or its record of
+ * the outcome looked up). A debit as read carries no such time.
+ */
+export interface DebitReadTimes {
+  now: Date;
+  stripeOutcomeAt: Date | null;
+}
+
+/**
+ * How Stripe's read reached us: as its answer to our own request, or
+ * reported afterwards (its message, a look-up, the 7-day re-read).
+ */
+export type DebitReadArrival = "answer" | "reported";
+
+/**
+ * How a failure Stripe's read shows arrived (money review A-03). In
+ * Stripe's answer to our request, Stripe refused it; one of Stripe's own
+ * limit codes is Stripe's refusal however it arrives. Reported with a
+ * reason after we had recorded the debit as on its way, the bank did not
+ * pay it. Otherwise it is not known, and is not guessed: a debit whose
+ * answer never reached us, found failed; or one reported with no reason
+ * at all (a debit cancelled in the business's own Stripe account reads so).
+ */
+function failureSourceOf(
+  debit: LockedDebit,
+  failureCode: string | null,
+  arrival: DebitReadArrival,
+): DebitFailureSource | null {
+  if (arrival === "answer" || isStripeLimitFailure(failureCode)) {
+    return "stripe_refused";
+  }
+  return debit.stripePaymentIntentId === null || failureCode === null ? null : "bank";
+}
+
+/** A debit's change of status, with everything that changes with it. */
+interface StatusChange {
+  status: "pending" | "succeeded" | "failed";
+  failureCode: string | null;
+  failureSource: DebitFailureSource | null;
+  notSentFinalAt: null;
+  /** Our own time of the outcome; none for one back on its way. */
+  settledAt: Date | null;
+  stripeOutcomeAt: Date | null;
+}
+
+/** A payment that is not failed carries nothing about a failure. */
+const NO_FAILURE = { failureCode: null, failureSource: null, notSentFinalAt: null } as const;
+
+function isNotSent(debit: LockedDebit): boolean {
+  return debit.status === "failed" && debit.failureCode === DEBIT_NOT_SENT_CODE;
+}
+
+/**
+ * The status change Stripe's read asks for, if any. A debit waiting
+ * settles as Stripe says. A debit we marked "not sent" that Stripe has
+ * after all follows Stripe, so money taken or being taken is never left
+ * unrecorded (leftover W13): succeeded if it cleared, back to waiting
+ * while it is on its way at the bank, failed with Stripe's own reason if
+ * it bounced.
+ */
+function statusChangeFor(
+  debit: LockedDebit,
+  read: DebitRead,
+  times: DebitReadTimes,
+  arrival: DebitReadArrival,
+): StatusChange | null {
+  if (debit.status !== "pending" && !isNotSent(debit)) {
+    return null;
+  }
+  if (read.status === "processing") {
+    return debit.status === "pending"
+      ? null
+      : { status: "pending", ...NO_FAILURE, settledAt: null, stripeOutcomeAt: null };
+  }
+  const outcome = { settledAt: times.now, stripeOutcomeAt: times.stripeOutcomeAt };
+  if (read.status === "succeeded") {
+    return { status: "succeeded", ...NO_FAILURE, ...outcome };
+  }
+  const failureCode = storableFailureCode(read.failureCode);
+  return {
+    status: "failed",
+    failureCode,
+    failureSource: failureSourceOf(debit, failureCode, arrival),
+    notSentFinalAt: null,
+    ...outcome,
+  };
+}
+
+/** Stripe's ID and fee, each written once. */
+function stripeDetailsFor(debit: LockedDebit, read: DebitRead) {
   return {
     ...(debit.stripePaymentIntentId === null
       ? { stripePaymentIntentId: read.paymentIntentId }
@@ -135,28 +237,11 @@ function changesFor(debit: LockedDebit, read: DebitRead, now: Date) {
     ...(debit.stripeFeeCents === null && read.feeCents !== null
       ? { stripeFeeCents: read.feeCents }
       : {}),
-    ...(isSettling
-      ? {
-          status: read.status === "succeeded" ? ("succeeded" as const) : ("failed" as const),
-          failureCode: read.status === "failed" ? read.failureCode : null,
-          settledAt: now,
-        }
-      : {}),
   };
 }
 
-/**
- * A debit we marked "not sent" (recovery found none at Stripe) that Stripe
- * now says was made and succeeded: the money was taken, so it becomes
- * succeeded with its payment line, never left owing to be taken again.
- */
-function isNotSentButPaid(debit: LockedDebit, read: DebitRead): boolean {
-  return (
-    debit.status === "failed" &&
-    debit.failureCode === DEBIT_NOT_SENT_CODE &&
-    read.status === "succeeded"
-  );
-}
+/** The kinds of thing about Stripe's read of a debit that a person has to check. */
+type DebitReadProblemKind = "unmatched" | "paid_after_failed" | "found_after_final";
 
 /**
  * What came of applying Stripe's read: the rental a ledger line was added
@@ -165,32 +250,89 @@ function isNotSentButPaid(debit: LockedDebit, read: DebitRead): boolean {
 export interface DebitReadResult {
   rentalWithLine: string | null;
   /**
-   * Stripe's debit carries our ID but does not match our record, or a debit
-   * failed in our records has succeeded at Stripe: never applied, told to
-   * AGS by our payment's ID (rule 7).
+   * Stripe's debit carries our ID but does not match our record; a debit
+   * failed in our records has succeeded at Stripe; or one marked "not sent"
+   * for good is at Stripe after all. The first two are never applied. Told
+   * to AGS by our payment's ID (rule 7).
    */
-  problem: { kind: "unmatched" | "paid_after_failed"; paymentId: string } | null;
+  problem: { kind: DebitReadProblemKind; paymentId: string } | null;
 }
 
 const NOTHING_APPLIED: DebitReadResult = { rentalWithLine: null, problem: null };
 
 /**
- * What Stripe says of a debit, applied once in the business's own
- * transaction: its Stripe ID and fee saved, and, when it cleared, a payment
- * line on the ledger (decision 2: counted only when the money arrived),
- * dated the business's own day it happened. The rental is locked first
- * ("Lock order"), then the debit. Recorded whatever the rental's status:
- * the money really moved. A debit failed in our records that Stripe now
- * says succeeded can't follow (a refused debit stays failed), and one that
- * does not match our record is never applied: both are handed back as a
- * problem and logged by our IDs only.
+ * A debit failed in our records, for a reason other than "not sent", that
+ * Stripe's read is about: it can't follow Stripe (a refused debit stays
+ * failed). One Stripe now says succeeded is handed back as a problem.
  */
-export async function applyDebitRead(
+function failedDebitResult(
+  operatorId: string,
+  debit: LockedDebit,
+  read: DebitRead,
+): DebitReadResult {
+  if (read.status !== "succeeded") {
+    return NOTHING_APPLIED;
+  }
+  console.error("A debit marked failed has succeeded at Stripe: check it by hand", {
+    operatorId,
+    paymentId: debit.id,
+  });
+  return { rentalWithLine: null, problem: { kind: "paid_after_failed", paymentId: debit.id } };
+}
+
+/** What the activity log keeps of a debit's change of status: never Stripe's free text (rule 7). */
+function loggedStatusChange(debit: LockedDebit, change: StatusChange): Record<string, unknown> {
+  return {
+    status: change.status,
+    amountCents: debit.amountCents,
+    ...(change.status === "failed"
+      ? { failureCode: change.failureCode, failureSource: change.failureSource }
+      : {}),
+    ...(change.stripeOutcomeAt ? { stripeOutcomeAt: change.stripeOutcomeAt.toISOString() } : {}),
+    ...(isNotSent(debit) ? { wasMarked: DEBIT_NOT_SENT_CODE } : {}),
+  };
+}
+
+/** Saves what Stripe's read changes on the debit, and logs a change of status (rule 19). */
+async function saveReadChanges(
+  tx: AnyTransaction,
+  operatorId: string,
+  debit: LockedDebit,
+  read: DebitRead,
+  statusChange: StatusChange | null,
+  now: Date,
+): Promise<void> {
+  const changes = { ...stripeDetailsFor(debit, read), ...statusChange };
+  if (Object.keys(changes).length === 0) {
+    return;
+  }
+  await tx
+    .update(payments)
+    .set({ ...changes, updatedAt: now })
+    .where(ownPayment(operatorId, debit.id));
+  if (!statusChange) {
+    return;
+  }
+  await recordActivity(tx, {
+    operatorId,
+    actor: SYSTEM_ACTOR,
+    entityType: ACTIVITY_ENTITY_TYPES.payment,
+    entityId: debit.id,
+    action: ACTIVITY_ACTIONS.statusChanged,
+    valuesAfter: loggedStatusChange(debit, statusChange),
+  });
+}
+
+/**
+ * Our debit Stripe's read is about, under its rental's lock and then its
+ * own ("Lock order"); null when the read is not about one of ours, and a
+ * problem when it points at ours without matching it.
+ */
+async function lockDebitOfRead(
   tx: AnyTransaction,
   operatorId: string,
   read: DebitRead,
-  times: { now: Date; occurredAt: Date },
-): Promise<DebitReadResult> {
+): Promise<LockedDebit | DebitReadResult | null> {
   const found = await debitOfRead(tx, operatorId, read);
   if (found && "unmatchedId" in found) {
     console.error("A debit at Stripe does not match our record: check it by hand", {
@@ -200,41 +342,60 @@ export async function applyDebitRead(
     return { rentalWithLine: null, problem: { kind: "unmatched", paymentId: found.unmatchedId } };
   }
   if (!found || !(await lockPaymentRental(tx, operatorId, found.rentalId))) {
+    return null;
+  }
+  const debit = await lockDebit(tx, operatorId, found.id);
+  const isSameIntent =
+    debit !== null &&
+    (debit.stripePaymentIntentId ?? read.paymentIntentId) === read.paymentIntentId;
+  return isSameIntent ? debit : null;
+}
+
+/**
+ * What Stripe says of a debit, applied once in the business's own
+ * transaction: its Stripe ID and fee saved, and, when it cleared, a payment
+ * line on the ledger (decision 2: counted only when the money arrived),
+ * dated the business's own day Stripe says it cleared, or the day we
+ * learned it when Stripe gave no time (money review A-04). The rental is
+ * locked first ("Lock order"), then the debit. Recorded whatever the
+ * rental's status: the money really moved. A debit failed in our records
+ * that Stripe now says succeeded can't follow (a refused debit stays
+ * failed), and one that does not match our record is never applied: both
+ * are handed back as a problem and logged by our IDs only. A debit "not
+ * sent" follows Stripe (`statusChangeFor`); one that was final is handed
+ * back as a problem too, since something may have tried again since.
+ */
+export async function applyDebitRead(
+  tx: AnyTransaction,
+  operatorId: string,
+  read: DebitRead,
+  times: DebitReadTimes,
+  arrival: DebitReadArrival = "reported",
+): Promise<DebitReadResult> {
+  const debit = await lockDebitOfRead(tx, operatorId, read);
+  if (!debit) {
     return NOTHING_APPLIED;
   }
-  const debit = await lockDebit(tx, found.id);
-  if (!debit || (debit.stripePaymentIntentId ?? read.paymentIntentId) !== read.paymentIntentId) {
-    return NOTHING_APPLIED;
+  if (!("id" in debit)) {
+    return debit;
   }
-  if (debit.status === "failed" && !isNotSentButPaid(debit, read)) {
-    if (read.status !== "succeeded") {
-      return NOTHING_APPLIED;
-    }
-    console.error("A debit marked failed has succeeded at Stripe: check it by hand", {
+  if (debit.status === "failed" && !isNotSent(debit)) {
+    return failedDebitResult(operatorId, debit, read);
+  }
+  const statusChange = statusChangeFor(debit, read, times, arrival);
+  await saveReadChanges(tx, operatorId, debit, read, statusChange, times.now);
+  const problem =
+    debit.notSentFinalAt === null
+      ? null
+      : { kind: "found_after_final" as const, paymentId: debit.id };
+  if (problem) {
+    console.error("A debit marked not sent for good is at Stripe after all: check it by hand", {
       operatorId,
       paymentId: debit.id,
     });
-    return { rentalWithLine: null, problem: { kind: "paid_after_failed", paymentId: debit.id } };
-  }
-  const changes = changesFor(debit, read, times.now);
-  if (Object.keys(changes).length > 0) {
-    await tx
-      .update(payments)
-      .set({ ...changes, updatedAt: times.now })
-      .where(eq(payments.id, debit.id));
-  }
-  if ("status" in changes) {
-    await recordActivity(tx, {
-      operatorId,
-      actor: SYSTEM_ACTOR,
-      entityType: ACTIVITY_ENTITY_TYPES.payment,
-      entityId: debit.id,
-      action: ACTIVITY_ACTIONS.statusChanged,
-      valuesAfter: { status: changes.status, amountCents: debit.amountCents },
-    });
   }
   if (read.status !== "succeeded") {
-    return NOTHING_APPLIED;
+    return { rentalWithLine: null, problem };
   }
   const isAdded = await addStripeLineOnce(tx, operatorId, {
     rentalId: debit.rentalId,
@@ -242,9 +403,18 @@ export async function applyDebitRead(
     reason: "settled",
     stripeObjectId: null,
     amountCents: debit.amountCents,
-    effectiveOn: await businessDayOf(tx, operatorId, times.occurredAt),
+    effectiveOn: await businessDayOf(tx, operatorId, times.stripeOutcomeAt ?? times.now),
   });
-  return { rentalWithLine: isAdded ? debit.rentalId : null, problem: null };
+  return { rentalWithLine: isAdded ? debit.rentalId : null, problem };
+}
+
+/** A failure to record on a debit: its code, Stripe's ID if it gave one, and how it arrived. */
+export interface DebitFailure {
+  failureCode: string | null;
+  paymentIntentId: string | null;
+  source: DebitFailureSource;
+  /** For "not sent" only: whether it is already final (`notSentFinalAt`). */
+  isNotSentFinal?: boolean;
 }
 
 /**
@@ -255,53 +425,141 @@ async function markDebitFailed(
   tx: AnyTransaction,
   operatorId: string,
   debitId: string,
-  failure: { failureCode: string | null; paymentIntentId: string | null },
+  failure: DebitFailure,
   now: Date,
   logged: Record<string, unknown> = {},
 ): Promise<void> {
+  const failureCode = storableFailureCode(failure.failureCode);
+  const isFinal = failure.isNotSentFinal === true && failureCode === DEBIT_NOT_SENT_CODE;
   await tx
     .update(payments)
     .set({
       status: "failed",
-      failureCode: failure.failureCode,
+      failureCode,
+      failureSource: failure.source,
       settledAt: now,
       updatedAt: now,
+      notSentFinalAt: isFinal ? now : null,
       ...(failure.paymentIntentId ? { stripePaymentIntentId: failure.paymentIntentId } : {}),
     })
-    .where(eq(payments.id, debitId));
+    .where(ownPayment(operatorId, debitId));
   await recordActivity(tx, {
     operatorId,
     actor: SYSTEM_ACTOR,
     entityType: ACTIVITY_ENTITY_TYPES.payment,
     entityId: debitId,
     action: ACTIVITY_ACTIONS.statusChanged,
-    valuesAfter: { status: "failed", failureCode: failure.failureCode, ...logged },
+    valuesAfter: {
+      status: "failed",
+      failureCode,
+      failureSource: failure.source,
+      ...(isFinal ? { isNotSentFinal: true } : {}),
+      ...logged,
+    },
   });
 }
 
 /**
+ * The debit under its rental's lock and its own (the rental first, as
+ * everywhere), or null when the rental is not this business's, the debit
+ * is gone, or it is no longer as the caller read it (`isStill`): someone
+ * else has dealt with it since.
+ */
+async function lockDebitStill(
+  tx: AnyTransaction,
+  operatorId: string,
+  debit: { id: string; rentalId: string },
+  isStill: (locked: LockedDebit) => boolean,
+): Promise<LockedDebit | null> {
+  if (!(await lockPaymentRental(tx, operatorId, debit.rentalId))) {
+    return null;
+  }
+  const locked = await lockDebit(tx, operatorId, debit.id);
+  return locked && isStill(locked) ? locked : null;
+}
+
+/**
  * A reserved debit that never became one at Stripe: refused at once (with
- * Stripe's reason, and its ID if it gave one), or never made at all
- * (recovery found none after a day: "not sent", ours, not the Renter's, so
- * slice 6 sends no "your payment failed" email). Failed, never sent again.
- * Left alone if Stripe's news already gave it a Stripe ID, or it is no
- * longer waiting. Whether it was marked failed now.
+ * Stripe's reason, and its ID if it gave one), or never made at all ("not
+ * sent": ours, not the Renter's, so no "your payment failed" email and no
+ * fee follow). Left alone if Stripe's news already gave it a Stripe ID, or
+ * it is no longer waiting. Whether it was marked failed now.
  */
 export async function failReservedDebit(
   tx: AnyTransaction,
   operatorId: string,
   debit: { id: string; rentalId: string },
-  failure: { failureCode: string | null; paymentIntentId: string | null },
+  failure: DebitFailure,
   now: Date,
 ): Promise<boolean> {
-  if (!(await lockPaymentRental(tx, operatorId, debit.rentalId))) {
-    return false;
-  }
-  const locked = await lockDebit(tx, debit.id);
-  if (!locked || locked.status !== "pending" || locked.stripePaymentIntentId !== null) {
+  const locked = await lockDebitStill(
+    tx,
+    operatorId,
+    debit,
+    (row) => row.status === "pending" && row.stripePaymentIntentId === null,
+  );
+  if (!locked) {
     return false;
   }
   await markDebitFailed(tx, operatorId, debit.id, failure, now);
+  return true;
+}
+
+/**
+ * A debit "not sent" becomes final (leftover W13): Stripe was asked for it
+ * by our reference once its request could no longer be made, and has no
+ * such payment. Only from then may anything try again. Whether it was
+ * made final now; left alone if it has changed since it was read.
+ */
+export async function markNotSentFinal(
+  tx: AnyTransaction,
+  operatorId: string,
+  debit: { id: string; rentalId: string },
+  now: Date,
+): Promise<boolean> {
+  const locked = await lockDebitStill(
+    tx,
+    operatorId,
+    debit,
+    (row) => isNotSent(row) && row.notSentFinalAt === null,
+  );
+  if (!locked) {
+    return false;
+  }
+  await tx
+    .update(payments)
+    .set({ notSentFinalAt: now, updatedAt: now })
+    .where(ownPayment(operatorId, debit.id));
+  await recordActivity(tx, {
+    operatorId,
+    actor: SYSTEM_ACTOR,
+    entityType: ACTIVITY_ENTITY_TYPES.payment,
+    entityId: debit.id,
+    action: ACTIVITY_ACTIONS.updated,
+    valuesAfter: { failureCode: DEBIT_NOT_SENT_CODE, isNotSentFinal: true },
+  });
+  return true;
+}
+
+/**
+ * A debit "not sent" that Stripe has under our ID without matching our
+ * record (amount, customer or direct debit): closed as unmatched for a
+ * person to check (as leftover W10), so it is never taken as final or
+ * tried again. Whether it was closed now.
+ */
+export async function failNotSentAsUnmatched(
+  tx: AnyTransaction,
+  operatorId: string,
+  debit: { id: string; rentalId: string },
+  now: Date,
+): Promise<boolean> {
+  const locked = await lockDebitStill(tx, operatorId, debit, isNotSent);
+  if (!locked) {
+    return false;
+  }
+  await markDebitFailed(tx, operatorId, debit.id, UNMATCHED, now, {
+    wasMarked: DEBIT_NOT_SENT_CODE,
+  });
   return true;
 }
 
@@ -322,11 +580,8 @@ export async function failDisconnectedPayment(
   debit: { id: string; rentalId: string },
   now: Date,
 ): Promise<boolean> {
-  if (!(await lockPaymentRental(tx, operatorId, debit.rentalId))) {
-    return false;
-  }
-  const locked = await lockDebit(tx, debit.id);
-  if (!locked || locked.status !== "pending") {
+  const locked = await lockDebitStill(tx, operatorId, debit, (row) => row.status === "pending");
+  if (!locked) {
     return false;
   }
   // What it was and for how much: the business checks it in Stripe from the log too (review B-4).
@@ -337,9 +592,32 @@ export async function failDisconnectedPayment(
   return true;
 }
 
-/** The "not sent" failure recovery records. */
-export const NOT_SENT = { failureCode: DEBIT_NOT_SENT_CODE, paymentIntentId: null } as const;
+const OURS = { paymentIntentId: null, source: "ours" } as const;
+/**
+ * "Not sent", final at once: Stripe was never asked for it, or was asked
+ * for it by our reference once its request could no longer be made and had
+ * no such payment.
+ */
+export const NOT_SENT_FOR_GOOD: DebitFailure = {
+  ...OURS,
+  failureCode: DEBIT_NOT_SENT_CODE,
+  isNotSentFinal: true,
+};
+/** "Not sent" for now: looked up while its request could still be made, so not yet final. */
+export const NOT_SENT_FOR_NOW: DebitFailure = { ...OURS, failureCode: DEBIT_NOT_SENT_CODE };
 /** The failure a look-up records for a debit found at Stripe that does not match ours. */
-export const UNMATCHED = { failureCode: DEBIT_UNMATCHED_CODE, paymentIntentId: null } as const;
+export const UNMATCHED: DebitFailure = { ...OURS, failureCode: DEBIT_UNMATCHED_CODE };
 /** The failure a debit still waiting gets when its business's Stripe account is disconnected. */
-const DISCONNECTED = { failureCode: STRIPE_DISCONNECTED_CODE, paymentIntentId: null } as const;
+const DISCONNECTED: DebitFailure = { ...OURS, failureCode: STRIPE_DISCONNECTED_CODE };
+
+/** Stripe's refusal of our request, as the failure to record. */
+export function refusedByStripe(answer: {
+  failureCode: string | null;
+  paymentIntentId: string | null;
+}): DebitFailure {
+  return {
+    failureCode: answer.failureCode,
+    paymentIntentId: answer.paymentIntentId,
+    source: "stripe_refused",
+  };
+}

@@ -3,7 +3,6 @@ import {
   DIRECT_DEBIT_STATE_LABELS,
   formatCalendarDate,
   formatCents,
-  formatDateTimeInTimeZone,
   formatDayInTimeZone,
   renterShownName,
   todayInTimeZone,
@@ -34,6 +33,7 @@ import {
 import type { RenterDetail } from "../../../lib/renters/renter-queries";
 import { DIRECT_DEBIT_TONES } from "../../rentals/[rentalId]/payments-card";
 import { loadRenterDebitSummary, type RenterDebitSummary } from "../../../lib/debits/debit-queries";
+import { lastClearedText } from "../../../lib/debits/last-cleared-text";
 import type { BusinessPageData } from "./business-page-data";
 import { QUIET_LINE_CLASSES, TWO_COLUMNS_CLASSES } from "./card-lines";
 import { CarsMoneyCard, LedgerCard } from "./money-tab";
@@ -171,9 +171,7 @@ function HowItPaysCard(props: {
         {pendingCents > 0 ? (
           <p>{`Debits pending: ${formatCents(pendingCents)} across ${pendingCars} ${pendingCars === 1 ? "car" : "cars"}.`}</p>
         ) : null}
-        {lastCleared ? (
-          <p>{`Last debit ${formatCents(lastCleared.amountCents)} cleared on ${formatDateTimeInTimeZone(lastCleared.settledAt, props.timeZone)}.`}</p>
-        ) : null}
+        {lastCleared ? <p>{lastClearedText(lastCleared, props.timeZone)}</p> : null}
         <p className="text-muted-foreground">
           {`From ${props.renter.fullName}'s bank. One setup covers all its cars; each car is debited on its own, shown on its rental. Stripe holds the bank details.`}
         </p>

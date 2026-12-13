@@ -1,8 +1,4 @@
-import {
-  PAYMENT_STATUS_LABELS,
-  STRIPE_MINIMUM_CHARGE_CENTS,
-  type PaymentStatus,
-} from "./direct-debits";
+import { STRIPE_MINIMUM_CHARGE_CENTS } from "./direct-debits";
 import { DAYS_PER_WEEK, ledgerBalanceCents, type LedgerLineAmount } from "./ledger";
 import { AUSTRALIAN_LOCALE } from "./locale";
 import { BLOCK_MILLISECONDS, type RentModel } from "./rent-blocks";
@@ -183,6 +179,18 @@ export interface DebitPartRoom {
   /** What debits still on their way are already taking for that charge. */
   pendingCents: number;
 }
+
+/**
+ * The kinds of try at a part of a debit (docs/plans/phase-4-slice-6.md,
+ * step 6a). The app itself makes at most one of each of the first three
+ * for a part: the first try, one re-send of a debit never sent (ours,
+ * never counted against the Renter), and one second try after the Renter's
+ * bank did not pay. A try the business asks for has no such limit.
+ */
+export const DEBIT_TRY_KINDS = ["first", "resend", "second_try", "by_business"] as const;
+export type DebitTryKind = (typeof DEBIT_TRY_KINDS)[number];
+/** A part's, and a weekly debit's, first try. */
+export const FIRST_TRY_NUMBER = 1;
 
 /**
  * Why a part was left out of its debit for good: nothing is left to take
@@ -409,71 +417,14 @@ export function debitRecoveryStep(requestedAt: Date, now: Date): "wait" | "ask_a
 }
 
 /**
- * Stripe's code for a debit refused over the business's BECS limit. To be
- * confirmed in the sandbox run (docs/launch-checklist.md); the reminder in
- * Settings → Payments shows again after one.
+ * From when a look-up at Stripe that finds no such debit is final: once
+ * the debit can no longer be asked for again with its key (23 hours), and
+ * any such request still under way has ended (15 minutes more). Before
+ * that, "not sent" is only what we know so far (leftover W13).
  */
-export const OVER_LIMIT_FAILURE_CODES: ReadonlySet<string> = new Set([
-  "amount_too_large",
-  "payment_method_amount_too_large",
-]);
+export const DEBIT_NOT_SENT_FINAL_AFTER_MS = DEBIT_KEY_REUSE_MS + DEBIT_RECOVERY_WAIT_MS;
 
-/** Stripe's failure codes in plain words; anything else reads as the bank not paying it. */
-const DEBIT_FAILURE_TEXTS: Readonly<Record<string, string>> = {
-  insufficient_funds: "Not enough money in the account",
-  account_closed: "The bank account is closed",
-  no_account: "The bank account could not be found",
-  debit_not_authorized: "The Renter's bank says the debit was not authorised",
-  bank_account_restricted: "The bank account can't take debits",
-  [DEBIT_NOT_SENT_CODE]: "Not sent to Stripe",
-  [DEBIT_UNMATCHED_CODE]: "Needs checking in Stripe: it does not match our record",
-  [STRIPE_DISCONNECTED_CODE]:
-    "Stripe was disconnected before we heard back. Check it in your Stripe account; if it was paid, record it as a payment",
-};
-const OVER_LIMIT_TEXT = "Over your Stripe direct-debit limit";
-const UNKNOWN_FAILURE_TEXT = "The bank did not pay it";
-
-export function debitFailureText(code: string | null): string {
-  if (code && OVER_LIMIT_FAILURE_CODES.has(code)) {
-    return OVER_LIMIT_TEXT;
-  }
-  return (code ? DEBIT_FAILURE_TEXTS[code] : undefined) ?? UNKNOWN_FAILURE_TEXT;
+/** Whether a look-up made at `lookedUpAt` that found no such debit at Stripe settles it for good. */
+export function isDebitLookUpFinal(requestedAt: Date, lookedUpAt: Date): boolean {
+  return lookedUpAt.getTime() - requestedAt.getTime() >= DEBIT_NOT_SENT_FINAL_AFTER_MS;
 }
-
-/**
- * How a payment that ended for a reason of ours reads in the Renter's own
- * copy of what is held about them: never "Failed", which would say their
- * bank refused it, and never our code (review B-1 of
- * docs/plans/bond-at-stripe-disconnect.md).
- */
-const RENTER_OWN_OUTCOMES: Readonly<Record<string, { status: string; reason: string }>> = {
-  // Not "not taken": one found at Stripe after all is rare but possible (isNotSentButPaid).
-  [DEBIT_NOT_SENT_CODE]: {
-    status: "Not sent",
-    reason: "We have no record of it reaching the bank",
-  },
-  [DEBIT_UNMATCHED_CODE]: {
-    status: "Not confirmed",
-    reason: "It did not match our records, so it was never confirmed",
-  },
-  [STRIPE_DISCONNECTED_CODE]: {
-    status: "Not confirmed",
-    reason: "The business's Stripe account was disconnected before we heard how it ended",
-  },
-};
-
-/**
- * A payment's status and why it ended, as the Renter it is about reads
- * them. A reason of ours is put in plain words; the bank's own reason is
- * given as Stripe gave it.
- */
-export function renterPaymentOutcome(payment: {
-  status: PaymentStatus;
-  failureCode: string | null;
-}): { status: string; reason: string | null } {
-  const own = payment.failureCode ? RENTER_OWN_OUTCOMES[payment.failureCode] : undefined;
-  return own ?? { status: PAYMENT_STATUS_LABELS[payment.status], reason: payment.failureCode };
-}
-
-/** The BECS-limit reminder shows again for this long after a debit was refused for the limit. */
-export const OVER_LIMIT_REMINDER_DAYS = 30;

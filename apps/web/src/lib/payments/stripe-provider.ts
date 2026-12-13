@@ -290,6 +290,27 @@ const debitIntentSchema = z.object({
     })
     .nullish(),
 });
+/** Stripe's record of a debit clearing or failing: when, and which debit. */
+const debitOutcomeEventSchema = z.object({
+  created: z.number().int(),
+  data: z.object({ object: z.object({ id: z.string() }) }),
+});
+/** The event Stripe records when a debit clears, and when one fails. */
+const DEBIT_OUTCOME_EVENT_TYPES = {
+  succeeded: "payment_intent.succeeded",
+  failed: "payment_intent.payment_failed",
+} as const;
+/** Stripe's largest page of a list. */
+const STRIPE_LIST_PAGE_SIZE = 100;
+/**
+ * How many of a business's outcome events are looked through for one
+ * debit's before giving up (ten pages), and for how long. Stripe's list of
+ * events cannot be asked for one payment's, so every payment the business
+ * took since the debit was made is in the way, its own sales in Stripe
+ * included. Given up, the outcome keeps our own time, and it is logged.
+ */
+const DEBIT_OUTCOME_EVENTS_LOOKED_AT = 1_000;
+const DEBIT_OUTCOME_SEARCH_MS = 20_000;
 /** Where a debit's metadata carries our payment's ID. */
 const PAYMENT_ID_KEY = "payment_id";
 const DEBIT_EXPANSIONS = ["latest_charge.balance_transaction"];
@@ -601,6 +622,35 @@ export function createStripeProvider(
         const read = debitReadOf(intent);
         if (read.paymentId === reference.paymentId) {
           return read;
+        }
+      }
+      return null;
+    },
+
+    async findDebitOutcomeTime(accountId, outcome) {
+      const events = stripe.events.list(
+        {
+          type: DEBIT_OUTCOME_EVENT_TYPES[outcome.status],
+          created: { gte: Math.floor(outcome.since.getTime() / MILLISECONDS_PER_SECOND) },
+          limit: STRIPE_LIST_PAGE_SIZE,
+        },
+        debitCallOptions(accountId),
+      );
+      const giveUpAt = Date.now() + DEBIT_OUTCOME_SEARCH_MS;
+      let looked = 0;
+      for await (const raw of events) {
+        const event = debitOutcomeEventSchema.parse(raw);
+        if (event.data.object.id === outcome.paymentIntentId) {
+          return new Date(event.created * MILLISECONDS_PER_SECOND);
+        }
+        looked += 1;
+        if (looked >= DEBIT_OUTCOME_EVENTS_LOOKED_AT || Date.now() >= giveUpAt) {
+          // Not "Stripe has none": said apart, so a business too busy for this search shows up.
+          console.error("Gave up looking for Stripe's time of a debit's outcome", {
+            paymentIntentId: outcome.paymentIntentId,
+            eventsLookedAt: looked,
+          });
+          return null;
         }
       }
       return null;

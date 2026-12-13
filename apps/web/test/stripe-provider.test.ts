@@ -223,11 +223,11 @@ describe("what came of a visit to Stripe's page", () => {
       status: "requires_payment_method",
       amount: 500_00,
       payment_method: { type: "au_becs_debit" },
-      last_payment_error: { code: "insufficient_funds" },
+      last_payment_error: { code: "refer_to_customer" },
     };
     expect(checkoutOutcomeOf(session({ payment_intent: failed }), null).payment).toMatchObject({
       status: "failed",
-      failureCode: "insufficient_funds",
+      failureCode: "refer_to_customer",
     });
     const other = { ...failed, status: "succeeded", payment_method: { type: "klarna" } };
     expect(checkoutOutcomeOf(session({ payment_intent: other }), null).payment).toBeNull();

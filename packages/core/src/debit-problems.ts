@@ -10,6 +10,7 @@ export const DEBIT_PROBLEM_KINDS = [
   "unreadable",
   "unmatched",
   "paid_after_failed",
+  "found_after_final",
   "one_off_refused",
   "closed_on_disconnect",
   "bond_closed_on_disconnect",
@@ -33,6 +34,8 @@ const DEBIT_PROBLEM_TEXTS: Readonly<Record<DebitProblemKind, string>> = {
     "were found at Stripe but do not match our record (amount, customer or direct debit); check each in the business's Stripe account by hand",
   paid_after_failed:
     "are failed in our records but Stripe now says they succeeded; check each in the business's Stripe account and have the payment recorded by hand",
+  found_after_final:
+    "were marked not sent for good but are at Stripe after all, and now follow what Stripe says; check that nothing was debited twice for each",
   one_off_refused:
     "had a one-off charge refused by the notice rule; the week's rent was still debited",
   closed_on_disconnect:

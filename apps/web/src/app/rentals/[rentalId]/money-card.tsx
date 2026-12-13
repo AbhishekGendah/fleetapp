@@ -19,6 +19,7 @@ import { RentalPaymentForm } from "../../../components/rental-payment-form";
 import { appDb } from "../../../lib/app-db";
 import { loadChargeNotices, type ChargeNotice } from "../../../lib/billing/charge-notice-run";
 import { loadRentalOwingLines } from "../../../lib/debits/debit-standing";
+import { lastClearedText } from "../../../lib/debits/last-cleared-text";
 import {
   isWaitingForDebit,
   loadRentalDebitState,
@@ -129,9 +130,7 @@ function DebitSummary(props: { state: RentalDebitState; timeZone: string }) {
     state.pending
       ? `Debit of ${formatCents(state.pending.cents)} pending since ${formatDateTimeInTimeZone(state.pending.since, timeZone)}: not counted as paid until the bank clears it.`
       : null,
-    state.lastCleared?.settledAt
-      ? `Last debit ${formatCents(state.lastCleared.amountCents)} cleared on ${formatDateTimeInTimeZone(state.lastCleared.settledAt, timeZone)}.`
-      : null,
+    state.lastCleared ? lastClearedText(state.lastCleared, timeZone) : null,
     state.isPaused ? "Automatic debits paused." : null,
     ...waiting.map((plan) =>
       plan.noticeDate

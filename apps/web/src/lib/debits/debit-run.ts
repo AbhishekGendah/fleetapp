@@ -1,7 +1,9 @@
 import {
   DEBIT_LOOKUP_CLOCK_MARGIN_MS,
+  DEBIT_NOT_SENT_CODE,
   DEBIT_REREAD_AFTER_MS,
   debitRecoveryStep,
+  isDebitLookUpFinal,
   type debitWorkLeft,
   describeErrorForLog,
   isRentalOpenForDebit,
@@ -22,7 +24,7 @@ import {
 import { qualified } from "@fleetapp/db/qualified";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, eq, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 
 import { lockPaymentRental } from "../bonds/bond-records";
 import {
@@ -34,25 +36,48 @@ import {
 import { loadPaymentAccount, type PaymentDependencies } from "../payments/payment-accounts";
 import type { DebitRead } from "../payments/payments-provider";
 import { NOTICE_OF_PLAN, PARTS_DEALT_WITH } from "./plan-notices";
-import { applyDebitRead, failReservedDebit, NOT_SENT, UNMATCHED } from "./debit-outcome";
+import {
+  applyDebitRead,
+  type DebitFailure,
+  failNotSentAsUnmatched,
+  failReservedDebit,
+  markNotSentFinal,
+  NOT_SENT_FOR_GOOD,
+  NOT_SENT_FOR_NOW,
+  UNMATCHED,
+} from "./debit-outcome";
+import { stripeOutcomeTimeOf } from "./debit-outcome-time";
 import { canMakeNewDebits, IS_DEBIT, stripeCustomerOf } from "./debit-queries";
 import { closeDisconnectedPayments } from "../payments/disconnected-payments";
 import { reserveNoticedOwnDebits, reserveWeeklyDebit, type ReservedDebit } from "./debit-reserve";
 import { debitRoomOf } from "./debit-room";
 import { sendReservedDebit } from "./debit-send";
 
-/** A debit of ours still pending, as recovery and the re-read look at it. */
-interface PendingDebit extends ReservedDebit {
+/** A debit of ours earlier runs left unfinished, as recovery, the re-read and the look-up see it. */
+interface UnfinishedDebit extends ReservedDebit {
   renterId: string;
   requestedAt: Date;
   stripePaymentIntentId: string | null;
+  /** Marked "not sent", and not final yet. */
+  isNotSent: boolean;
 }
 
-/** The business's debits still pending: reserved with no answer saved, or sent and not yet settled. */
-async function pendingDebits(
+/** A debit "not sent" whose look-up has not yet made it final (leftover W13). */
+const IS_NOT_SENT_OPEN = and(
+  eq(payments.status, "failed"),
+  eq(payments.failureCode, DEBIT_NOT_SENT_CODE),
+  isNull(payments.notSentFinalAt),
+);
+
+/**
+ * The business's debits earlier runs left unfinished: still pending
+ * (reserved with no answer saved, or sent and not yet settled), or marked
+ * "not sent" and not final yet.
+ */
+async function unfinishedDebits(
   deps: PaymentDependencies,
   operatorId: string,
-): Promise<PendingDebit[]> {
+): Promise<UnfinishedDebit[]> {
   const rows = await withTenant(deps.database, operatorId, (tx) =>
     tx
       .select({
@@ -61,19 +86,43 @@ async function pendingDebits(
         renterId: payments.renterId,
         requestedAt: payments.requestedAt,
         stripePaymentIntentId: payments.stripePaymentIntentId,
+        status: payments.status,
       })
       .from(payments)
       .where(
         and(
           eq(payments.operatorId, operatorId),
           IS_DEBIT,
-          eq(payments.status, "pending"),
+          or(eq(payments.status, "pending"), IS_NOT_SENT_OPEN),
           isNotNull(payments.requestedAt),
         ),
       )
       .orderBy(payments.requestedAt, payments.id),
   );
-  return rows.flatMap((row) => (row.requestedAt ? [{ ...row, requestedAt: row.requestedAt }] : []));
+  return rows.flatMap(({ status, requestedAt, ...row }) =>
+    requestedAt ? [{ ...row, requestedAt, isNotSent: status === "failed" }] : [],
+  );
+}
+
+/** The debit Stripe made for ours, looked up by our reference; null when there is none. */
+async function lookUpAtStripe(
+  deps: PaymentDependencies,
+  operatorId: string,
+  accountId: string,
+  debit: UnfinishedDebit,
+): Promise<{ hasCustomer: boolean; found: DebitRead | null }> {
+  const customerId = await withTenant(deps.database, operatorId, (tx) =>
+    stripeCustomerOf(tx, operatorId, debit.renterId),
+  );
+  if (!customerId) {
+    return { hasCustomer: false, found: null };
+  }
+  const found = await deps.payments.findDebitByReference(accountId, {
+    customerId,
+    paymentId: debit.id,
+    createdSince: new Date(debit.requestedAt.getTime() - DEBIT_LOOKUP_CLOCK_MARGIN_MS),
+  });
+  return { hasCustomer: true, found };
 }
 
 /**
@@ -93,7 +142,7 @@ async function recoverReserved(
   deps: PaymentDependencies,
   operatorId: string,
   accountId: string,
-  debit: PendingDebit,
+  debit: UnfinishedDebit,
 ): Promise<void> {
   const step = debitRecoveryStep(debit.requestedAt, deps.now());
   if (step === "wait") {
@@ -104,20 +153,43 @@ async function recoverReserved(
     await sendReservedDebit(deps, operatorId, debit);
     return;
   }
-  const customerId = await withTenant(deps.database, operatorId, (tx) =>
-    stripeCustomerOf(tx, operatorId, debit.renterId),
-  );
-  const found = customerId
-    ? await deps.payments.findDebitByReference(accountId, {
-        customerId,
-        paymentId: debit.id,
-        createdSince: new Date(debit.requestedAt.getTime() - DEBIT_LOOKUP_CLOCK_MARGIN_MS),
-      })
-    : null;
+  // Read before Stripe is asked: "none there" is only final for a look-up made late enough.
+  const lookedUpAt = deps.now();
+  const { hasCustomer, found } = await lookUpAtStripe(deps, operatorId, accountId, debit);
   if (!found && remake === "not_now") {
     return;
   }
-  await applyRead(deps, operatorId, debit, found);
+  // Final at once when Stripe was never asked (a debit is only ever asked for with the Renter's
+  // customer at Stripe, and those are never removed), or its request can no longer be made.
+  const isFinal = !hasCustomer || isDebitLookUpFinal(debit.requestedAt, lookedUpAt);
+  const whenNone = isFinal ? NOT_SENT_FOR_GOOD : NOT_SENT_FOR_NOW;
+  await applyRead(deps, operatorId, accountId, debit, found, whenNone);
+}
+
+/**
+ * A debit "not sent" that is not final yet (leftover W13), once its
+ * request can no longer be made: looked up at Stripe by our reference one
+ * more time. None there makes it final, and only then may anything try
+ * again; one there after all is applied as Stripe says, so money taken or
+ * being taken is recorded.
+ */
+async function confirmNotSent(
+  deps: PaymentDependencies,
+  operatorId: string,
+  accountId: string,
+  debit: UnfinishedDebit,
+): Promise<void> {
+  if (!isDebitLookUpFinal(debit.requestedAt, deps.now())) {
+    return;
+  }
+  const { found } = await lookUpAtStripe(deps, operatorId, accountId, debit);
+  if (found) {
+    await applyRead(deps, operatorId, accountId, debit, found, NOT_SENT_FOR_GOOD);
+    return;
+  }
+  await withTenant(deps.database, operatorId, (tx) =>
+    markNotSentFinal(tx, operatorId, debit, deps.now()),
+  );
 }
 
 /** The reserved debit with what its first ask checked about its rental, direct debit and Renter. */
@@ -213,27 +285,35 @@ async function canStillBeMade(
 }
 
 /**
- * Stripe's read applied as its event would be, or the debit marked not sent
- * when there is none. One found at Stripe under our ID that does not match
- * our record is never applied: ours is closed as unmatched for a person to
- * check (leftover W10), so it stops counting as on its way. AGS is told of
- * each of these.
+ * Stripe's read applied as its event would be, dated by Stripe's own time
+ * of the outcome (asked of Stripe before the transaction, money review
+ * A-04), or the debit marked not sent (`whenNone`) when there is none. One
+ * found at Stripe under our ID that does not match our record is never
+ * applied: ours is closed as unmatched for a person to check (leftover
+ * W10), so it stops counting as on its way. AGS is told of each of these.
  */
 async function applyRead(
   deps: PaymentDependencies,
   operatorId: string,
-  debit: PendingDebit,
+  accountId: string,
+  debit: UnfinishedDebit,
   read: DebitRead | null,
+  whenNone: DebitFailure,
 ): Promise<void> {
   const now = deps.now();
+  const stripeOutcomeAt = read
+    ? await stripeOutcomeTimeOf(deps.payments, accountId, read, debit.requestedAt)
+    : null;
   const applied = await withTenant(deps.database, operatorId, async (tx) => {
     if (!read) {
-      await failReservedDebit(tx, operatorId, debit, NOT_SENT, now);
+      await failReservedDebit(tx, operatorId, debit, whenNone, now);
       return null;
     }
-    const result = await applyDebitRead(tx, operatorId, read, { now, occurredAt: now });
+    const result = await applyDebitRead(tx, operatorId, read, { now, stripeOutcomeAt });
     if (result.problem?.kind === "unmatched") {
-      await failReservedDebit(tx, operatorId, debit, UNMATCHED, now);
+      await (debit.isNotSent
+        ? failNotSentAsUnmatched(tx, operatorId, debit, now)
+        : failReservedDebit(tx, operatorId, debit, UNMATCHED, now));
     }
     return result;
   });
@@ -260,10 +340,30 @@ interface EarlierDebits {
 }
 
 /**
- * Finishes what earlier runs left: recovers reserved debits with no answer
- * saved, and reads again from Stripe any debit pending over 7 days in case
- * its message was lost (applied through the same code as the message, so a
- * cleared debit is never put on the ledger twice). One debit that can't be
+ * One unfinished debit, by what it still needs: a "not sent" one its
+ * look-up, a reserved one with no answer saved its recovery, and one
+ * pending over 7 days a read from Stripe in case its message was lost
+ * (applied through the same code as the message, so a cleared debit is
+ * never put on the ledger twice).
+ */
+async function finishDebit(
+  deps: PaymentDependencies,
+  operatorId: string,
+  accountId: string,
+  debit: UnfinishedDebit,
+): Promise<void> {
+  if (debit.isNotSent) {
+    await confirmNotSent(deps, operatorId, accountId, debit);
+  } else if (!debit.stripePaymentIntentId) {
+    await recoverReserved(deps, operatorId, accountId, debit);
+  } else if (debit.requestedAt.getTime() <= deps.now().getTime() - DEBIT_REREAD_AFTER_MS) {
+    const read = await deps.payments.readDebit(accountId, debit.stripePaymentIntentId);
+    await applyRead(deps, operatorId, accountId, debit, read, NOT_SENT_FOR_NOW);
+  }
+}
+
+/**
+ * Finishes what earlier runs left (`finishDebit`). One debit that can't be
  * read (Stripe not answering for it) never stops the others: it is logged
  * by our IDs, counted and told to AGS. The run's clock is checked before
  * each debit, so one slow answer can't carry the run past its time.
@@ -274,24 +374,16 @@ async function finishEarlierDebits(
   accountId: string,
   isOutOfTime: () => boolean,
 ): Promise<EarlierDebits> {
-  const rereadBefore = deps.now().getTime() - DEBIT_REREAD_AFTER_MS;
   const earlier: EarlierDebits = { unanswered: 0, failed: 0, isCutShort: false };
-  for (const debit of await pendingDebits(deps, operatorId)) {
+  for (const debit of await unfinishedDebits(deps, operatorId)) {
     if (isOutOfTime()) {
       return { ...earlier, isCutShort: true };
     }
     try {
-      if (!debit.stripePaymentIntentId) {
+      if (!debit.isNotSent && !debit.stripePaymentIntentId) {
         earlier.unanswered += 1;
-        await recoverReserved(deps, operatorId, accountId, debit);
-      } else if (debit.requestedAt.getTime() <= rereadBefore) {
-        await applyRead(
-          deps,
-          operatorId,
-          debit,
-          await deps.payments.readDebit(accountId, debit.stripePaymentIntentId),
-        );
       }
+      await finishDebit(deps, operatorId, accountId, debit);
     } catch (error) {
       earlier.failed += 1;
       deps.reportDebitProblem?.({ kind: "unreadable", operatorId, id: debit.id });
@@ -441,7 +533,8 @@ async function markUnsentOnDisconnect(
     return;
   }
   const isMarked = await withTenant(deps.database, operatorId, (tx) =>
-    failReservedDebit(tx, operatorId, debit, NOT_SENT, deps.now()),
+    // Stripe was never asked for it: final at once.
+    failReservedDebit(tx, operatorId, debit, NOT_SENT_FOR_GOOD, deps.now()),
   );
   // Not when the disconnect's own close-out got to it first: that reports it.
   if (isMarked) {

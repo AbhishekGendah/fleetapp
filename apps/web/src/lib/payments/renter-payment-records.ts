@@ -3,6 +3,7 @@ import {
   directDebitState,
   isOvertakenMandate,
   mandateStatusOf,
+  storableFailureCode,
   type BondUnconfirmed,
   type DirectDebitState,
   type MandateEndReason,
@@ -377,6 +378,8 @@ async function recordBondPayment(
   }
   const status = PAYMENT_STATUS_OF[payment.status];
   const settledAt = status === "pending" ? null : now;
+  // The code only, never Stripe's free text (money review A-07).
+  const failureCode = storableFailureCode(payment.failureCode);
   const [added] = await tx
     .insert(payments)
     .values({
@@ -389,7 +392,7 @@ async function recordBondPayment(
       status,
       stripeCheckoutSessionId: outcome.sessionId,
       stripePaymentIntentId: payment.paymentIntentId,
-      failureCode: payment.failureCode,
+      failureCode,
       settledAt,
       createdAt: now,
       updatedAt: now,
@@ -409,7 +412,7 @@ async function recordBondPayment(
   if (row.status === "pending" && status !== "pending") {
     await tx
       .update(payments)
-      .set({ status, failureCode: payment.failureCode, settledAt, updatedAt: now })
+      .set({ status, failureCode, settledAt, updatedAt: now })
       .where(eq(payments.id, row.id));
   } else if (row.status !== "new") {
     // Told again, or out of order: what is recorded already stands.

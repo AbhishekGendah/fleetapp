@@ -24,7 +24,11 @@ import {
 } from "../src/lib/payments/renter-checkout";
 import { runStripeTidyUp, tellStripeAboutRenter } from "../src/lib/payments/stripe-tidy-up";
 import { loadRentalPayments } from "../src/lib/payments/renter-payment-records";
-import { createStandInPayments, type StandInPayments } from "../src/lib/payments/stand-in-provider";
+import {
+  createStandInPayments,
+  STAND_IN_BOUNCE_CODE,
+  type StandInPayments,
+} from "../src/lib/payments/stand-in-provider";
 import { loadRentalProblems } from "../src/lib/rentals/booking-checks";
 import { cancelRental } from "../src/lib/rentals/rental-records";
 import { emptyRenterForm, parseRenterForm } from "../src/lib/renters/renter-input";
@@ -612,7 +616,7 @@ describe("a Renter's direct debit and bond", () => {
     expect(afterBounce.bond).toMatchObject({ heldCents: 0, toCollectCents: BOND_CENTS });
     expect(afterBounce.payments[0]).toMatchObject({
       status: "failed",
-      failureCode: "insufficient_funds",
+      failureCode: STAND_IN_BOUNCE_CODE,
     });
 
     const cleared = await visitStripe(visit, "bond");

@@ -425,7 +425,8 @@ function directDebitSheet(records: HeldRecords, words: Wording): WorkbookSheet {
           money(payment.amountCents),
           words.rentalOf(payment.rentalId),
           words.when(payment.createdAt),
-          words.when(payment.settledAt),
+          // Stripe's own time of how it ended where that is held, not the later time we recorded it.
+          words.when(payment.stripeOutcomeAt ?? payment.settledAt),
           outcome.reason,
         ];
       }),

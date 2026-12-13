@@ -15,7 +15,7 @@ import { and, eq } from "drizzle-orm";
 
 import { loadPaymentAccount, type PaymentDependencies } from "../payments/payment-accounts";
 import type { DebitAnswer, DebitRequest } from "../payments/payments-provider";
-import { applyDebitRead, failReservedDebit } from "./debit-outcome";
+import { applyDebitRead, failReservedDebit, refusedByStripe } from "./debit-outcome";
 import { RENTAL_OF_PAYMENT, VEHICLE_OF_RENTAL } from "./debit-queries";
 import type { ReservedDebit } from "./debit-reserve";
 
@@ -145,10 +145,12 @@ export async function sendReservedDebit(
   }
   const applied = await withTenant(deps.database, operatorId, async (tx) => {
     if (sent.status === "refused") {
-      await failReservedDebit(tx, operatorId, debit, sent, deps.now());
+      await failReservedDebit(tx, operatorId, debit, refusedByStripe(sent), deps.now());
       return null;
     }
-    return applyDebitRead(tx, operatorId, sent.debit, { now: deps.now(), occurredAt: deps.now() });
+    // Stripe's answer carries no time of its own: one settled already is dated now.
+    const times = { now: deps.now(), stripeOutcomeAt: null };
+    return applyDebitRead(tx, operatorId, sent.debit, times, "answer");
   });
   if (applied?.problem) {
     deps.reportDebitProblem?.({

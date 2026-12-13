@@ -15,6 +15,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { collectionChoicesFor, isStripeReadyFor } from "./debit-plans";
 import { loadRentalDebits, type RentalDebitRow } from "./debit-queries";
+import type { ClearedDebit } from "./last-cleared-text";
 import {
   currentNoticeOf,
   NOTICE_OF_PLAN,
@@ -124,8 +125,22 @@ export interface RentalDebitState {
   isPaused: boolean;
   plans: ChargePlanRow[];
   pending: { cents: number; since: Date } | null;
-  lastCleared: RentalDebitRow | null;
+  lastCleared: ClearedDebit | null;
   notice: NoticeClock;
+}
+
+/** The most recent debit that cleared (the debits come newest first), with whose time its time is. */
+function lastClearedOf(debits: RentalDebitRow[]): ClearedDebit | null {
+  const cleared = debits.find(
+    (debit) => debit.status === "succeeded" || debit.status === "refunded",
+  );
+  return cleared?.outcomeAt
+    ? {
+        amountCents: cleared.amountCents,
+        at: cleared.outcomeAt,
+        isStripeTime: cleared.isStripeOutcomeTime,
+      }
+    : null;
 }
 
 export async function loadRentalDebitState(
@@ -197,8 +212,7 @@ export async function loadRentalDebitState(
           since: oldestPending.requestedAt,
         }
       : null,
-    lastCleared:
-      debits.find((debit) => debit.status === "succeeded" || debit.status === "refunded") ?? null,
+    lastCleared: lastClearedOf(debits),
     notice: noticeClockOf(rental.settingsSnapshot, clock),
   };
 }

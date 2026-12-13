@@ -190,7 +190,9 @@ function DebitRecord({ debit, timeZone }: { debit: RentalDebitRow; timeZone: str
           <span>{PAYMENT_STATUS_LABELS[debit.status]}</span>
           <span>Asked for {formatDateTimeInTimeZone(debit.requestedAt, timeZone)}</span>
           {debit.feeCents !== null ? <span>Stripe fee {formatCents(debit.feeCents)}</span> : null}
-          {debit.status === "failed" ? <span>{debitFailureText(debit.failureCode)}</span> : null}
+          {debit.status === "failed" ? (
+            <span>{debitFailureText(debit.failureCode, debit.failureSource)}</span>
+          ) : null}
         </>
       }
     />

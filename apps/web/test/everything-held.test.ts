@@ -1,3 +1,4 @@
+import { formatDateTimeInTimeZone } from "@fleetapp/core";
 import { addNote } from "../src/lib/renters/notes";
 import { paymentMandates, payments, rentals } from "@fleetapp/db/schema";
 import { connectAs, type TestConnection } from "@fleetapp/db/testing";
@@ -175,6 +176,42 @@ describe("everything held about a Renter", () => {
     ]);
     // Nothing tells the Renter their bank refused it, and our own codes stay ours.
     expect(JSON.stringify(sheet)).not.toMatch(/Failed|stripe_disconnected|not_sent/);
+  });
+
+  it("says a debit ended when Stripe says it cleared, not when the app recorded it", async () => {
+    const { rentalId } = await kit.readyRental();
+    const renterId = await renterOf(rentalId);
+    await debitTestKit(() => ({ web, superuser })).addDirectDebit(actor, renterId);
+    const clearedAt = new Date("2026-12-05T01:00:00Z");
+    const recordedAt = new Date("2026-12-12T03:00:00Z");
+    await withTenant(web.db, actor.operatorId, async (tx) => {
+      const [mandate] = await tx
+        .select({ id: paymentMandates.id })
+        .from(paymentMandates)
+        .where(eq(paymentMandates.renterId, renterId));
+      await tx.insert(payments).values({
+        operatorId: actor.operatorId,
+        renterId,
+        rentalId,
+        method: "becs_debit",
+        purpose: "scheduled_debit",
+        status: "succeeded",
+        amountCents: 350_00,
+        mandateId: mandate!.id,
+        stripePaymentIntentId: "pi_heldcleared",
+        requestedAt: new Date("2026-12-02T02:00:00Z"),
+        periodStartsAt: new Date("2026-12-02T02:00:00Z"),
+        stripeOutcomeAt: clearedAt,
+        settledAt: recordedAt,
+      });
+    });
+
+    const held = await buildEverythingHeld(web.db, actor, renterId, PERTH);
+
+    const sheet = held!.sheets.find((each) => each.name === "Direct debit and Stripe")!;
+    const [debit] = sheet.table!.slice(1).filter((row) => row[0] === "Weekly debit");
+    expect(debit![6]).toBe(formatDateTimeInTimeZone(clearedAt, PERTH));
+    expect(debit![6]).not.toBe(formatDateTimeInTimeZone(recordedAt, PERTH));
   });
 
   it("gives another business nothing", async () => {

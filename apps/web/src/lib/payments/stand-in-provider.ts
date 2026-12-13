@@ -72,8 +72,17 @@ export interface StandInPayments extends PaymentsProvider {
     isPaid: boolean,
     options?: { occurredAt?: Date; failureCode?: string; feeCents?: number },
   ): SignedEvent;
+  /** "Stripe" no longer has when a debit's outcome happened (it keeps that for 30 days). */
+  forgetDebitOutcomeTime(paymentIntentId: string): void;
+  /** The next look-ups of when a debit's outcome happened fail, as if Stripe were down. */
+  failNextOutcomeTimeLookUps(count: number): void;
   /** The next debit requests are refused at once, with this code (say, over the BECS limit). */
   refuseNextDebits(count: number, failureCode: string): void;
+  /**
+   * "Stripe" forgets every earlier debit request, as it does 24 hours after
+   * each: the same request is then a new one, no longer answered as before.
+   */
+  forgetDebitRequests(): void;
   /** The next debit requests never reach "Stripe": no answer, and nothing made. */
   failNextDebitRequests(count: number): void;
   /** The next debits are made, but the answer is lost on its way back (a timeout). */
@@ -102,8 +111,15 @@ export interface StandInDebit {
   accountId: string;
   request: DebitRequest;
   read: DebitRead;
+  /** What "Stripe" answered when the debit was made: given again to a repeat of the same request. */
+  firstAnswer: DebitRead;
   createdAt: Date;
+  /** When "Stripe" recorded that it cleared or bounced; null while on its way, or once forgotten. */
+  outcomeAt: Date | null;
 }
+
+/** Stripe's code when the Renter's bank does not pay a debit and gives no reason: the usual bounce. */
+export const STAND_IN_BOUNCE_CODE = "refer_to_customer";
 
 /** The last four digits of every stand-in bank account. */
 export const STAND_IN_ACCOUNT_ENDING = "3456";
@@ -170,7 +186,9 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
   let failingCustomerUpdates = 0;
   const debits = new Map<string, StandInDebit>();
   const debitByKey = new Map<string, string>();
+  const refusalByKey = new Map<string, string>();
   let refusingDebits = { count: 0, failureCode: "" };
+  let failingOutcomeTimeLookUps = 0;
   let failingDebitRequests = 0;
   let losingDebitAnswers = 0;
 
@@ -312,13 +330,21 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
       }
       const key = `${accountId}:debit:${request.paymentId}`;
       const madeBefore = debitByKey.get(key);
-      // The same key gives back the first answer, as Stripe's idempotency does.
+      // The same key gives back the first answer, as Stripe's idempotency does: the answer as
+      // it was first given (a refusal too), never the debit as it has become since. Stripe
+      // forgets a key after 24 hours; the stand-in has no clock, so it does so only when a test
+      // says (`forgetDebitRequests`; launch checklist: give it a clock before step 6c's tests).
       const existing = madeBefore ? debits.get(madeBefore) : undefined;
       if (existing) {
-        return { status: "sent", debit: existing.read };
+        return { status: "sent", debit: existing.firstAnswer };
+      }
+      const refusedBefore = refusalByKey.get(key);
+      if (refusedBefore !== undefined) {
+        return { status: "refused", failureCode: refusedBefore, paymentIntentId: null };
       }
       if (refusingDebits.count > 0) {
         refusingDebits = { ...refusingDebits, count: refusingDebits.count - 1 };
+        refusalByKey.set(key, refusingDebits.failureCode);
         return {
           status: "refused",
           failureCode: refusingDebits.failureCode,
@@ -326,20 +352,23 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
         };
       }
       const paymentIntentId = standInId("pi");
+      const firstAnswer: DebitRead = {
+        paymentIntentId,
+        status: "processing",
+        failureCode: null,
+        amountCents: request.amountCents,
+        customerId: request.customerId,
+        mandateId: request.mandateId,
+        paymentId: request.paymentId,
+        feeCents: null,
+      };
       const debit: StandInDebit = {
         accountId,
         request,
         createdAt: new Date(),
-        read: {
-          paymentIntentId,
-          status: "processing",
-          failureCode: null,
-          amountCents: request.amountCents,
-          customerId: request.customerId,
-          mandateId: request.mandateId,
-          paymentId: request.paymentId,
-          feeCents: null,
-        },
+        outcomeAt: null,
+        read: firstAnswer,
+        firstAnswer,
       };
       debits.set(paymentIntentId, debit);
       debitByKey.set(key, paymentIntentId);
@@ -362,6 +391,24 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
       );
       return found?.read ?? null;
     },
+    async findDebitOutcomeTime(_accountId, outcome) {
+      if (failingOutcomeTimeLookUps > 0) {
+        failingOutcomeTimeLookUps -= 1;
+        throw new Error("The stand-in's Stripe is down.");
+      }
+      const debit = debits.get(outcome.paymentIntentId);
+      const isAsked =
+        debit?.outcomeAt &&
+        debit.read.status === outcome.status &&
+        debit.outcomeAt.getTime() >= outcome.since.getTime();
+      return isAsked ? debit.outcomeAt : null;
+    },
+    failNextOutcomeTimeLookUps(count) {
+      failingOutcomeTimeLookUps = count;
+    },
+    forgetDebitOutcomeTime(paymentIntentId) {
+      debits.set(paymentIntentId, { ...debitOf(paymentIntentId), outcomeAt: null });
+    },
     debitsMade() {
       return [...debits.values()];
     },
@@ -369,10 +416,11 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
       const debit = debitOf(paymentIntentId);
       debits.set(paymentIntentId, {
         ...debit,
+        outcomeAt: options.occurredAt ?? new Date(),
         read: {
           ...debit.read,
           status: isPaid ? "succeeded" : "failed",
-          failureCode: isPaid ? null : (options.failureCode ?? "insufficient_funds"),
+          failureCode: isPaid ? null : (options.failureCode ?? STAND_IN_BOUNCE_CODE),
           feeCents: isPaid ? (options.feeCents ?? STAND_IN_DEBIT_FEE_CENTS) : null,
         },
       });
@@ -386,6 +434,10 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
     },
     refuseNextDebits(count, failureCode) {
       refusingDebits = { count, failureCode };
+    },
+    forgetDebitRequests() {
+      debitByKey.clear();
+      refusalByKey.clear();
     },
     failNextDebitRequests(count) {
       failingDebitRequests = count;
@@ -536,7 +588,7 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
             payment: {
               ...payment,
               status: isPaid ? "paid" : "failed",
-              failureCode: isPaid ? null : "insufficient_funds",
+              failureCode: isPaid ? null : STAND_IN_BOUNCE_CODE,
             },
           },
         };

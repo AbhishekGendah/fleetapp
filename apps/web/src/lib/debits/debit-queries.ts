@@ -1,11 +1,12 @@
 import {
-  OVER_LIMIT_FAILURE_CODES,
-  OVER_LIMIT_REMINDER_DAYS,
+  type DebitFailureSource,
   MILLISECONDS_PER_DAY,
+  OVER_LIMIT_REMINDER_DAYS,
   paymentAccountState,
   storedAccountStatus,
   type PaymentPurpose,
   type PaymentStatus,
+  STRIPE_LIMIT_FAILURE_CODES,
 } from "@fleetapp/core";
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
 import {
@@ -25,6 +26,8 @@ import {
 import { qualified } from "@fleetapp/db/qualified";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, desc, eq, gte, inArray, isNull, lte, ne, sql, sum } from "drizzle-orm";
+
+import type { ClearedDebit } from "./last-cleared-text";
 
 /** The Renter's direct debit that can be debited now: active, its bank account still attached. */
 export interface UsableMandate {
@@ -178,6 +181,16 @@ export async function debitsResumedAt(
   return entry?.at ?? null;
 }
 
+/**
+ * When a payment cleared or failed: Stripe's own time when Stripe gave
+ * one, otherwise when the app recorded it (money review A-04). Which of
+ * the two it is goes with it (`IS_STRIPE_OUTCOME_TIME`), so a screen never
+ * calls the time the app noticed the time it cleared.
+ */
+export const OUTCOME_AT = sql<Date | null>`coalesce(${qualified(payments.stripeOutcomeAt)},
+  ${qualified(payments.settledAt)})`.mapWith(payments.settledAt);
+export const IS_STRIPE_OUTCOME_TIME = sql<boolean>`${qualified(payments.stripeOutcomeAt)} is not null`;
+
 /** A debit on a rental, as its page lists it. Never bank details. */
 export interface RentalDebitRow {
   id: string;
@@ -185,10 +198,13 @@ export interface RentalDebitRow {
   amountCents: number;
   status: PaymentStatus;
   failureCode: string | null;
+  failureSource: DebitFailureSource | null;
   feeCents: number | null;
   periodStartsAt: Date | null;
   requestedAt: Date;
-  settledAt: Date | null;
+  /** When it cleared or failed (`OUTCOME_AT`), and whether that is Stripe's own time or only ours. */
+  outcomeAt: Date | null;
+  isStripeOutcomeTime: boolean;
   /** A week's debit that takes no rent (the rent was paid another way): one-off charges only. */
   isChargesOnly: boolean;
 }
@@ -215,10 +231,12 @@ export async function loadRentalDebits(
         amountCents: payments.amountCents,
         status: payments.status,
         failureCode: payments.failureCode,
+        failureSource: payments.failureSource,
         feeCents: payments.stripeFeeCents,
         periodStartsAt: payments.periodStartsAt,
         requestedAt: payments.requestedAt,
-        settledAt: payments.settledAt,
+        outcomeAt: OUTCOME_AT,
+        isStripeOutcomeTime: IS_STRIPE_OUTCOME_TIME,
         isChargesOnly: sql<boolean>`${qualified(payments.periodStartsAt)} is not null
           and exists (${PARTS_OF_DEBIT}) and not exists (${RENT_PARTS_OF_DEBIT})`,
       })
@@ -234,7 +252,7 @@ export async function loadRentalDebits(
 export interface RenterDebitSummary {
   pendingCents: number;
   pendingCars: number;
-  lastCleared: { amountCents: number; settledAt: Date } | null;
+  lastCleared: ClearedDebit | null;
 }
 
 export async function loadRenterDebitSummary(
@@ -260,16 +278,24 @@ export async function loadRenterDebitSummary(
       )
       .where(and(ofRenter, eq(payments.status, "pending")));
     const [cleared] = await tx
-      .select({ amountCents: payments.amountCents, settledAt: payments.settledAt })
+      .select({
+        amountCents: payments.amountCents,
+        clearedAt: OUTCOME_AT,
+        isStripeOutcomeTime: IS_STRIPE_OUTCOME_TIME,
+      })
       .from(payments)
       .where(and(ofRenter, inArray(payments.status, ["succeeded", "refunded"])))
-      .orderBy(desc(payments.settledAt))
+      .orderBy(desc(OUTCOME_AT))
       .limit(1);
     return {
       pendingCents: pending?.cents ?? 0,
       pendingCars: pending?.cars ?? 0,
-      lastCleared: cleared?.settledAt
-        ? { amountCents: cleared.amountCents, settledAt: cleared.settledAt }
+      lastCleared: cleared?.clearedAt
+        ? {
+            amountCents: cleared.amountCents,
+            at: cleared.clearedAt,
+            isStripeTime: cleared.isStripeOutcomeTime,
+          }
         : null,
     };
   });
@@ -290,7 +316,7 @@ export async function wasRefusedOverLimitRecently(
         and(
           eq(payments.operatorId, operatorId),
           eq(payments.status, "failed"),
-          inArray(payments.failureCode, [...OVER_LIMIT_FAILURE_CODES]),
+          inArray(payments.failureCode, [...STRIPE_LIMIT_FAILURE_CODES]),
           gte(payments.settledAt, since),
         ),
       )

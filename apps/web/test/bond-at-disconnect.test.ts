@@ -266,6 +266,7 @@ describe("a bond payment under way when Stripe is disconnected", () => {
         valuesAfter: {
           status: "failed",
           failureCode: DISCONNECTED_CODE,
+          failureSource: "ours",
           purpose: "bond",
           amountCents: BOND_CENTS,
         },

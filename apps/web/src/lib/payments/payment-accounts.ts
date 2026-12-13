@@ -21,6 +21,7 @@ import { loadBusinessDetails } from "../settings/business-details";
 import { detachReplacedMandates } from "./stripe-tidy-up";
 import { closeDisconnectedPayments } from "./disconnected-payments";
 import { applyDebitRead, type DebitReadResult } from "../debits/debit-outcome";
+import { stripeOutcomeTimeOf } from "../debits/debit-outcome-time";
 import { isDebitAwaited } from "../debits/debit-queries";
 import { applyMoneyTakenBack, stripePaymentOf } from "./stripe-money-back";
 import type {
@@ -254,8 +255,36 @@ type EventDetails =
   | { kind: "mandate"; mandateId: string; stripeStatus: string }
   | { kind: "disconnected" }
   | { kind: "taken_back"; takenBack: MoneyTakenBack }
-  | { kind: "debit"; debit: DebitRead }
+  | { kind: "debit"; debit: DebitRead; stripeOutcomeAt: Date | null }
   | { kind: "other" };
+
+/** The state of a debit each of its events tells of. */
+const DEBIT_EVENT_STATUSES: Readonly<Record<string, DebitRead["status"]>> = {
+  "v1.payment_intent.processing": "processing",
+  "v1.payment_intent.succeeded": "succeeded",
+  "v1.payment_intent.payment_failed": "failed",
+};
+
+/**
+ * Stripe's own time for the outcome a debit's read shows (money review
+ * A-04): the event's time when the event tells of that same outcome. An
+ * event that tells of something else (say, "on its way", delivered late,
+ * for a debit that has cleared since) does not carry it, so Stripe is
+ * asked for it.
+ */
+async function debitOutcomeTime(
+  payments: PaymentsProvider,
+  notice: PaymentEventNotice,
+  accountId: string,
+  debit: DebitRead,
+): Promise<Date | null> {
+  if (debit.status === "processing") {
+    return null;
+  }
+  return DEBIT_EVENT_STATUSES[notice.type] === debit.status
+    ? notice.occurredAt
+    : stripeOutcomeTimeOf(payments, accountId, debit, notice.occurredAt);
+}
 
 async function readEventDetails(
   payments: PaymentsProvider,
@@ -284,7 +313,14 @@ async function readEventDetails(
   if (DEBIT_EVENTS.has(notice.type) && notice.objectId) {
     const debit = await payments.readDebit(accountId, notice.objectId);
     // A bond's own PaymentIntent, or one made in the business's own dashboard: not ours to apply.
-    return debit.paymentId ? { kind: "debit", debit } : { kind: "other" };
+    if (!debit.paymentId) {
+      return { kind: "other" };
+    }
+    return {
+      kind: "debit",
+      debit,
+      stripeOutcomeAt: await debitOutcomeTime(payments, notice, accountId, debit),
+    };
   }
   if (notice.type === MANDATE_EVENT && notice.objectId) {
     return {
@@ -308,7 +344,10 @@ async function applyEventDetails(
 ): Promise<DebitReadResult> {
   const { now } = times;
   if (details.kind === "debit") {
-    return applyDebitRead(tx, operatorId, details.debit, times);
+    return applyDebitRead(tx, operatorId, details.debit, {
+      now,
+      stripeOutcomeAt: details.stripeOutcomeAt,
+    });
   }
   if (details.kind === "taken_back") {
     return {

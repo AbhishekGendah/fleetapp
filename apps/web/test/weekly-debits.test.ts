@@ -41,6 +41,7 @@ import {
 } from "../src/lib/payments/payment-accounts";
 import {
   createStandInPayments,
+  STAND_IN_BOUNCE_CODE,
   type SignedEvent,
   type StandInPayments,
 } from "../src/lib/payments/stand-in-provider";
@@ -290,7 +291,8 @@ describe("weekly debits", () => {
       await deliver(stripe.settleDebit(debit.stripePaymentIntentId!, false));
       expect(await onlyDebit(rentalId)).toMatchObject({
         status: "failed",
-        failureCode: "insufficient_funds",
+        failureCode: STAND_IN_BOUNCE_CODE,
+        failureSource: "bank",
       });
       expect((await ledgerOf(rentalId)).lines.some((line) => line.kind === "payment")).toBe(false);
     });
@@ -442,11 +444,12 @@ describe("weekly debits", () => {
 
     it("shows a debit refused over the BECS limit as failed, and the reminder again", async () => {
       const { rentalId } = await rentalOut();
-      stripe.refuseNextDebits(1, "amount_too_large");
+      stripe.refuseNextDebits(1, "charge_exceeds_source_limit");
       await runAt(new Date());
       expect(await onlyDebit(rentalId)).toMatchObject({
         status: "failed",
-        failureCode: "amount_too_large",
+        failureCode: "charge_exceeds_source_limit",
+        failureSource: "stripe_refused",
       });
       expect(await wasRefusedOverLimitRecently(web.db, actor.operatorId, new Date())).toBe(true);
     });
@@ -575,9 +578,12 @@ describe("weekly debits", () => {
 
     it("alerts AGS when a debit Stripe refused later says it succeeded", async () => {
       const { rentalId } = await rentalOut();
-      stripe.refuseNextDebits(1, "insufficient_funds");
+      stripe.refuseNextDebits(1, "charge_exceeds_transaction_limit");
       await runAt(new Date());
       const refused = await onlyDebit(rentalId);
+      // Stripe answers the same request as before for 24 hours, a refusal too; after that a debit
+      // can exist under our ID all the same (asked again, or made in the business's own account).
+      stripe.forgetDebitRequests();
       const paymentIntentId = await makeAtStripeLate(refused.id);
       const message = stripe.settleDebit(paymentIntentId, true);
       const { deps, problems } = collectingAt(new Date());
@@ -1077,6 +1083,7 @@ describe("weekly debits", () => {
           valuesAfter: {
             status: "failed",
             failureCode: "stripe_disconnected",
+            failureSource: "ours",
             purpose: "scheduled_debit",
             amountCents: RENT_CENTS,
           },
