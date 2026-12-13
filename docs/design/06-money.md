@@ -238,8 +238,10 @@ business says otherwise.
   is reversed: the charge simply stays owing and the Renter is in arrears.
   A refund or a dispute lost later adds a refund line.
 - Operator: dashboard alert + immediate email. Renter: SMS + email.
-- Auto-retry once after 3 business days; if it fails again, stop and
-  flag for the Operator.
+- Auto-retry once after 3 working days (Monday to Friday, no holiday
+  calendar; docs/plans/phase-4-slice-6.md), only where the Renter's
+  direct debit is still good; if it fails again, stop and flag for the
+  Operator.
 - Optional late fee after a grace period (off by default).
 - Arrears screen with ageing.
 
@@ -281,7 +283,7 @@ business says otherwise.
 ## Operator settings (defaults)
 
 - Invoices emailed automatically: yes.
-- Failed payment retry: once, after 3 business days.
+- Failed payment retry: once, after 3 working days.
 - Late fee: off.
 - One-off charges: added to the next weekly debit.
 - Bond instalments: off.

@@ -6,18 +6,48 @@ docs/plans/phase-4-slice-6.md (failed payments and arrears).
 
 ## Summary for Abhi
 
-To be written when the steps below are done.
+**The old slice 6 plan could not have been built as written, and is now
+rewritten.** Nothing in the app changed: this was documents only.
+
+- **What was tested.** Every statement in the plan of 5 Nov against
+  today's code; everything the two money reviews left "for slice 6";
+  Stripe's own pages on failed bank debits; the law on late fees,
+  chasing money and notices; and the design itself, with 66 worked
+  scenarios.
+- **Findings in today's app: 2, both Medium, each confirmed by two
+  independent checkers.** No Critical or High.
+  - S6-01: the app looks for the wrong Stripe codes for "over your
+    Stripe limit", so a business that hits its limit is told "The bank
+    did not pay it". Fixed in the slice's first step.
+  - L-01: an ongoing weekly rental to a person may count as a
+    regulated "consumer lease" under credit law since June 2023. Most
+    rentals probably fall outside, but the Act does not settle it. A
+    question for the lawyer before any real business uses the app.
+- **Holes in the old plan: 20 places it no longer matched the code,**
+  and several that mattered: the database would have refused every
+  second try; a Renter could have been emailed and charged a late fee
+  for a failure that was ours or Stripe's; "Debit what's owing now"
+  would have paid the wrong charge.
+- **The new plan** (docs/plans/phase-4-slice-6.md) is built in six
+  steps, foundations first, the late fee last and off by default.
+- **What could not be checked.** The bank debit scheme's own rules, the
+  penalty court cases, and the tax office's view on GST: those sites
+  refused this session. They are marked "unverified" and listed for
+  the lawyer and accountant. Seven things can only be proved in
+  Stripe's test mode; they are listed in the plan, none assumed.
+- **Needs Abhi:** two decisions (C9 below), then his approval of the
+  plan. Nothing is built until then.
 
 ## Progress
 
 - [x] C1. Is the plan still true? (names, rules and numbers checked against the code)
-- [ ] C2. Fold in the two money reviews and everything left "for slice 6"
+- [x] C2. Fold in the two money reviews and everything left "for slice 6"
 - [x] C3. Failure reasons, from Stripe's own documentation
 - [x] C4. The design, attacked (with numbers)
 - [x] C5. Law and fairness
 - [x] C6. Slices 7 and 8 checked against it
 - [x] C7. The holiday library decision
-- [ ] C8. The plan rewritten and reviewed
+- [x] C8. The plan rewritten and reviewed
 - [ ] C9. Decisions for Abhi, one at a time
 - [ ] C10. Stop: planned, waiting for approval
 
@@ -638,8 +668,9 @@ bank debit scheme itself, and the tax office's view on GST are
 
 #### The one that reaches past this slice
 
-**L-01 · High · Being checked by two independent checkers · An ongoing
-weekly rental to a person may be a regulated "consumer lease"**
+**L-01 · Medium · Confirmed as an open question by two independent
+checkers (13 Dec) · An ongoing weekly rental to a person may be a
+regulated "consumer lease"**
 
 - **What is wrong.** The legal notes never ask whether a rental made
   with this app falls under the National Credit Code's consumer-lease
@@ -678,6 +709,38 @@ weekly rental to a person may be a regulated "consumer lease"**
   (legislation.gov.au/C2009A00134/latest/text, compilation of 1 Jul
   2026, opened 13 Dec 2026); `docs/legal-notes.md` (no mention of
   consumer leases or the Credit Code).
+- **What the checkers found.** Both read the Act first-hand and
+  confirmed every section and the 12 June 2023 date. Both also found
+  reasons most rentals made with the app may fall outside, which is
+  why this is Medium and not High:
+  - The "exceeds the cash price" test leaves out "any amount that
+    ceases to be payable on the termination of the contract following
+    the exercise of a right of cancellation by the lessee at the
+    earliest opportunity" (s 170(3)(b)). A Renter who can end the
+    rental any week may never owe anything near the price of a car.
+    Against that, the Act sets a price cap for indefinite leases
+    (s 175AA), so it plainly expects some to be covered. The text does
+    not settle it.
+  - A car hired mostly to drive rideshare is hired for a business
+    purpose, and a business Renter that is a company is not a "natural
+    person" at all (s 169).
+  - The change covers only leases entered into on or after 12 June
+    2023.
+  And reasons to take it seriously: where a party claims a lease is
+  regulated, "it is presumed to be such unless the contrary is
+  established" (s 172(1)); arranging contracts to avoid the rules is
+  itself a contravention (NCCP Act s 323A), which matters if rentals
+  were ever restructured as rolling short terms; a business that is
+  not a company must not enter an indefinite consumer lease online or
+  by phone at all (ss 179VB, 179VC); and a regulated lease has a cap on
+  the rent itself and written-form rules (ss 173 to 175AA), not only
+  notices. The "test" is a constitutional corporation, which a rental
+  company almost certainly is but is a legal judgement. Two wordings
+  above are loose: s 177B's 21 days is the base case (28 where
+  information is asked for), and a first direct debit default notice is
+  not needed if the default is fixed first (regulation 69D). Not
+  checked by anyone: whether ASIC has excluded any class of lease
+  (s 171(6)).
 - **Fix.** Not a code change. Put the question to the lawyer before any
   real business uses the app, with the facts: who rents (people or
   businesses), for what use, for how long, and what a car costs
@@ -872,3 +935,40 @@ before it is built.
 
 Nothing in either plan stops slice 6 being built first, and nothing in
 slice 6 needs either of them.
+
+### C8. The plan rewritten and reviewed
+
+docs/plans/phase-4-slice-6.md was rewritten on 13 Dec 2026 from C1 to
+C7, then read again as a senior engineer would. That second read
+changed these points before it was called done:
+
+- A part may have any number of tries asked for by the business, not
+  only three in all; the limit of one re-send and one second try is on
+  what the app does by itself.
+- A one-off charge's second try needs its fresh notice to have gone
+  the full notice days before, not merely to exist.
+- The late fee's "no direct debit" case covers only a Renter who never
+  set one up or ended it, never a direct debit lost because the
+  business disconnected Stripe.
+- The Owing list's short-cut (read only rentals that can owe anything)
+  gets a test proving it never hides a rental.
+- Demo data for every new screen, since today's has no debit at all.
+- The outline (docs/plans/phase-4.md) and design 06 said "3 business
+  days … state public holidays"; both now say working days and point
+  to the plan.
+
+### C9. Decisions for Abhi
+
+Asked one at a time in chat; each answer is written into the plan's
+"Decisions" section with its date.
+
+1. A late fee only where the Renter's bank was the reason, and only
+   after any second try has failed. *Waiting.*
+2. After two failed debits in a row at the Renter's bank, stop that
+   rental's automatic debits until the business turns them back on.
+   *Waiting.*
+
+Eight smaller choices were made without asking, under Abhi's standing
+instruction of 8 Nov; they are listed in the plan under "Decisions" so
+he can change any of them.
+

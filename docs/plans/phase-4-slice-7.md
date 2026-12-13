@@ -38,9 +38,9 @@ docs/reviews/2026-12-slice-6-stress-test.md (C6).
   uses that, so the Owing list ages the right charge.
 - **Payments after closing** still stand as written: `OPEN_FOR_MONEY`
   (`apps/web/src/lib/ledger/ledger-records.ts:36`) refuses a closed
-  rental today, and slice 6's "record this payment" from a failed debit
-  must work on a closed rental as well. Whichever of the two slices is
-  built first opens it; the other relies on it.
+  rental today. Closing arrives with this slice, so this slice opens
+  it, and slice 6's "record this payment" from a failed debit and its
+  Owing list must then work on a closed rental as well.
 - **The Owing list** still lists a closed rental that owes money, as
   this plan assumes. Each of its charges reads "Not being collected",
   because nothing debits a closed rental.

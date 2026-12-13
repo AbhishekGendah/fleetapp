@@ -1627,3 +1627,80 @@ As built (12 Dec 2026):
   app holds it. Whether a receipt should print the amounts is on
   docs/launch-checklist.md.
 
+## Slice 6 plan: failed payments and money owing (13 Dec 2026, planned, not built)
+
+From the stress test of the plan
+(docs/reviews/2026-12-slice-6-stress-test.md, C3 and C5). Sources and
+the date each was read are there. Not legal advice.
+
+- **Is a rental a regulated "consumer lease"? (L-01, for the lawyer
+  before any real business.)** Since 12 June 2023 a lease with no end
+  date is no longer outside the National Credit Code just for being
+  indefinite (s 171(1A)), where the business is a company. It applies
+  only to a person hiring mainly for private use, and only if what is
+  payable exceeds the car's cash price, which a rental the Renter can
+  end any week may never do (s 170(3)(b)). The text does not settle it.
+  If a rental is regulated: a credit licence, a cap on the rent, a
+  hardship process, a prescribed notice within 14 days of the first
+  failed direct debit, and a 30-day default notice, and possibly a
+  licence question for AGS itself. The lawyer's answer decides whether
+  the contract needs a business-use declaration and what the failure
+  notice must contain.
+- **Late fees.** Only by the signed contract. Unfair contract terms
+  law (Australian Consumer Law ss 23 to 28) covers consumer and small
+  business contracts, and since 9 Nov 2023 proposing or applying an
+  unfair term is itself a contravention with large penalties; a term
+  that penalises one side for a breach is a listed example. The court
+  cases on penalties could not be read. No source gives a safe amount.
+  The lawyer checks the contract wording, fees adding up week after
+  week, and whether AGS "applies" a business's term when the app adds
+  the fee. The Operator terms say the business sets the amount and
+  answers for it. The late fee stays off until answered.
+- **GST on a late fee.** Not settled by anything that could be read
+  (the tax office's site refused). The built-in late fee type charges
+  GST by default. For the accountant before the late fee is switched
+  on.
+- **A second try, and "Debit what's owing now".** Stripe's agreement
+  with the Renter says nothing about trying a failed debit again and
+  promises 30 days' notice of changes to "the terms of the drawing
+  arrangements". The bank debit scheme's own rules could not be read.
+  The lawyer confirms the rental contract and the Direct Debit Request
+  allow both, and the notice each needs. The app tells the Renter the
+  day of a second try, and emails them when the business debits what
+  is owing.
+- **Three failed debits in a row** let Stripe cancel the direct debit
+  (Stripe's service agreement). Each failed debit costs the business
+  A$2.50.
+- **Telling a Renter a debit was not paid.** Facts only: this debit's
+  amount, what it was for, what happens next, how to pay, the business
+  and its contact details (Spam Act s 17: the sender is identified;
+  no unsubscribe needed for a factual message; nothing promotional in
+  the email or behind its link). Never the bank's reason (privacy).
+  Never a fee the contract does not provide for. The subject line does
+  not say "failed" or "overdue".
+- **How often and when (ACCC and ASIC debt collection guideline,
+  RG 96).** Each email counts as a contact; the guideline recommends
+  no more than 3 a week or 10 a month. The app holds to that per
+  rental, sends to Renters only between 7:30am and 9pm, and sends
+  nothing while debits are paused for an arrangement. A charge whose
+  debit the bank took back is never debited again or charged a fee by
+  the app. The lawyer says whether a plain failure notice counts as a
+  contact, and checks the state collection laws (not read).
+- **Hardship.** No general duty was found outside credit law. The
+  Operator help text says a business can pause a rental's debits,
+  which stops second tries, emails and late fees.
+- **Credit reporting.** The app reports nothing to any credit
+  reporting body and builds no export for it. A business that wants to
+  must take its own advice (Privacy Act Part IIIA; a rental business
+  can be a "credit provider" even when small).
+- **Privacy.** The Owing list is personal information: the business's
+  Users only, AGS admin none, nothing in logs. Notice records keep
+  which debit, who was told and when, never the address or the text.
+- **Records.** Notices, second tries and late fees are kept with the
+  ledger for 7 years.
+- **Could not be read (13 Dec 2026):** the payments network's bank
+  debit procedures, the High Court's penalty cases, the tax office's
+  rulings, and the privacy, communications and competition regulators'
+  own guidance pages. Everything resting on those is marked
+  "unverified" in the stress test.
+

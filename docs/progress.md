@@ -1764,13 +1764,45 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
   - The mockup ("Record a payment: what is it for?") was made first but
     the form was coded in the same sitting, before Abhi had seen it.
 
+- **Slice 6 plan stress-tested and rewritten (13 Dec; Package C of the
+  money review brief). Documents only; nothing built.**
+  - Workings: docs/reviews/2026-12-slice-6-stress-test.md. The plan:
+    docs/plans/phase-4-slice-6.md, now "failed payments and money
+    owing", built in six steps (foundations; telling people; the second
+    try; "Debit what's owing now"; the Owing list; the late fee).
+  - Checked: the old plan against today's code (20 places it no longer
+    fitted), everything the two money reviews left for slice 6,
+    Stripe's own pages on failed bank debits, the law (late fees,
+    chasing money, notices), and the design with 66 worked scenarios.
+  - Findings in today's app: 2, both Medium, each confirmed by two
+    independent checkers. S6-01: the app looks for the wrong Stripe
+    codes for "over your Stripe limit" (fixed in step 6a). L-01: an
+    ongoing weekly rental to a person may be a regulated consumer
+    lease since June 2023 (for the lawyer before launch).
+  - Changed from the outline of 3 Nov: no holiday calendar (working
+    days; the chosen library's data licence is not allowed by rule 32
+    and state holidays do not stop a bank debit); only one bank reason
+    gets a second try; the late fee only where the Renter's bank was
+    the reason. docs/plans/phase-4.md and docs/design/06-money.md
+    corrected. Slices 7 and 8 each got a short "Checked against slice
+    6" section; neither was rewritten.
+  - Legal: docs/legal-notes.md ("Slice 6 plan"); gates on
+    docs/launch-checklist.md ("Slice 6 plan, stress-tested").
+  - Could not be read (sites refused): the bank debit scheme's own
+    rules, the penalty cases, the tax office's rulings. Marked
+    "unverified".
+  - Pushed to the working branch `ccr-46704b59-jjyhfo`, not main.
+
 ## Next
 
 **Money side first (Abhi, 9 Nov: "lets finish the money side"):** Phase 4
 slice 5 (weekly debits) is live; next slice 6 (failed payments and
-arrears), then 7 (closing a rental: bond refund, closing statement) and 8
-(profit per car, money on the dashboard). Their plans (5 Nov) need
-refreshing and his approval. After that: Find a car, then condition
+money owing): **its plan was refreshed on 13 Dec and is waiting for
+Abhi's two decisions and his approval** (docs/plans/phase-4-slice-6.md).
+Then 7 (closing a rental: bond refund, closing statement) and 8
+(profit per car, money on the dashboard), whose plans (5 Nov) still
+need refreshing and his approval; each now lists where it no longer
+fits slice 6. After that: Find a car, then condition
 photos. Tolls (interstate) are put off to a later version.
 
 **Standing instruction (Abhi, 8 Nov):** when a choice is obvious, go with
@@ -1880,6 +1912,14 @@ generator needs Abhi's say-so.
 
 ## Open items
 
+- **Slice 6 (13 Dec): waiting for Abhi.** Two decisions (late fee only
+  where the Renter's bank was the reason and after the second try; stop
+  a rental's automatic debits after two failures in a row), then his
+  approval of docs/plans/phase-4-slice-6.md. Its docs are on the working
+  branch `ccr-46704b59-jjyhfo`, not yet on main. For the lawyer before
+  launch: the consumer-lease question (L-01) and the late-fee wording.
+  A mockup of the Owing page comes before step 6e is built.
+
 - From money review B (11 Dec): B-01, B-02 and B-08 are fixed, merged
   into main and live on the dev site (see Done). **For Abhi:** try
   O-588, O-326, O-327 and O-328 in the test checklist. The plan for
@@ -1904,7 +1944,7 @@ generator needs Abhi's say-so.
   the regulators' websites in the cloud environment's network settings,
   or its law and Stripe facts will all read "unverified". (4) Package B
   (ledger, invoices, bonds) is done, see the next item; Package C (slice 6
-  plan) of the review brief is not started. (5) The fix for a bond payment under way when Stripe is disconnected
+  plan) of the review brief is done (13 Dec, see Done). (5) The fix for a bond payment under way when Stripe is disconnected
   is merged into main and live on the dev site (see Done). **For Abhi:**
   try O-580, O-362 and O-584 to O-587 in the test checklist; the bond
   rows need a Stripe test account disconnected while a bond is still

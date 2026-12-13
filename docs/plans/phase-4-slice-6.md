@@ -129,9 +129,10 @@ the dev site.
    beside our own time, each under an honest name.
 4. **A part can be tried again.** Each part row gets a try number and
    a kind (first, re-send, second try, asked by the business). The
-   database allows: one first try, at most one re-send and at most one
-   second try per part; and a new try only when every earlier try for
-   that part has ended (failed, cleared or left out). "How many parts
+   database allows at most one first try, one re-send and one second
+   try per part, any number asked by the business, and a new try only
+   when every earlier try for that part has ended (failed, cleared or
+   left out). "How many parts
    have been dealt with" counts parts, not rows, in all ten places
    that read it.
 5. **A weekly debit's try is numbered** on the payment as well, so the
@@ -182,7 +183,7 @@ rental page's failure wording improves.
   (the business's "How to pay" text); the business's name and contact
   details. Where the direct debit ended: the link to set up a new one.
 - Where this rental's signed contract has a late fee: the amount and
-  the day it would apply. Otherwise fees are never mentioned.
+  when it could be added. Otherwise fees are never mentioned.
 - Never a total owing and never the word "overdue": only facts about
   this debit, read from the ledger under the rental's lock.
 - Subject: "About your payment to [business]".
@@ -190,8 +191,9 @@ rental page's failure wording improves.
   driver.
 - **Limits** (the regulators' guideline, stress test C5): at most 3
   failure emails in any 7 days and 10 in any 30 for a rental; past
-  that the Renter's email is held, the row says so, and the business
-  is told. Sent only between 7:30am and 9pm in the business's
+  that the Renter's email is held, the row says so, and the rental
+  page shows the business "Email to the Renter held: three already
+  sent this week". Sent only between 7:30am and 9pm in the business's
   timezone. Failures recorded together go in one email.
 - A failed bond payment (a Renter paying a bond by bank debit) is told
   the same way, with the Renter's payment link. No second try.
@@ -246,9 +248,14 @@ rental page's failure wording improves.
 - **Which direct debit:** the Renter's active one that night. None
   active: no second try, and the business is told why.
 - **A one-off charge's part** needs a fresh notice: the failure email,
-  which states the new day, is recorded as that notice. No email sent
-  (no address, held by the limit, or the send failed): the second try
-  carries the rent only and the business is told the charge was left.
+  which states the new day, is recorded as that notice, and it must
+  have gone at least the one-off notice days before the second try's
+  day. No email in time (no address, held by the limit, the send
+  failed, or the second-try setting is shorter than the notice days):
+  the second try carries the rent only and the business is told the
+  charge was left.
+- **A rent week's second try** does not wait for the email: the week
+  was already scheduled. The email, and Stripe's own, tell the Renter.
 - **It lapses, never fires late.** Not made while the business is
   suspended, the rental's debits are paused, or the rental is closed or
   cancelled. If that clears within 7 days of the day, it is made; after
@@ -268,7 +275,8 @@ rental page's failure wording improves.
   a rental's two most recent debits both failed at the Renter's bank,
   its automatic debits stop until the business turns them back on.
 - **Setting:** Settings → Payments, "Try a failed debit again after
-  [3] working days". Copied onto each rental (rule 14).
+  [3] working days". Copied onto each rental (rule 14); a rental made
+  before this is built reads the default, 3.
 
 ### 6d. Debit what's owing now
 
@@ -326,10 +334,15 @@ rental page's failure wording improves.
   confirmed after a Stripe disconnect is listed as "To check".
 - Sort by amount or oldest; filter by how late (nuqs, as other lists).
 - **Worked out from the ledger every time** (rule 11), and fast: one
-  database sum finds the rentals with a balance above zero; only those
-  are read in full. Measured in the database tests with 500 Renters
+  database sum finds the rentals that can owe anything (a balance
+  above zero, or a debit on its way or booked); only those are read
+  in full. A test proves the short-cut never hides a rental the full
+  reading would list. Measured in the database tests with 500 Renters
   and two years of weeks, with a time limit that fails the build.
 - AGS admin sees none of it (rule 5).
+- **Demo data** gains a failed debit, a second try booked, a late fee
+  and Renters owing in each band, so every screen can be looked at on
+  the dev site (today it has no debit at all).
 
 ### 6f. The late fee (last, and off by default)
 
@@ -353,19 +366,23 @@ rental page's failure wording improves.
      second try or a re-send;
   4. the Renter's bank was the reason: the week's latest try failed in
      one of the three "Renter's bank" rows; or the week was never
-     debited because the Renter has no active direct debit;
+     debited because the Renter has no direct debit (none was ever set
+     up, or the Renter or their bank ended it);
   5. the rental's debits are not paused, and the rental is out or back
      (not closed or cancelled).
 - **Never** where the app was meant to debit the week and did not try
-  (paused, suspended, skipped, over the Stripe limit, never sent), or
-  where the failure was ours or Stripe's.
+  (paused, suspended, skipped, over the Stripe limit, never sent),
+  where the failure was ours or Stripe's, or where the direct debit
+  stopped working because the business disconnected Stripe.
 - **Never for a week the Renter had paid until their bank took the
   debit back** (a dispute). The business can add a charge by hand.
 - **Rent weeks only.** Never on a fee, a toll, a fine or any charge
   entered by hand. A rental without weekly rent gets none.
 - **Added by the system**, not a User: a new system path adds the
   charge (actor "system" in the activity log), decided with the rental
-  locked, in the nightly run after outcomes are read. A unique rule
+  locked, in the nightly run after outcomes are read. The run visits
+  every rental that is out or back and has the fee on, whether or not
+  a debit is due. A unique rule
   allows one fee per rent week for good, so a re-run adds nothing and a
   reversed fee is not added again.
 - **It is a one-off charge:** its own invoice, emailed at once, dated
@@ -553,6 +570,10 @@ instruction of 8 Nov). Say if any should change:
 - **Tenancy:** Stripe events are matched by account (rule 3); jobs set
   one business at a time; every new query names the business; new
   tables have forced row-level security; admin has no grant.
+- **Activity log (rule 19):** every notice, second try, stop, button
+  press and late fee is logged, with the actor "system" for what the
+  app does by itself. Never an address, a reason from the bank in a
+  Renter's words, or any bank detail (rule 7).
 - **Found and fixed while refreshing:** the database would have refused
   every second try; a second try for a one-off charge would have been
   refused by the notice window; a returned rental's second try would

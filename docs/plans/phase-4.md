@@ -279,10 +279,12 @@ bank transfer), which is also what many Operators will keep doing.
 
 - A failed debit: the Operator is told at once (dashboard alert and email),
   the Renter by email (SMS later), with the amount and what happens next.
-- **One automatic retry** after 3 business days (setting), counting
-  weekends and the national and the Operator's state public holidays (a
-  maintained holiday list library, chosen and pinned with its reason in the
-  slice's commit, rule 32). If the retry fails, no more tries: the rental is
+- **One automatic retry** after 3 working days (setting; Monday to
+  Friday in the Operator's timezone). No holiday calendar: corrected 13
+  Dec 2026, see docs/plans/phase-4-slice-6.md and the stress test's C7
+  (state holidays do not stop a bank debit, and the library's data
+  licence is not allowed by rule 32). Only for the one bank reason Stripe
+  says can clear later. If the retry fails, no more tries: the rental is
   flagged for the Operator.
 - **Late fee** after a grace period: off by default; when on, added once
   per missed payment as its own charge (its GST per its type), and only if

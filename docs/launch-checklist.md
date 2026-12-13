@@ -139,7 +139,10 @@ Add to this list whenever something is relaxed or put off "until launch".
       which code Stripe gives for a debit over the BECS limit (the app reads
       `amount_too_large` and `payment_method_amount_too_large`,
       `OVER_LIMIT_FAILURE_CODES` in packages/core, and the reminder in
-      Settings → Payments follows it); that a debit's PaymentIntent carries
+      Settings → Payments follows it; **Stripe's own pages give
+      `charge_exceeds_source_limit` and `charge_exceeds_transaction_limit`,
+      finding S6-01 of 13 Dec, fixed in slice 6 step 6a**; the sandbox
+      still has to show how the refusal arrives); that a debit's PaymentIntent carries
       its mandate on its latest charge (the app checks it before matching a
       message that came before Stripe's answer was saved); and that Stripe's
       fee is on the charge's balance transaction when it clears.
@@ -455,6 +458,48 @@ For slice 7 (closing a rental; from B-07 and B-09):
 - [ ] Add a database guard against hand correction of a Stripe bond entry, as the ledger has.
 - [ ] A deduction's two entries (bond and ledger) are written in one transaction.
 - [ ] Decide whether a closed rental's ledger lines and bond entries can still be reversed (today they can).
+
+## Slice 6 plan, stress-tested (13 Dec 2026)
+
+From docs/reviews/2026-12-slice-6-stress-test.md and
+docs/plans/phase-4-slice-6.md.
+
+- [ ] **L-01, before any real business uses the app:** the lawyer's
+      written answer on whether a rental made with the app can be a
+      regulated consumer lease (National Credit Code s 171(1A), since 12
+      June 2023), and what the contract, the failure notice and the app
+      must then do. Facts to give: who rents, for what use, for how
+      long, and a car's price against what a long rental adds up to.
+- [ ] S6-01: until slice 6 step 6a is built, a debit Stripe refuses over
+      the business's own limit reads "The bank did not pay it" and the
+      reminder in Settings → Payments does not show.
+- [ ] The late fee (slice 6 step 6f) stays off, and is not offered to a
+      live business, until the lawyer has checked the contract wording,
+      the fee adding up week after week and AGS's own position under
+      the unfair contract terms law, and the accountant has said how GST
+      applies to it.
+- [ ] The lawyer confirms that the rental contract and the Direct Debit
+      Request allow a second try on a new day and "Debit what's owing
+      now", and the notice each needs.
+- [ ] The lawyer says whether a plain "your debit was not paid" notice
+      counts toward the debt collection guideline's 3 a week and 10 a
+      month, and checks the state collection laws (Victoria and South
+      Australia have their own; not read).
+- [ ] Ask Stripe support: whether each connected business has its own
+      bank debit limits (default A$10,000 a debit and A$10,000 a week),
+      how a platform gets a business's limit raised, and whether a
+      second try we start costs the A$2.50 failed-payment fee again.
+      Tell each business to ask for a higher limit before about 28
+      rentals at $350 a week.
+- [ ] Slice 6 in Stripe's sandbox before any live business: the seven
+      points under "Needs Stripe's sandbox" in the plan.
+- [ ] Read when reachable, or have the lawyer confirm: the payments
+      network's bank debit procedures (second tries, debits on request,
+      notice), the High Court's penalty cases, the tax office's rulings
+      on late fees, and the regulators' own guidance pages. All were
+      unreachable on 13 Dec 2026 and are "unverified" in the stress test.
+- [ ] Real sending of slice 6's emails waits for Postmark (already
+      above); until then they reach only the test inbox.
 
 ## Documents
 
