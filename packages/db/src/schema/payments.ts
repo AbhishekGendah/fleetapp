@@ -1,4 +1,5 @@
 import {
+  DEBIT_FAILURE_SOURCES,
   CHECKOUT_PURPOSES,
   CHECKOUT_STATUSES,
   MANDATE_END_REASONS,
@@ -33,6 +34,7 @@ export const mandateStatusEnum = pgEnum("mandate_status", MANDATE_STATUSES);
 export const mandateEndReasonEnum = pgEnum("mandate_end_reason", MANDATE_END_REASONS);
 export const paymentStatusEnum = pgEnum("payment_status", PAYMENT_STATUSES);
 export const paymentPurposeEnum = pgEnum("payment_purpose", PAYMENT_PURPOSES);
+export const paymentFailureSourceEnum = pgEnum("payment_failure_source", DEBIT_FAILURE_SOURCES);
 export const checkoutPurposeEnum = pgEnum("checkout_purpose", CHECKOUT_PURPOSES);
 export const checkoutStatusEnum = pgEnum("checkout_status", CHECKOUT_STATUSES);
 
@@ -158,8 +160,25 @@ export const payments = pgTable(
     stripePaymentIntentId: text("stripe_payment_intent_id").unique(),
     /** Stripe's reason code for a failure; never the bank's or card's details. */
     failureCode: text("failure_code"),
-    /** When it succeeded or failed. */
+    /**
+     * How a debit's failure arrived: refused by Stripe when asked, reported
+     * later by the bank, or ours. Not recorded for a bond, or a failure from
+     * before migration 0072.
+     */
+    failureSource: paymentFailureSourceEnum("failure_source"),
+    /** When the app recorded that it succeeded or failed: our own clock, never Stripe's. */
     settledAt: timestamp("settled_at", { withTimezone: true }),
+    /**
+     * Stripe's own time of the outcome, when Stripe gave one: a cleared
+     * debit's payment is dated by it, not by when the app noticed.
+     */
+    stripeOutcomeAt: timestamp("stripe_outcome_at", { withTimezone: true }),
+    /**
+     * When a debit "not sent" became final: Stripe was never asked for it,
+     * or was asked for it by our reference after its request could no longer
+     * be made and had no such payment. Only then may anything try again.
+     */
+    notSentFinalAt: timestamp("not_sent_final_at", { withTimezone: true }),
     /** The direct debit a debit used: the Renter's own. */
     mandateId: uuid("mandate_id"),
     /** The rent week a weekly debit is for (its first block's start). */
@@ -199,9 +218,26 @@ export const payments = pgTable(
     // Lets a bond entry name its payment and its rental together, so the two always match.
     unique("payments_id_rental_unique").on(table.id, table.operatorId, table.rentalId),
     index("payments_rental_idx").on(table.operatorId, table.rentalId),
+    // The debits "not sent" still waiting for the look-up that makes them final.
+    index("payments_not_sent_open_idx")
+      .on(table.operatorId, table.requestedAt)
+      .where(
+        sql`${table.status} = 'failed' and ${table.failureCode} = 'not_sent' and ${table.notSentFinalAt} is null`,
+      ),
     check("payments_amount", sql`${table.amountCents} > 0`),
     check("payments_method", sql`${table.method} in ('card', 'becs_debit')`),
     check("payments_settled", sql`(${table.status} = 'pending') = (${table.settledAt} is null)`),
+    check(
+      "payments_failure_facts",
+      sql`(${table.failureSource} is null or ${table.status} = 'failed')
+        and (${table.notSentFinalAt} is null
+          or (${table.status} = 'failed' and ${table.failureCode} = 'not_sent'))`,
+    ),
+    // A code, never free text: Stripe's own words can carry personal details (rule 7).
+    check(
+      "payments_failure_code_shape",
+      sql`${table.failureCode} is null or ${table.failureCode} ~ '^[a-z0-9_]{1,64}$'`,
+    ),
     check(
       "payments_id_shapes",
       sql`(${table.stripeCheckoutSessionId} is null or ${table.stripeCheckoutSessionId} ~ '^cs_[A-Za-z0-9_]+$')

@@ -505,6 +505,13 @@
       "when": 1797077620035,
       "tag": "0071_hand_payment_named_lines",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797145352335,
+      "tag": "0072_debit_tries_and_failure_facts",
+      "breakpoints": true
     }
   ]
 }

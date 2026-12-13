@@ -1,6 +1,7 @@
 import {
   DEBIT_COLLECTION_PLANS,
   DEBIT_LEFT_OUT_REASONS,
+  DEBIT_TRY_KINDS,
   MAXIMUM_SPLIT_WEEKS,
   MINIMUM_SPLIT_WEEKS,
   PAYMENT_LINE_REASONS,
@@ -35,6 +36,7 @@ import { users } from "./users";
 export const debitCollectionPlanEnum = pgEnum("debit_collection_plan", DEBIT_COLLECTION_PLANS);
 export const paymentLineReasonEnum = pgEnum("payment_line_reason", PAYMENT_LINE_REASONS);
 export const debitLeftOutReasonEnum = pgEnum("debit_left_out_reason", DEBIT_LEFT_OUT_REASONS);
+export const debitTryKindEnum = pgEnum("debit_try_kind", DEBIT_TRY_KINDS);
 
 /** A link from a row to its ledger line, of the same rental (and business). */
 function ownLedgerLineLink(
@@ -167,6 +169,13 @@ export const debitNotices = pgTable(
  * debit, nothing taken, and why), so a charge added later is never
  * collected under its name (docs/plans/money-fixes-before-slice-6.md,
  * part 1). Added to, never changed.
+ *
+ * A part can be tried again (docs/plans/phase-4-slice-6.md, step 6a): each
+ * try is its own row, numbered from 1, of a kind. At most one first try,
+ * one re-send and one second try per part, any number asked by the
+ * business, and a new try only once every earlier one has ended (the
+ * part's check, migration 0072). How many parts are dealt with counts
+ * parts, never rows.
  */
 export const debitItems = pgTable(
   "debit_items",
@@ -183,6 +192,10 @@ export const debitItems = pgTable(
     amountCents: integer("amount_cents").notNull(),
     /** Why a part left out was: only for one with no debit. */
     leftOutReason: debitLeftOutReasonEnum("left_out_reason"),
+    /** Which try at the part this is: 1 for its first. */
+    tryNumber: integer("try_number").notNull().default(1),
+    /** Why the try was made. */
+    tryKind: debitTryKindEnum("try_kind").notNull().default("first"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .default(sql`now()`),
@@ -191,9 +204,19 @@ export const debitItems = pgTable(
     rentalLink("debit_items", table),
     paymentLink("debit_items", table),
     ownLedgerLineLink("debit_items", table),
-    unique("debit_items_one_per_part").on(table.ledgerLineId, table.instalment),
+    unique("debit_items_one_per_try").on(table.ledgerLineId, table.instalment, table.tryNumber),
+    // The app's own tries: one first, one re-send, one second try. The business's have no limit.
+    uniqueIndex("debit_items_one_try_of_a_kind")
+      .on(table.ledgerLineId, table.instalment, table.tryKind)
+      .where(sql`${table.tryKind} <> 'by_business'`),
     index("debit_items_payment_idx").on(table.operatorId, table.paymentId),
     check("debit_items_instalment", sql`${table.instalment} >= 1`),
+    check(
+      "debit_items_try",
+      sql`(${table.tryKind} = 'first' and ${table.tryNumber} = 1)
+        or (${table.tryKind} in ('resend', 'second_try') and ${table.tryNumber} > 1)
+        or (${table.tryKind} = 'by_business' and ${table.tryNumber} >= 1)`,
+    ),
     check(
       "debit_items_amount",
       sql`(${table.paymentId} is null and ${table.amountCents} = 0 and ${table.leftOutReason} is not null)
