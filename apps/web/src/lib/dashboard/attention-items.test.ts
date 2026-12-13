@@ -239,6 +239,43 @@ describe("the Needs attention list", () => {
     });
   });
 
+  it("shows one line, not two, for a failed debit that ended the Renter's direct debit", () => {
+    const overdue = overdueRental("o1", {
+      overdueCents: 450_00,
+      daysLate: 9,
+      oldestDueOn: "2026-10-28",
+    });
+    const endedOf = (id: string) => ({
+      renterId: `renter-${id}`,
+      renterFullName: `Renter ${id}`,
+      rentalId: id,
+      vehicleId: `car-${id}`,
+      rego: `REGO${id}`,
+      endedAt: new Date("2026-11-03T01:00:00Z"),
+    });
+    const withFailure = (failureCode: string) =>
+      attentionList(
+        input({
+          overduePayments: {
+            total: 1,
+            items: [{ ...overdue, failedDebit: { failureCode, failureSource: "bank" } }],
+          },
+          directDebitsEnded: { total: 2, items: [endedOf("o1"), endedOf("e2")] },
+        }),
+        TIME_ZONE,
+      );
+
+    // The Overdue line already says the direct debit ended and to ask for a new one.
+    const told = withFailure("account_closed");
+    expect(told.items.map((item) => item.key)).toEqual([
+      "overdue_payment-o1",
+      "direct_debit_ended-renter-e2",
+    ]);
+    expect(told.total).toBe(2);
+    // A failure that did not end it says nothing of the direct debit: both lines stand.
+    expect(withFailure("refer_to_customer").total).toBe(3);
+  });
+
   it("puts the longest waiting first within a colour, dates and moments together", () => {
     const keys = keysOf({
       rentals: [

@@ -3,6 +3,7 @@ import {
   CLAIM_STATUS_LABELS,
   daysBetween,
   daysLateText,
+  debitFailureRule,
   debitFailureText,
   debitNextStepText,
   formatCents,
@@ -34,6 +35,7 @@ import { handoverBlockerLabel } from "./dashboard-labels";
 import type {
   CarInWorkshop,
   CarPaperworkDue,
+  FewOfMany,
   RenterDetailsWaiting,
   RenterLicenceDue,
 } from "./fleet-overview";
@@ -515,14 +517,38 @@ export function compareAttention(first: AttentionItem, second: AttentionItem): n
   return byKind !== 0 ? byKind : first.key.localeCompare(second.key);
 }
 
+/**
+ * The ended direct debits not already told on an Overdue line: a debit
+ * that failed and ended the Renter's direct debit is one alert, never two
+ * (step 6b). Its Overdue line says the direct debit ended and to ask for a
+ * new one; once that money is paid, the line here takes over.
+ */
+function directDebitsEndedAlone(
+  input: Pick<AttentionInput, "overduePayments" | "directDebitsEnded">,
+): FewOfMany<DirectDebitEnded> {
+  const toldAsOverdue = new Set(
+    input.overduePayments.items
+      .filter(
+        (rental) =>
+          rental.failedDebit !== null &&
+          debitFailureRule(rental.failedDebit.failureCode).hasDirectDebitEnded,
+      )
+      .map((rental) => rental.renterId),
+  );
+  const { items, total } = input.directDebitsEnded;
+  const alone = items.filter((ended) => !toldAsOverdue.has(ended.renterId));
+  return { items: alone, total: total - (items.length - alone.length) };
+}
+
 /** Every item loaded, merged and sorted, and the real total of every kind. */
 export function attentionList(input: AttentionInput, timeZone: string): AttentionList {
   const clock = { today: input.window.today, timeZone };
   const rentalRows = rentalItems(input, clock);
+  const directDebitsEnded = directDebitsEndedAlone(input);
   const items = [
     ...input.overduePayments.items.map((rental) => overduePaymentItem(rental, clock)),
     ...(input.overLimit ? [stripeLimitItem(input.overLimit, clock)] : []),
-    ...input.directDebitsEnded.items.map((ended) => directDebitEndedItem(ended, clock)),
+    ...directDebitsEnded.items.map((ended) => directDebitEndedItem(ended, clock)),
     ...rentalRows,
     ...input.paperworkDue.items.map((car) => paperworkItem(car, input.vehicleWarningDays, clock)),
     ...input.openDamage.items.map((damage) => damageItem(damage, clock)),
@@ -536,7 +562,7 @@ export function attentionList(input: AttentionInput, timeZone: string): Attentio
     (input.overLimit ? 1 : 0) +
     [
       input.overduePayments,
-      input.directDebitsEnded,
+      directDebitsEnded,
       input.paperworkDue,
       input.openDamage,
       input.workshopLate,
