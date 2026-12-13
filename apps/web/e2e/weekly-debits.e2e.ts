@@ -6,7 +6,7 @@ import { E2E_CRON_SECRET, PHONE_VIEWPORT } from "./e2e-settings";
 import { connectStripe, openRentalPage, rentalOutAndCharged } from "./money-steps";
 import { expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
-import { recordDebits, recordStripeDisconnected } from "./test-records";
+import { recordDebits, recordDirectDebitEnded, recordStripeDisconnected } from "./test-records";
 
 /**
  * Weekly debits on the rental page (docs/plans/phase-4-slice-5.md): a debit
@@ -70,6 +70,20 @@ test.describe.serial("weekly debits on the rental page", () => {
     await expect(leftOut).toContainText("Already paid, so nothing was taken");
     await expect(debits).toContainText("Stripe fee $1.50");
     await expect(debits).toContainText("Waiting for the bank");
+    // A failed debit says what happens next and whether the Renter was told (step 6b).
+    const bounced = debits
+      .getByRole("listitem")
+      .filter({ hasText: "The Renter's bank did not pay it" });
+    await expect(bounced).toContainText("No automatic second try");
+    await expect(bounced).toContainText(/The Renter was emailed on \w{3} \d{1,2} \w{3}/);
+    const overLimit = debits.getByRole("listitem").filter({ hasText: "Over your Stripe" });
+    await expect(overLimit).toContainText("The Renter is not emailed about this one");
+    // SMS waits for a provider, so the Renter's phone is here to call.
+    await expect(page.getByText("Debbie's phone: 0412 005 005")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Call" })).toHaveAttribute(
+      "href",
+      "tel:0412005005",
+    );
     expect(await scriptKilobytes(page)).toBeLessThanOrEqual(RENTAL_PAGE_BUDGET_KB);
     await expectNoSidewaysScroll(page);
     await expectAccessible(page);
@@ -192,6 +206,35 @@ test.describe.serial("weekly debits on the rental page", () => {
     await page.keyboard.press("Enter");
     await expect(form.getByText("Saved.")).toBeVisible();
     await expectNoSidewaysScroll(page);
+  });
+
+  test("Needs attention lists a Renter whose direct debit ended, opening the rental, by keyboard", async ({
+    page,
+  }) => {
+    await recordDirectDebitEnded(rentalId, true);
+    try {
+      await page.goto("/attention?kind=direct_debit_ended", { waitUntil: "networkidle" });
+      const row = page.getByRole("listitem").filter({ hasText: RENTER.name });
+      await expect(row).toHaveCount(1);
+      await expect(row.getByText("Ended", { exact: true })).toBeVisible();
+      await expect(row).toContainText("Ask the Renter for a new direct debit");
+      await expect(row).toContainText(/ended \w{3} \d{1,2} \w{3}/);
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+
+      await row.getByRole("link", { name: `Direct debit ended, ${RENTER.name}` }).focus();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(new RegExp(`/rentals/${rentalId}$`));
+      await openRentalPage(page, rentalId, PARTIES, "money");
+      await expect(page.getByText("Cancelled by the bank", { exact: true })).toBeVisible();
+      await expect(page.getByText("Ask the Renter for a new direct debit")).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+    } finally {
+      await recordDirectDebitEnded(rentalId, false);
+    }
+    await page.goto("/attention?kind=direct_debit_ended", { waitUntil: "networkidle" });
+    await expect(page.getByRole("listitem").filter({ hasText: RENTER.name })).toHaveCount(0);
   });
 
   test("lists the debits that were waiting when Stripe was disconnected, each opening its rental, by keyboard", async ({

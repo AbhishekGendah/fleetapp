@@ -20,6 +20,8 @@ const PARTIES: RentalParties = { renterName: RENTER.name, carRego: "E2E9201" };
 /** Longer late than anything else the browser tests make, so it is always first. */
 const DAYS_LATE = 400;
 const OVERDUE_WORDS = `$120.00 overdue · ${DAYS_LATE} days late`;
+/** Stripe's code for a debit refused over the business's own weekly direct-debit limit. */
+const OVER_LIMIT_CODE = "charge_exceeds_source_limit";
 /** What recordUnpaidCharge calls its charge. */
 const UNPAID_CHARGE = "Unpaid towing";
 /** The Renters list searched for the Renter, as other tests' Renters fill its first page. */
@@ -128,9 +130,40 @@ test.describe.serial("overdue money", () => {
       await recordChargeDebit(rentalId, UNPAID_CHARGE, "failed");
       await expect(await overdueList(page)).not.toHaveCount(0);
       await expect(page.getByRole("main")).toContainText(OVERDUE_WORDS);
+      // Why the debit failed, in plain words, and what happens next (step 6b).
+      await expect(page.getByRole("main")).toContainText(
+        "The Renter's bank did not pay it (for example not enough money, or the Renter stopped it) · No automatic second try",
+      );
+      await expectNoSidewaysScroll(page);
       await page.goto(RENTERS_LIST_PATH, { waitUntil: "networkidle" });
       await expect(renterRow.getByText("Overdue", { exact: true })).toBeVisible();
       await expectAccessible(page);
+    });
+  });
+
+  test.describe("with its debit refused over the Stripe limit, on the Operator's phone", () => {
+    test.use({ viewport: PHONE_VIEWPORT });
+
+    test("Needs attention has one line for the limit, opening Settings → Payments by keyboard", async ({
+      page,
+    }) => {
+      await recordChargeDebit(rentalId, UNPAID_CHARGE, "failed", OVER_LIMIT_CODE);
+      try {
+        await page.goto("/attention?kind=stripe_limit", { waitUntil: "networkidle" });
+        const row = page.getByRole("listitem").filter({ hasText: "Stripe direct-debit limit" });
+        await expect(row).toHaveCount(1);
+        await expect(row.getByText("Refused", { exact: true })).toBeVisible();
+        await expect(row).toContainText(/\d+ debits? refused: over your Stripe limit/);
+        await expect(row).toContainText("Ask Stripe to raise it");
+        await expectNoSidewaysScroll(page);
+        await expectAccessible(page);
+
+        await row.getByRole("link", { name: /refused: over your Stripe limit/ }).focus();
+        await page.keyboard.press("Enter");
+        await expect(page).toHaveURL(/\/settings\/payments$/);
+      } finally {
+        await recordChargeDebit(rentalId, UNPAID_CHARGE, "failed");
+      }
     });
   });
 

@@ -242,10 +242,30 @@ export async function recordUnpaidCharge(
 }
 
 /**
+ * The Renter's email about a failed debit as the follow-up job leaves it
+ * once sent (the sending is proven in the app's own tests,
+ * failure-notices.test.ts). Written with the database's own rules skipped,
+ * as a notice can only be made waiting.
+ */
+async function recordNoticeSent(client: Client, paymentId: string): Promise<void> {
+  await client.query("BEGIN");
+  await client.query("SET LOCAL session_replication_role = replica");
+  await client.query(
+    `INSERT INTO debit_failure_notices (operator_id, rental_id, payment_id, reader, state, tries,
+       last_tried_at, sent_at, wording_version)
+     SELECT operator_id, rental_id, id, 'renter', 'sent', 1, now(), now(), 1
+     FROM payments WHERE id = $1`,
+    [paymentId],
+  );
+  await client.query("COMMIT");
+}
+
+/**
  * Gives a rental's Renter a working direct debit and three debits on the
  * rental, straight in the test database, as Stripe's stand-in leaves them:
  * one on its way, one cleared (its payment line on the ledger) and one the
- * bank bounced, and a rent week left out of its debit because it was paid. For the rental page's screens, as the debits themselves are
+ * bank bounced (its Renter emailed about it), and a rent week left out of
+ * its debit because it was paid. For the rental page's screens, as the debits themselves are
  * proven against the stand-in in the app's own tests (weekly-debits.test.ts).
  */
 export async function recordDebits(rentalId: string): Promise<void> {
@@ -305,7 +325,8 @@ export async function recordDebits(rentalId: string): Promise<void> {
     // one failed with a code this app has no words for.
     await debit(5, "failed", { code: "a_code_not_known_yet", source: "bank" });
     await debit(4, "failed", { code: "charge_exceeds_source_limit", source: "stripe_refused" });
-    await debit(2, "failed", { code: "refer_to_customer", source: "bank" });
+    const bounced = await debit(2, "failed", { code: "refer_to_customer", source: "bank" });
+    await recordNoticeSent(client, bounced);
     const cleared = await debit(1, "succeeded", { fee: 150 });
     const line = await client.query<{ id: string }>(
       `INSERT INTO ledger_lines (operator_id, rental_id, kind, amount_cents, gst_cents, description,
@@ -340,12 +361,14 @@ export async function recordDebits(rentalId: string): Promise<void> {
  * working direct debit and reserves the debit with its part; a later call
  * only changes what came of it. Set with the database's own rules skipped,
  * as the notice a one-off charge's debit needs is proven in the app's own
- * tests (one-off-notice.test.ts). For what Overdue makes of a debit.
+ * tests (one-off-notice.test.ts). For what Overdue makes of a debit, and
+ * of why it failed (the Renter's bank unless another code is given).
  */
 export async function recordChargeDebit(
   rentalId: string,
   description: string,
   status: "pending" | "failed",
+  failureCode = "refer_to_customer",
 ): Promise<void> {
   const client = new Client({ connectionString: process.env.E2E_SUPERUSER_URL });
   await client.connect();
@@ -355,12 +378,12 @@ export async function recordChargeDebit(
     await client.query("SET LOCAL session_replication_role = replica");
     const updated = await client.query(
       `UPDATE payments SET status = $3::payment_status,
-         failure_code = CASE WHEN $3::text = 'failed' THEN 'refer_to_customer' END,
+         failure_code = CASE WHEN $3::text = 'failed' THEN $4::text END,
          settled_at = CASE WHEN $3::text = 'pending' THEN NULL ELSE now() END
        WHERE id IN (SELECT item.payment_id FROM debit_items item
          JOIN ledger_lines line ON line.id = item.ledger_line_id
          WHERE line.rental_id = $1 AND line.description = $2)`,
-      [rentalId, description, status],
+      [rentalId, description, status, failureCode],
     );
     if (updated.rowCount === 0) {
       await client.query(
@@ -381,7 +404,7 @@ export async function recordChargeDebit(
              status, mandate_id, requested_at, stripe_payment_intent_id, failure_code, settled_at)
            SELECT line.operator_id, rental.renter_id, line.rental_id, 'one_off_debit', 'becs_debit',
              line.amount_cents, $3::payment_status, mandate.id, now(), $4,
-             CASE WHEN $3::text = 'failed' THEN 'refer_to_customer' END,
+             CASE WHEN $3::text = 'failed' THEN $5::text END,
              CASE WHEN $3::text = 'pending' THEN NULL ELSE now() END
            FROM ledger_lines line
            JOIN rentals rental ON rental.id = line.rental_id
@@ -394,9 +417,34 @@ export async function recordChargeDebit(
          SELECT debit.operator_id, debit.rental_id, debit.id, line.id, 1, debit.amount_cents
          FROM debit JOIN ledger_lines line
            ON line.rental_id = debit.rental_id AND line.description = $2`,
-        [rentalId, description, status, madeUp("pi")],
+        [rentalId, description, status, madeUp("pi"), failureCode],
       );
     }
+    await client.query("COMMIT");
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * The Renter's direct debit as their bank ending it leaves it, or working
+ * again so later tests find it set up (the ending itself, and who is told,
+ * are proven in the app's own tests).
+ */
+export async function recordDirectDebitEnded(rentalId: string, isEnded: boolean): Promise<void> {
+  const client = new Client({ connectionString: process.env.E2E_SUPERUSER_URL });
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL session_replication_role = replica");
+    await client.query(
+      `UPDATE payment_mandates SET
+         status = CASE WHEN $2::boolean THEN 'inactive' ELSE 'active' END::mandate_status,
+         end_reason = CASE WHEN $2::boolean THEN 'cancelled' END::mandate_end_reason,
+         ended_at = CASE WHEN $2::boolean THEN now() END
+       WHERE renter_id = (SELECT renter_id FROM rentals WHERE id = $1)`,
+      [rentalId, isEnded],
+    );
     await client.query("COMMIT");
   } finally {
     await client.end();
