@@ -398,6 +398,12 @@ export const DEBIT_UNMATCHED_CODE = "unmatched";
  */
 export const STRIPE_DISCONNECTED_CODE = "stripe_disconnected";
 /**
+ * Our reason for a debit cancelled in the business's own Stripe account
+ * with no failure reported for it: Stripe gives no code for that, and
+ * without one it would read as failed for no reason. Nothing was taken.
+ */
+export const DEBIT_CANCELLED_CODE = "cancelled_in_stripe";
+/**
  * The failure codes that are ours or the business's, never the Renter's:
  * slice 6 must send no "your payment failed" email and add no fee for one.
  */
@@ -405,6 +411,7 @@ export const OWN_FAILURE_CODES: ReadonlySet<string> = new Set([
   DEBIT_NOT_SENT_CODE,
   DEBIT_UNMATCHED_CODE,
   STRIPE_DISCONNECTED_CODE,
+  DEBIT_CANCELLED_CODE,
 ]);
 
 /** What recovery does with a reserved debit Stripe's answer was never saved for. */

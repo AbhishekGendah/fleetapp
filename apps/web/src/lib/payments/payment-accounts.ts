@@ -220,11 +220,17 @@ const CHECKOUT_EVENTS: ReadonlySet<string> = new Set([
   "v1.checkout.session.async_payment_failed",
 ]);
 const MANDATE_EVENT = "v1.mandate.updated";
-/** A debit we asked for is on its way, cleared or bounced (docs/plans/phase-4-slice-5.md). */
+/**
+ * A debit we asked for is on its way, cleared or bounced
+ * (docs/plans/phase-4-slice-5.md), or was cancelled in the business's own
+ * Stripe account (step 6b): without that one it read "on its way" until
+ * the 7-day re-read, holding back other charges.
+ */
 const DEBIT_EVENTS: ReadonlySet<string> = new Set([
   "v1.payment_intent.processing",
   "v1.payment_intent.succeeded",
   "v1.payment_intent.payment_failed",
+  "v1.payment_intent.canceled",
 ]);
 /** A refund the business made in Stripe was made, moved on or failed (review A5-4). */
 const REFUND_EVENTS: ReadonlySet<string> = new Set([
@@ -263,6 +269,7 @@ const DEBIT_EVENT_STATUSES: Readonly<Record<string, DebitRead["status"]>> = {
   "v1.payment_intent.processing": "processing",
   "v1.payment_intent.succeeded": "succeeded",
   "v1.payment_intent.payment_failed": "failed",
+  "v1.payment_intent.canceled": "failed",
 };
 
 /**

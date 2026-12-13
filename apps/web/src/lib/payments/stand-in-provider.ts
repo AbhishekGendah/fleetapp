@@ -1,6 +1,10 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 
-import type { PaymentAccountStatus, StripePaymentMethod } from "@fleetapp/core";
+import {
+  DEBIT_CANCELLED_CODE,
+  type PaymentAccountStatus,
+  type StripePaymentMethod,
+} from "@fleetapp/core";
 import { z } from "zod";
 
 import { STAND_IN_CHECKOUT_PATH } from "../paths";
@@ -72,6 +76,11 @@ export interface StandInPayments extends PaymentsProvider {
     isPaid: boolean,
     options?: { occurredAt?: Date; failureCode?: string; feeCents?: number },
   ): SignedEvent;
+  /**
+   * The business cancels a debit in its own Stripe account before the bank
+   * answered: gives the event Stripe would send.
+   */
+  cancelDebit(paymentIntentId: string, options?: { occurredAt?: Date }): SignedEvent;
   /** "Stripe" no longer has when a debit's outcome happened (it keeps that for 30 days). */
   forgetDebitOutcomeTime(paymentIntentId: string): void;
   /** The next look-ups of when a debit's outcome happened fail, as if Stripe were down. */
@@ -361,6 +370,7 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
         mandateId: request.mandateId,
         paymentId: request.paymentId,
         feeCents: null,
+        cancelledAt: null,
       };
       const debit: StandInDebit = {
         accountId,
@@ -427,6 +437,22 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
       return signed({
         id: standInId("evt"),
         type: isPaid ? "v1.payment_intent.succeeded" : "v1.payment_intent.payment_failed",
+        accountId: debit.accountId,
+        objectId: paymentIntentId,
+        ...(options.occurredAt ? { occurredAt: options.occurredAt } : {}),
+      });
+    },
+    cancelDebit(paymentIntentId, options = {}) {
+      const debit = debitOf(paymentIntentId);
+      const cancelledAt = options.occurredAt ?? new Date();
+      debits.set(paymentIntentId, {
+        ...debit,
+        outcomeAt: cancelledAt,
+        read: { ...debit.read, status: "failed", failureCode: DEBIT_CANCELLED_CODE, cancelledAt },
+      });
+      return signed({
+        id: standInId("evt"),
+        type: "v1.payment_intent.canceled",
         accountId: debit.accountId,
         objectId: paymentIntentId,
         ...(options.occurredAt ? { occurredAt: options.occurredAt } : {}),

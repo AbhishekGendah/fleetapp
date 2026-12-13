@@ -2,6 +2,7 @@ import {
   type DebitFailureSource,
   DEBIT_NOT_SENT_CODE,
   isStripeLimitFailure,
+  DEBIT_CANCELLED_CODE,
   DEBIT_UNMATCHED_CODE,
   type PaymentPurpose,
   storableFailureCode,
@@ -161,8 +162,9 @@ export type DebitReadArrival = "answer" | "reported";
  * limit codes is Stripe's refusal however it arrives. Reported with a
  * reason after we had recorded the debit as on its way, the bank did not
  * pay it. Otherwise it is not known, and is not guessed: a debit whose
- * answer never reached us, found failed; or one reported with no reason
- * at all (a debit cancelled in the business's own Stripe account reads so).
+ * answer never reached us, found failed; one reported with no reason at
+ * all; or one cancelled in the business's own Stripe account (no bank
+ * reported anything).
  */
 function failureSourceOf(
   debit: LockedDebit,
@@ -172,7 +174,8 @@ function failureSourceOf(
   if (arrival === "answer" || isStripeLimitFailure(failureCode)) {
     return "stripe_refused";
   }
-  return debit.stripePaymentIntentId === null || failureCode === null ? null : "bank";
+  const isReportedByBank = failureCode !== null && failureCode !== DEBIT_CANCELLED_CODE;
+  return debit.stripePaymentIntentId === null || !isReportedByBank ? null : "bank";
 }
 
 /** A debit's change of status, with everything that changes with it. */

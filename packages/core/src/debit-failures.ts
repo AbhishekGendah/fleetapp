@@ -1,5 +1,6 @@
 import { PAYMENT_STATUS_LABELS, type PaymentStatus } from "./direct-debits";
 import {
+  DEBIT_CANCELLED_CODE,
   DEBIT_NOT_SENT_CODE,
   DEBIT_UNMATCHED_CODE,
   STRIPE_DISCONNECTED_CODE,
@@ -95,7 +96,7 @@ export function isStripeLimitFailure(code: string | null): boolean {
   return code !== null && (STRIPE_LIMIT_FAILURE_CODES as readonly string[]).includes(code);
 }
 
-/** Every code Stripe lists for a failed Australian BECS debit, and our own three. */
+/** Every code Stripe lists for a failed Australian BECS debit, and our own four. */
 const DEBIT_FAILURE_ROWS: Readonly<Record<string, DebitFailureRow>> = {
   refer_to_customer: {
     group: "renter_bank",
@@ -160,6 +161,11 @@ const DEBIT_FAILURE_ROWS: Readonly<Record<string, DebitFailureRow>> = {
       status: NOT_CONFIRMED_LABEL,
       reason: "It did not match our records, so it was never confirmed",
     },
+  },
+  [DEBIT_CANCELLED_CODE]: {
+    group: "needs_checking",
+    businessText: "Cancelled in your Stripe account, so nothing was taken",
+    renterOutcome: { status: "Cancelled", reason: "It was cancelled, so nothing was taken" },
   },
   [STRIPE_DISCONNECTED_CODE]: {
     group: "needs_checking",

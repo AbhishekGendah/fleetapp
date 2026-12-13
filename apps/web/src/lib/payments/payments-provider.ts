@@ -127,6 +127,8 @@ export interface DebitRead {
   paymentId: string | null;
   /** Stripe's fee, once Stripe has worked it out. */
   feeCents: number | null;
+  /** When it was cancelled at Stripe, for one that was: Stripe's own time of that outcome. */
+  cancelledAt: Date | null;
 }
 
 /** A debit's outcome whose time at Stripe is asked for: no earlier than `since`. */

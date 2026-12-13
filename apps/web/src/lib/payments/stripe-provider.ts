@@ -2,6 +2,7 @@ import "server-only";
 
 import {
   CHECKOUT_PURPOSES,
+  DEBIT_CANCELLED_CODE,
   STRIPE_CAPABILITY_STATUSES,
   type PaymentAccountStatus,
   type StripeCapabilityStatus,
@@ -281,6 +282,7 @@ const debitIntentSchema = z.object({
   customer: z.string().nullable(),
   metadata: z.record(z.string(), z.string()).nullable(),
   last_payment_error: z.object({ code: z.string().optional() }).nullable().optional(),
+  canceled_at: z.number().int().nullish(),
   latest_charge: z
     .object({
       payment_method_details: z
@@ -337,11 +339,26 @@ function debitCallOptions(accountId: string): {
   };
 }
 
+/** A PaymentIntent cancelled at Stripe (by the business, in its own Stripe account). */
+const CANCELLED_INTENT_STATUS = "canceled";
 /** A PaymentIntent in these states will not take the money: the debit failed. */
 const FAILED_INTENT_STATUSES: ReadonlySet<string> = new Set([
   "requires_payment_method",
-  "canceled",
+  CANCELLED_INTENT_STATUS,
 ]);
+
+/**
+ * Why a failed debit failed: Stripe's code where it gives one. A debit
+ * cancelled with no failure before it carries none, so it gets our own
+ * code; one that failed at the bank and was cancelled afterwards keeps the
+ * bank's reason.
+ */
+function failureCodeOf(intent: z.infer<typeof debitIntentSchema>): string | null {
+  const stripeCode = intent.last_payment_error?.code ?? null;
+  return stripeCode === null && intent.status === CANCELLED_INTENT_STATUS
+    ? DEBIT_CANCELLED_CODE
+    : stripeCode;
+}
 
 /** A debit's PaymentIntent, as Stripe returns it, in the app's words. */
 export function debitReadOf(raw: unknown): DebitRead {
@@ -351,12 +368,16 @@ export function debitReadOf(raw: unknown): DebitRead {
   return {
     paymentIntentId: intent.id,
     status: intent.status === "succeeded" ? "succeeded" : isFailed ? "failed" : "processing",
-    failureCode: isFailed ? (intent.last_payment_error?.code ?? null) : null,
+    failureCode: isFailed ? failureCodeOf(intent) : null,
     amountCents: intent.amount,
     customerId: intent.customer,
     mandateId: intent.latest_charge?.payment_method_details?.au_becs_debit?.mandate ?? null,
     paymentId,
     feeCents: intent.latest_charge?.balance_transaction?.fee ?? null,
+    cancelledAt:
+      intent.status === CANCELLED_INTENT_STATUS && intent.canceled_at
+        ? new Date(intent.canceled_at * MILLISECONDS_PER_SECOND)
+        : null,
   };
 }
 

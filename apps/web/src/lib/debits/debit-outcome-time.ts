@@ -24,6 +24,10 @@ export async function stripeOutcomeTimeOf(
   if (read.status === "processing") {
     return null;
   }
+  // A cancelled debit carries Stripe's own time; no failure event exists to look for.
+  if (read.cancelledAt) {
+    return read.cancelledAt;
+  }
   try {
     return await provider.findDebitOutcomeTime(accountId, {
       paymentIntentId: read.paymentIntentId,
