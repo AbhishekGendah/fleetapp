@@ -1,6 +1,7 @@
 import {
   bondToCollectCents,
   directDebitState,
+  isBankDebitMethod,
   isOvertakenMandate,
   mandateStatusOf,
   storableFailureCode,
@@ -26,6 +27,7 @@ import { and, asc, eq, lte, ne, sql } from "drizzle-orm";
 
 import { bondAccountIn, type BondMovementRow } from "../bonds/bond-account";
 import { lockPaymentRental } from "../bonds/bond-records";
+import { addFailureNotices, addMandateEndNotices } from "../notices/failure-notice-records";
 import type { CheckoutOutcome } from "./payments-provider";
 import { businessDayOf } from "./business-day";
 import { isCheckoutCutOff, settleCheckout } from "./stripe-checkouts";
@@ -425,6 +427,17 @@ async function recordBondPayment(
     amountCents: payment.amountCents,
     status,
   });
+  // A bond by bank debit that bounced days later: told like a failed debit. A
+  // card refused on Stripe's page is seen there by the Renter, and tells nobody.
+  if (status === "failed" && isBankDebitMethod(payment.method)) {
+    await addFailureNotices(
+      tx,
+      operatorId,
+      { id: row.id, rentalId: reference.rentalId },
+      failureCode,
+      now,
+    );
+  }
   if (status === "succeeded") {
     await addBondReceived(
       tx,
@@ -518,4 +531,8 @@ export async function applyMandateStatus(
     .set({ ...mandateChange(status, now), updatedAt: now })
     .where(eq(paymentMandates.id, mandate.id));
   await logSystem(tx, operatorId, ACTIVITY_ENTITY_TYPES.paymentMandate, mandate.id, { status });
+  // One that was working and is now ended by the Renter or their bank: the business and the Renter are told.
+  if (status === "inactive" && mandate.status === "active") {
+    await addMandateEndNotices(tx, operatorId, mandate, now);
+  }
 }

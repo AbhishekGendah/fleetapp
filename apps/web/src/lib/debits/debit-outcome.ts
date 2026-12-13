@@ -19,6 +19,7 @@ import {
 import { and, eq, isNull } from "drizzle-orm";
 
 import { lockPaymentRental } from "../bonds/bond-records";
+import { addFailureNotices } from "../notices/failure-notice-records";
 import { businessDayOf } from "../payments/business-day";
 import type { DebitRead } from "../payments/payments-provider";
 import { addStripeLineOnce } from "./stripe-ledger-lines";
@@ -321,6 +322,9 @@ async function saveReadChanges(
     action: ACTIVITY_ACTIONS.statusChanged,
     valuesAfter: loggedStatusChange(debit, statusChange),
   });
+  if (statusChange.status === "failed") {
+    await addFailureNotices(tx, operatorId, debit, statusChange.failureCode, now);
+  }
 }
 
 /**
@@ -424,7 +428,7 @@ export interface DebitFailure {
 async function markDebitFailed(
   tx: AnyTransaction,
   operatorId: string,
-  debitId: string,
+  { id: debitId, rentalId }: { id: string; rentalId: string },
   failure: DebitFailure,
   now: Date,
   logged: Record<string, unknown> = {},
@@ -457,6 +461,10 @@ async function markDebitFailed(
       ...logged,
     },
   });
+  // "Not sent" is told only once it is final: until then Stripe may have it after all.
+  if (failureCode !== DEBIT_NOT_SENT_CODE || isFinal) {
+    await addFailureNotices(tx, operatorId, { id: debitId, rentalId }, failureCode, now);
+  }
 }
 
 /**
@@ -501,7 +509,7 @@ export async function failReservedDebit(
   if (!locked) {
     return false;
   }
-  await markDebitFailed(tx, operatorId, debit.id, failure, now);
+  await markDebitFailed(tx, operatorId, debit, failure, now);
   return true;
 }
 
@@ -538,6 +546,7 @@ export async function markNotSentFinal(
     action: ACTIVITY_ACTIONS.updated,
     valuesAfter: { failureCode: DEBIT_NOT_SENT_CODE, isNotSentFinal: true },
   });
+  await addFailureNotices(tx, operatorId, debit, DEBIT_NOT_SENT_CODE, now);
   return true;
 }
 
@@ -557,7 +566,7 @@ export async function failNotSentAsUnmatched(
   if (!locked) {
     return false;
   }
-  await markDebitFailed(tx, operatorId, debit.id, UNMATCHED, now, {
+  await markDebitFailed(tx, operatorId, debit, UNMATCHED, now, {
     wasMarked: DEBIT_NOT_SENT_CODE,
   });
   return true;
@@ -585,7 +594,7 @@ export async function failDisconnectedPayment(
     return false;
   }
   // What it was and for how much: the business checks it in Stripe from the log too (review B-4).
-  await markDebitFailed(tx, operatorId, debit.id, DISCONNECTED, now, {
+  await markDebitFailed(tx, operatorId, debit, DISCONNECTED, now, {
     purpose: locked.purpose,
     amountCents: locked.amountCents,
   });
