@@ -1920,9 +1920,10 @@ slice 5 (weekly debits) is live; next slice 6 (failed payments and
 money owing), approved 13 Dec and built in six steps
 (docs/plans/phase-4-slice-6.md): **step 6a (foundations) is built and on
 main (13 Dec). Step 6b (telling people; recording and ticking off) is
-built and reviewed on the working branch (13 Dec), waiting for Abhi's
-say-so to merge (database updates 0073 and 0074). Next: step 6c (the
-second try).**
+built, reviewed and merged into main on 14 Dec 2026 (Abhi: "Yes").
+GitHub's checks and "Migrate and deploy" both passed, so database
+updates 0073 and 0074 have run on the dev database and step 6b is on the
+dev site. Next: step 6c (the second try).**
 Then 7 (closing a rental: bond refund, closing statement) and 8
 (profit per car, money on the dashboard), whose plans (5 Nov) still
 need refreshing and his approval; each now lists where it no longer
@@ -2036,15 +2037,15 @@ generator needs Abhi's say-so.
 
 ## Open items
 
-- **Slice 6 step 6b, part 2 (built 13 Dec, on the working branch).**
-  **For Abhi:** after the merge, try O-617 to O-626 and the changed rows
+- **Slice 6 step 6b, part 2 (built 13 Dec, on the dev site since 14 Dec).**
+  **For Abhi:** try O-617 to O-626 and the changed rows
   O-578, O-580, O-581, O-584 and O-585. Decide later (launch checklist): whether "Checked" needs an
   un-tick; whether failures that need checking but were not cut off by
   a disconnect belong on a list.
 
-- **Slice 6 step 6b, part 1 (built 13 Dec, on the working branch).**
-  **For Abhi:** (1) say whether to merge the working branch into main
-  (that applies database updates 0073 and 0074 to the dev database). (2) In the dev Stripe
+- **Slice 6 step 6b, part 1 (built 13 Dec, on the dev site since 14 Dec).**
+  **For Abhi:** (1) Merged 14 Dec (database updates 0073 and 0074 have
+  run on the dev database). (2) In the dev Stripe
   account, add `payment_intent.canceled` to the events the app is sent
   (one step at a time, when he is ready; again for live at launch).
   (3) Try O-608 to O-616 and the changed rows O-557 and O-591; the
