@@ -14440,7 +14440,6 @@
         "business_cannot_debit",
         "paused",
         "rental_closed",
-        "money_on_its_way",
         "not_made"
       ]
     },

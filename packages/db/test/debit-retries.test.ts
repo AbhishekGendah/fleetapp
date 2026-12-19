@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 
 import {
   addDays,
+  addWorkingDays,
   DEBIT_FAILURE_RULES,
   debitFailureGroup,
   KNOWN_DEBIT_FAILURE_CODES,
+  MAXIMUM_SECOND_TRY_WORKING_DAYS,
+  RETRY_LAPSE_DAYS,
   todayInTimeZone,
 } from "@fleetapp/core";
 import { and, eq, sql } from "drizzle-orm";
@@ -164,13 +167,15 @@ describe("a second try or a re-send booked after a failed debit", () => {
     part: Part,
     values: {
       tryNumber?: number;
-      tryKind?: "first" | "second_try" | "resend";
+      tryKind?: "first" | "second_try" | "resend" | "by_business";
+      /** What the debit asks for the part, when not all of it. */
+      cents?: number;
     } & PaymentValues = {},
     operatorId = operatorAId,
   ): Promise<string> {
-    const { tryNumber = 1, tryKind = "first", ...payment } = values;
+    const { tryNumber = 1, tryKind = "first", cents, ...payment } = values;
     const rental = rentalOf[operatorId]!;
-    const amountCents = part.startsAt ? RENT_CENTS : CHARGE_CENTS;
+    const amountCents = cents ?? (part.startsAt ? RENT_CENTS : CHARGE_CENTS);
     return as(operatorId, async (tx) => {
       const [debit] = await tx
         .insert(schema.payments)
@@ -381,6 +386,56 @@ describe("a second try or a re-send booked after a failed debit", () => {
       expect(await postgresErrorCodeOf(book(bond!.id))).toBe(CHECK_VIOLATION);
     });
 
+    it("books a second try only after a first try or its re-send, and a re-send only after a first try", async () => {
+      /** A week whose first debit failed, tried again as booked: the new debit, failed in turn. */
+      const triedAgain = async (kind: RetryKind, first: string, then: string) => {
+        const week = await addRentWeek();
+        const retryId = await book(await failedFirstTry(week, first), kind);
+        const again = await debitPart(week, { tryNumber: 2, tryKind: kind });
+        await markMade(retryId, again);
+        await fail(again, then);
+        return again;
+      };
+      // After a second try: never a third, nor a re-send of one that was not sent.
+      const unpaidTwice = await triedAgain("second_try", BOUNCED, BOUNCED);
+      expect(await postgresErrorCodeOf(book(unpaidTwice))).toBe(CHECK_VIOLATION);
+      const secondNotSent = await triedAgain("second_try", BOUNCED, NOT_SENT);
+      expect(await postgresErrorCodeOf(book(secondNotSent, "resend"))).toBe(CHECK_VIOLATION);
+      // After a re-send that was not sent either: never sent a third time.
+      const notSentTwice = await triedAgain("resend", NOT_SENT, NOT_SENT);
+      expect(await postgresErrorCodeOf(book(notSentTwice, "resend"))).toBe(CHECK_VIOLATION);
+
+      // After a try the business asked for: never the app's to try again.
+      const asked = await debitPart(await addRentWeek(), { tryKind: "by_business" });
+      await fail(asked);
+      expect(await postgresErrorCodeOf(book(asked))).toBe(CHECK_VIOLATION);
+
+      // After a re-send the bank then did not pay: its one second try.
+      await book(await triedAgain("resend", NOT_SENT, BOUNCED));
+    });
+
+    it("refuses a failed debit with no parts recorded: there would be nothing to size", async () => {
+      const rental = rentalOf[operatorAId]!;
+      const [empty] = await as(operatorAId, (tx) =>
+        tx
+          .insert(schema.payments)
+          .values({
+            operatorId: operatorAId,
+            renterId: rental.renterId,
+            rentalId: rental.rentalId,
+            purpose: "one_off_debit",
+            method: "becs_debit",
+            amountCents: CHARGE_CENTS,
+            status: "pending",
+            mandateId: rental.mandateId,
+            requestedAt: new Date(),
+          })
+          .returning({ id: schema.payments.id }),
+      );
+      await fail(empty!.id);
+      expect(await postgresErrorCodeOf(book(empty!.id))).toBe(CHECK_VIOLATION);
+    });
+
     it("books one of a kind per failed debit, for good", async () => {
       const bounced = await failedFirstTry(await addRentWeek());
       const retryId = await book(bounced);
@@ -395,6 +450,13 @@ describe("a second try or a re-send booked after a failed debit", () => {
       expect(await postgresErrorCodeOf(book(bounced, "second_try", day(-1)))).toBe(CHECK_VIOLATION);
       expect(await postgresErrorCodeOf(book(bounced, "second_try", day(9)))).toBe(CHECK_VIOLATION);
       await book(bounced, "second_try", day(8));
+      // The 8 covers the longest setting from any day of the week, and a day for the clocks.
+      const LONGEST_AHEAD_DAYS = 8;
+      for (let weekday = 0; weekday < 7; weekday += 1) {
+        const from = addDays("2026-12-14", weekday);
+        const longest = addWorkingDays(from, MAXIMUM_SECOND_TRY_WORKING_DAYS);
+        expect(longest <= addDays(from, LONGEST_AHEAD_DAYS - 1), from).toBe(true);
+      }
       const unsent = await failedFirstTry(await addRentWeek(), NOT_SENT);
       expect(await postgresErrorCodeOf(book(unsent, "resend", day(2)))).toBe(CHECK_VIOLATION);
       expect(await postgresErrorCodeOf(book(unsent, "resend", day(-2)))).toBe(CHECK_VIOLATION);
@@ -500,10 +562,61 @@ describe("a second try or a re-send booked after a failed debit", () => {
       const late = await addRentWeek();
       const retryId = await book(await failedFirstTry(late));
       const tryLate = () => debitPart(late, { tryNumber: 2, tryKind: "second_try" });
-      await age(retryId, { dueOn: addDays(today(), -8) });
+      // The app's own number of days (`RETRY_LAPSE_DAYS`), so the two cannot drift apart.
+      await age(retryId, { dueOn: addDays(today(), -(RETRY_LAPSE_DAYS + 1)) });
       expect(await postgresErrorCodeOf(tryLate())).toBe(CHECK_VIOLATION);
-      await age(retryId, { dueOn: addDays(today(), -7) });
+      await age(retryId, { dueOn: addDays(today(), -RETRY_LAPSE_DAYS) });
       await markMade(retryId, await tryLate());
+    });
+
+    it("never takes more for a part than the failed debit asked for it", async () => {
+      const week = await addRentWeek();
+      const PART_CENTS = RENT_CENTS - 100_00;
+      const bounced = await debitPart(week, { cents: PART_CENTS });
+      await fail(bounced);
+      const retryId = await book(bounced);
+      const again = (cents: number) =>
+        debitPart(week, { tryNumber: 2, tryKind: "second_try", cents });
+      expect(await postgresErrorCodeOf(again(PART_CENTS + 1))).toBe(CHECK_VIOLATION);
+      expect(await postgresErrorCodeOf(again(RENT_CENTS))).toBe(CHECK_VIOLATION);
+      // Less is fine: some of it was paid another way since.
+      await markMade(retryId, await again(PART_CENTS - 50_00));
+    });
+
+    it("refuses a part of a second try or a re-send that belongs to no debit", async () => {
+      const week = await addRentWeek();
+      await book(await failedFirstTry(week));
+      const rental = rentalOf[operatorAId]!;
+      const loose = as(operatorAId, (tx) =>
+        tx.insert(schema.debitItems).values({
+          operatorId: operatorAId,
+          rentalId: rental.rentalId,
+          paymentId: null,
+          ledgerLineId: week.lineId,
+          instalment: 1,
+          amountCents: 0,
+          tryNumber: 2,
+          tryKind: "second_try",
+        }),
+      );
+      expect(await postgresErrorCodeOf(loose)).toBe(CHECK_VIOLATION);
+    });
+
+    it("refuses a re-send while it is not certain the first debit never reached Stripe", async () => {
+      const week = await addRentWeek();
+      const unsent = await failedFirstTry(week, NOT_SENT);
+      await book(unsent, "resend");
+      // As if "not sent" were not final after all: both could then be at the bank.
+      await superuser.db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+        await tx
+          .update(schema.payments)
+          .set({ notSentFinalAt: null })
+          .where(eq(schema.payments.id, unsent));
+      });
+      expect(await postgresErrorCodeOf(debitPart(week, { tryNumber: 2, tryKind: "resend" }))).toBe(
+        CHECK_VIOLATION,
+      );
     });
 
     it("goes by the debit's own time for a week's rent, as every week's debit does", async () => {
@@ -630,6 +743,39 @@ describe("a second try or a re-send booked after a failed debit", () => {
         CHECK_VIOLATION,
       );
       expect(await postgresErrorCodeOf((await bouncedCharge(2)).tryAgain())).toBe(CHECK_VIOLATION);
+    });
+
+    it("goes by the rental's own notice days when they are longer than the least allowed", async () => {
+      const LONGER_NOTICE_DAYS = 5;
+      const { rentalId } = rentalOf[operatorAId]!;
+      const setNoticeDays = (days: number | null) =>
+        superuser.db.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+          await tx.execute(
+            days === null
+              ? sql`update rentals set settings_snapshot = settings_snapshot - 'oneOffNoticeDays'
+                  where id = ${rentalId}`
+              : sql`update rentals set settings_snapshot = jsonb_set(settings_snapshot,
+                  '{oneOffNoticeDays}', to_jsonb(${days}::int)) where id = ${rentalId}`,
+          );
+        });
+      const [before] = await as(operatorAId, (tx) =>
+        tx
+          .select({ days: sql<number | null>`(settings_snapshot ->> 'oneOffNoticeDays')::int` })
+          .from(schema.rentals)
+          .where(eq(schema.rentals.id, rentalId)),
+      );
+      await setNoticeDays(LONGER_NOTICE_DAYS);
+      try {
+        // Told 4 days before: enough for the least allowed, not for this rental's 5.
+        expect(
+          await postgresErrorCodeOf((await bouncedCharge(LONGER_NOTICE_DAYS - 1)).tryAgain()),
+        ).toBe(CHECK_VIOLATION);
+        const inTime = await bouncedCharge(LONGER_NOTICE_DAYS);
+        await markMade(inTime.retryId, await inTime.tryAgain());
+      } finally {
+        await setNoticeDays(before?.days ?? null);
+      }
     });
 
     it("keeps a re-send to the notice the Renter was emailed for the charge itself", async () => {

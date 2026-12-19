@@ -17,7 +17,7 @@
 SET LOCAL lock_timeout = '10s';--> statement-breakpoint
 LOCK TABLE "operators", "rentals", "payments" IN SHARE ROW EXCLUSIVE MODE;--> statement-breakpoint
 CREATE TYPE "public"."debit_retry_kind" AS ENUM('second_try', 'resend');--> statement-breakpoint
-CREATE TYPE "public"."debit_retry_reason" AS ENUM('superseded', 'no_direct_debit', 'no_notice', 'out_of_window', 'business_cannot_debit', 'paused', 'rental_closed', 'money_on_its_way', 'not_made');--> statement-breakpoint
+CREATE TYPE "public"."debit_retry_reason" AS ENUM('superseded', 'no_direct_debit', 'no_notice', 'out_of_window', 'business_cannot_debit', 'paused', 'rental_closed', 'not_made');--> statement-breakpoint
 CREATE TYPE "public"."debit_retry_state" AS ENUM('booked', 'made', 'nothing_owing', 'lapsed', 'stopped');--> statement-breakpoint
 CREATE TABLE "debit_retries" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
@@ -73,7 +73,10 @@ GRANT EXECUTE ON FUNCTION "app"."debit_failure_allows_retry"(text, text, timesta
 -- What a booked try may say, checked as it is written and at every change.
 --
 -- Booked: only after a failed debit of the app's own (a week's debit or a
--- one-off debit, never a bond payment) whose failure allows that kind. A
+-- one-off debit, never a bond payment) whose failure allows that kind,
+-- and whose own parts are the right kind of try: a second try follows a
+-- first try or its re-send, a re-send a first try. So there is never a
+-- third automatic try, and none after a try the business asked for. A
 -- second try's day is ahead, by no more than the longest setting (5
 -- working days, a week with its weekend, and a day for the clock); a
 -- re-send's is the day it is booked.
@@ -115,6 +118,17 @@ BEGIN
       OR NOT "app"."debit_failure_allows_retry"(
         NEW.kind::text, failed.failure_code, failed.not_sent_final_at) THEN
       RAISE EXCEPTION 'a debit is tried again only after a failure that allows it'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM "debit_items" "i"
+      WHERE "i"."payment_id" = NEW.payment_id AND "i"."amount_cents" > 0
+    ) OR EXISTS (
+      SELECT 1 FROM "debit_items" "i" WHERE "i"."payment_id" = NEW.payment_id
+        AND ((NEW.kind = 'second_try' AND "i"."try_kind"::text NOT IN ('first', 'resend'))
+          OR (NEW.kind = 'resend' AND "i"."try_kind"::text <> 'first'))
+    ) THEN
+      RAISE EXCEPTION 'a second try follows a first try or its re-send, and a re-send a first try'
         USING ERRCODE = 'check_violation';
     END IF;
     IF today IS NULL
@@ -200,10 +214,12 @@ CREATE POLICY "debit_retries_web_tenant" ON "debit_retries" FOR ALL TO "web_app_
 --    every writer held the rental's lock first; this no longer leans on it).
 -- 2. A second try or a re-send is made only from its booked row
 --    (debit_retries), for a part of the failed debit that row names, whose
---    failure still allows that kind of try, on a day inside the row's days.
---    "Some earlier try", not "the try just before": a try the business asks
---    for in between does not hide the cause. That row is locked too: the
---    app marks it made in the same step.
+--    failure still allows that kind of try, on a day inside the row's days,
+--    and for no more than that failed debit asked for the part. "Some
+--    earlier try", not "the try just before": a try the business asks for
+--    in between does not hide the cause; where more than one row could
+--    match, the latest try's is taken, always the same one. That row is
+--    locked too: the app marks it made in the same step.
 -- 3. A one-off charge's part of a second try needs its own notice in place
 --    of the plan's (whose days have usually passed by then): the Renter was
 --    emailed the second try's day at least the rental's notice days before
@@ -223,6 +239,7 @@ DECLARE
   given "debit_notices"%ROWTYPE;
   weeks_in integer;
   booked "debit_retries"%ROWTYPE;
+  failed_cents integer;
   stated_days text;
 BEGIN
   SELECT * INTO charge FROM "ledger_lines" WHERE "id" = NEW.ledger_line_id;
@@ -287,10 +304,20 @@ BEGIN
         AND "p"."status" = 'failed'
         AND "app"."debit_failure_allows_retry"(
           "r"."kind"::text, "p"."failure_code", "p"."not_sent_final_at")
+      ORDER BY "earlier"."try_number" DESC, "r"."id"
+      LIMIT 1
       FOR NO KEY UPDATE OF "r";
     IF booked.id IS NULL OR NEW.payment_id IS NULL
       OR debit_day < booked.due_on OR debit_day > booked.due_on + 7 THEN
       RAISE EXCEPTION 'a second try or a re-send is made only from its booked row, inside its days'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT "earlier"."amount_cents" INTO failed_cents FROM "debit_items" "earlier"
+      WHERE "earlier"."payment_id" = booked.payment_id
+        AND "earlier"."ledger_line_id" = NEW.ledger_line_id
+        AND "earlier"."instalment" = NEW.instalment;
+    IF failed_cents IS NULL OR NEW.amount_cents > failed_cents THEN
+      RAISE EXCEPTION 'a part is tried again for no more than the failed debit asked for it'
         USING ERRCODE = 'check_violation';
     END IF;
   END IF;
