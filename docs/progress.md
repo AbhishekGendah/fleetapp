@@ -1912,6 +1912,60 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     message when their button goes (a bond entry's "Correct", "Record
     bond received" once the bond is full, "Reverse", "Pause automatic
     debits"); on docs/launch-checklist.md.
+- **Slice 6 step 6c, part 1 of 3: the second try and the re-send
+  (19 Dec; Abhi: "Approved, go ahead and build part 1").** On the
+  working branch `ccr-46704b59-jjyhfo`, not main.
+  - Plan and what was built: docs/plans/phase-4-slice-6c.md ("What part
+    1 built", "What the review found and changed"). Database update
+    `0075_debit_retries` (not applied anywhere until merged to main).
+  - When the Renter's bank does not pay a weekly or one-off debit and
+    gives no reason, one second try is booked, the rental's own number
+    of working days later (3 to start with), and made by the nightly
+    run on its night as a new debit: never more than the first asked,
+    never more than is still owing, never a third time. It waits while
+    debits are paused or the business cannot debit, and lapses 7 days
+    after its day.
+  - A debit that never reached Stripe is sent again once, the night
+    that is certain; the Renter is not told and nothing counts against
+    them.
+  - Settings → Payments: "Try a failed debit again after this many
+    working days" (0 to 5; 0 turns it off; each rental keeps the number
+    it was made with).
+  - The rental's page, Needs attention and the business's email say
+    the second try's day, what is holding it and what became of it.
+    The Renter's email says "We will try again on or after [day], and
+    will not start a new try after [day]", and names a one-off charge
+    the try will not carry.
+  - Choices made without asking, to tell Abhi: a week's rent on a
+    second try goes by the app's clock and does not wait for the
+    Renter's email (the plan's own choice; now put to him as a
+    decision); a booking the database refuses never undoes the failure
+    being recorded; a one-off charge's own second try is also made on a
+    rental not yet picked up; no second try is booked for a one-off
+    charge's own debit that could never be noticed in time; the
+    Renter's email wording above, per debit; when the Renter was told
+    is kept by the database's clock.
+  - Review: three reviewers (money, database and tenancy, wording and
+    tests), every finding checked by two independent checkers. No way
+    between businesses found, nothing critical or high. Confirmed and
+    fixed with tests, chiefly: a booked second try is now stopped if
+    Stripe later says the failed debit was paid or is on its way again
+    (it could have been taken twice); AGS is told by name when a debit
+    sent again and its first are both at Stripe; the Renter is still
+    emailed when the try was made before their email could go; and
+    nothing is promised on a screen or in an email that the night will
+    not do.
+  - Legal: docs/legal-notes.md ("Slice 6 step 6c, part 1"). For the
+    lawyer before any live business: a second try on a new day, the
+    failure email as the notice of that day for a one-off charge, and
+    the email's wording. Known limits and what is put off:
+    docs/launch-checklist.md ("Slice 6 step 6c, part 1").
+  - Test checklist: new rows O-627 to O-635; O-557, O-559, O-571,
+    O-579, O-591, O-606, O-608, O-609, O-612, O-613 and O-615 changed
+    and set back to "Not tested". Found while writing them: Stripe's
+    test bank account 111111113 fails as "account closed"; "the bank
+    did not pay it" is 222222227 (O-591 and O-608 corrected), and
+    Stripe does have test accounts for its limits (O-613 corrected).
 
 ## Next
 
@@ -1923,9 +1977,13 @@ main (13 Dec). Step 6b (telling people; recording and ticking off) is
 built, reviewed and merged into main on 14 Dec 2026 (Abhi: "Yes").
 GitHub's checks and "Migrate and deploy" both passed, so database
 updates 0073 and 0074 have run on the dev database and step 6b is on the
-dev site. Next: step 6c (the second try): its detailed plan
-(docs/plans/phase-4-slice-6c.md, 19 Dec) is waiting for Abhi's approval;
-nothing of it is built.**
+dev site. Step 6c (the second try): its detailed plan
+(docs/plans/phase-4-slice-6c.md) was approved by Abhi on 19 Dec 2026.
+Part 1 of 3 (booking and making the second try and the re-send, the
+setting, the wording) is built and reviewed on the working branch, not
+on main or the dev site. Next: part 2 (two unpaid in a row stops the
+Renter's debits), then part 3 (one email per Renter); all three are
+merged together, with Abhi's say-so (database update 0075).**
 Then 7 (closing a rental: bond refund, closing statement) and 8
 (profit per car, money on the dashboard), whose plans (5 Nov) still
 need refreshing and his approval; each now lists where it no longer
@@ -2039,12 +2097,26 @@ generator needs Abhi's say-so.
 
 ## Open items
 
-- **Slice 6 step 6c, the second try (plan written 19 Dec).**
-  docs/plans/phase-4-slice-6c.md. **For Abhi:** approve it or say what
-  to change. Decided by him on 19 Dec, in the plan: two unpaid in a row
-  is counted per direct debit (all that Renter's rentals stop), and one
-  email per Renter listing every car. Database update 0075 comes with
-  it.
+- **Slice 6 step 6c, the second try (plan approved 19 Dec; part 1 of 3
+  built 19 Dec on the working branch).** docs/plans/phase-4-slice-6c.md,
+  "What part 1 built" and "What the review found and changed". Decided
+  by Abhi on 19 Dec: two unpaid in a row is counted per direct debit
+  (all that Renter's rentals stop), and one email per Renter listing
+  every car. Database update 0075 runs when the step is merged; nothing
+  of it is on the dev site yet.
+  **For Abhi to decide:** whether a second try of rent should wait
+  until the Renter's email about the failure has gone (today it does
+  not: with the setting at 1 working day and a failure late in the day,
+  the second try is made in the night and the email the next morning
+  says "We tried this debit again on [day]").
+  **For Abhi to try once it is merged:** O-627 to O-635, and the changed
+  rows O-557, O-559, O-571, O-579, O-591, O-606, O-608, O-609, O-612,
+  O-613 and O-615. Stripe's test bank account for "the bank did not pay
+  it" (the one a second try follows) is BSB 000000, account 222222227;
+  rows O-591 and O-608 used to give 111111113, which is "account
+  closed", and are corrected.
+  Still to build: part 2 (two unpaid in a row) and part 3 (one email
+  per Renter), each with its own review.
 
 - **Slice 6 step 6b, part 2 (built 13 Dec, on the dev site since 14 Dec).**
   **For Abhi:** try O-617 to O-626 and the changed rows

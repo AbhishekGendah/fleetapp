@@ -1895,3 +1895,73 @@ Plan and choices: docs/plans/phase-4-slice-6.md ("What 6b built, part
   new sent to an existing one.
 - **Spam Act, a third party's terms.** No message is sent; nothing new
   is asked of Stripe.
+
+## Slice 6 step 6c, part 1: the second try and the re-send (19 Dec 2026, built)
+
+Plan and choices: docs/plans/phase-4-slice-6c.md ("What part 1 built").
+The questions already with the lawyer stand (docs/launch-checklist.md,
+"Slice 6 plan, stress-tested"): whether the rental contract and the
+Direct Debit Request allow a second try on a new day, and what notice it
+needs. Until they are answered no live business uses it; the setting
+can be 0.
+
+- **A second try is a new debit the Renter was told about (Stripe's
+  BECS Direct Debit Request service agreement; Australian Consumer Law
+  s 18).** Only where the bank gave no reason, once, never a third
+  time. The Renter's email states the day ("on or after") and the last
+  day, and Stripe sends its own notice before each debit. It takes no
+  more than the first debit asked for and no more than is still owing,
+  so money paid another way in the meantime is never taken twice.
+- **The failure email is the notice for a one-off charge.** A one-off
+  charge is part of a second try only if that email went at least the
+  rental's notice days (never under 3) before the day; the database
+  refuses it otherwise. Where it is left out, the email says so by name
+  ("but not for: ..."), so the Renter is never told a charge will be
+  debited that will not be, or debited for one they were not told of.
+  For the lawyer with the one-off notice wording: that an email about a
+  failed debit may also serve as the notice of the new day.
+- **A week's rent on a second try does not wait for the email.** The
+  week was already scheduled under the direct debit; a Renter with no
+  email address, or whose email was held by the limits or given up, is
+  still told by Stripe's own notice, and by nothing from us. With the
+  setting at 1 working day and a failure recorded after about 3:30pm
+  Perth time, the second try is made in the night before the Renter's
+  email goes at 9:30am: the email then says "We tried this debit again
+  on [day]" (found in the review, finding C2). Flagged for the lawyer
+  with the question above, and put to Abhi: whether a rent second try
+  should wait until the email has gone.
+- **"Will not start a new try after [day]" (Australian Consumer Law
+  s 18).** The email's last day is the last day the app asks the bank.
+  The money can leave the account a banking day or two later, so the
+  email never calls it the last day of the debit itself. For the lawyer
+  with the wording.
+- **Nothing is promised that will not happen.** The email gives no day
+  for a try the rental is no longer open for, says "if you have set up
+  a new direct debit by then" when the same email says the direct debit
+  has ended, and speaks of "this debit's part" of a charge left out, so
+  a charge split over weeks is not said to be dropped.
+- **A re-send is ours, never the Renter's.** A debit that never reached
+  Stripe is sent once more as a new debit; the Renter is not emailed
+  about a failure that was not theirs and nothing counts against them.
+- **Telling the Renter (Spam Act s 17; the debt collection guideline).**
+  The email stays a factual message about this payment: the day of the
+  next try, never the bank's reason, a total, a fee or "overdue". The
+  limits of step 6b (hours, 3 in 7 days, 10 in 30) are unchanged. A
+  failed second try is one more email inside those limits.
+- **Hardship.** Pausing a rental's debits still stops everything: a
+  booked try waits and lapses after its 7 days, and the Renter's email
+  is held. The page says by when debits would have to be resumed.
+- **What is kept (APP 11, rule 7).** `debit_retries` keeps which debit,
+  which rental, the kind, the day, what became of it, the debit it made
+  and when the Renter was emailed the day. The activity log keeps our
+  record IDs, the kind, the day and the outcome. No names, addresses,
+  bank details or Stripe free text. Each business's own (row-level
+  security); the admin app has no access.
+- **Records.** Rows are never removed and are kept with the ledger
+  (7 years).
+- **Sent overseas (APP 8), a third party's terms.** Nothing new is sent
+  to Stripe beyond the debit itself, which is asked for exactly as a
+  first debit is. Whether Stripe charges its failed-payment fee again
+  for a second try that fails is still to confirm with Stripe; the
+  setting's hint tells the business a fee applies to each failed debit.
+

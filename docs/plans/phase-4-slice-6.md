@@ -534,7 +534,8 @@ read out).
 ### 6c. The second try
 
 Detailed plan, checked against the code as built:
-docs/plans/phase-4-slice-6c.md (19 Dec 2026, waiting for approval). It
+docs/plans/phase-4-slice-6c.md (approved by Abhi 19 Dec 2026; part 1 of
+3 built that day on the working branch, see "What part 1 built"). It
 counts "two failures in a row" per direct debit, not per rental (Abhi,
 19 Dec).
 

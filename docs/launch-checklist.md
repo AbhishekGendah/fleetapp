@@ -523,17 +523,18 @@ Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
       step 6b. Older than 6a. Done in the code 13 Dec 2026 (step 6b);
       the Stripe destination's own list is the first item under "Slice 6
       step 6b" below.
-- [ ] Before step 6c's tests: give Stripe's stand-in a clock, so a repeated
+- [x] Before step 6c's tests: give Stripe's stand-in a clock, so a repeated
       request is forgotten after 24 hours as at Stripe (it now replays the
       first answer, a refusal too, until a test tells it to forget), and
       have it refuse the same
       request with changed details as Stripe does. A test that asks again
-      after 24 hours would otherwise pass falsely.
-- [ ] Step 6c's database update: the part rule checks which failure each
+      after 24 hours would otherwise pass falsely. Done 19 Dec 2026
+      (step 6c part 1).
+- [x] Step 6c's database update: the part rule checks which failure each
       kind of try follows, on "some earlier try", and locks the earlier
       tries' payments while it reads them (the plan's "Database changes").
       Until then nothing makes a second try, and every writer holds the
-      rental's lock.
+      rental's lock. Done 19 Dec 2026 in migration 0075 (step 6c part 1).
 - [ ] A payment is now dated the day Stripe says it cleared, which can be
       before a statement already issued (it was already possible for a
       payment recorded by hand with an earlier date). Nothing stored is
@@ -677,6 +678,68 @@ Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
       bond, rentals and Stripe pages tables while it adds its links
       (10-second limit, then it gives up and is run again). Not merged
       while the nightly jobs run.
+
+## Slice 6 step 6c, part 1: the second try and the re-send (19 Dec 2026)
+
+Left by the build and its review (docs/plans/phase-4-slice-6c.md, "What
+part 1 built"; docs/legal-notes.md, "Slice 6 step 6c, part 1").
+
+- [ ] **Before any live business:** the lawyer's answer on a second try
+      on a new day (already listed under "Slice 6 plan, stress-tested"),
+      and on the failure email serving as the notice of that day for a
+      one-off charge. If the answer is no, set the default of "Try a
+      failed debit again after this many working days" to 0.
+- [ ] Ask Stripe whether a second try that fails costs the A$2.50
+      failed-payment fee again (already listed), and prove the whole
+      cycle in the sandbox: fail, email, second try, clear; fail twice.
+- [ ] A one-off charge is left out of the second try when the Renter's
+      email goes the day after the failure early in the week (a failure
+      recorded after about 3:30pm on a Monday or Tuesday, Perth time),
+      or when the rental's notice days are longer than its second-try
+      days. The rental's page says so; nothing collects it by itself
+      until the Owing list (step 6e) and "Debit what's owing now" (6d).
+- [ ] Public holidays are not known to the app: a second try booked for
+      one is sent by Stripe on the next banking day.
+- [ ] A part that has to wait on the second try's night (other money on
+      its way) while another part is taken is not tried again by the app.
+- [ ] A second try that itself never reaches Stripe is not sent again:
+      the business is told "Not sent to Stripe".
+- [ ] Failures recorded before this update get no second try or re-send.
+- [ ] A rental's second-try days cannot be changed once it is out:
+      pausing its debits is the per-rental control. Decide whether a
+      logged change of terms is wanted (rule 14).
+- [ ] The Renter's own copy of their records ("Everything we hold")
+      lists a second try as one more weekly debit; it does not list the
+      booking itself, as it does not list the notices of step 6b.
+      Decide both together before launch (APP 12).
+- [ ] Database update 0075 takes brief locks on the operators, rentals
+      and payments tables while it adds its links (10-second limit, then
+      it gives up and is run again). Not merged while the nightly jobs
+      run. The update must be applied before the new code runs (every
+      recorded failure now reads the new table): the deploy already
+      does it in that order.
+- [ ] A second-try booking that the database refuses is only written to
+      the log ("The database refused to book a try after a failed
+      debit"), not alerted. It cannot happen by design. When log alerts
+      are set up before launch, alert on that line and on "refused to
+      record that a Renter was told".
+- [ ] Setting "Try a failed debit again after this many working days"
+      to 0 stops second tries for new rentals only: rentals already made
+      keep their number, and tries already booked are still made.
+      Decide whether a business needs a switch for all of its rentals.
+- [ ] For the lawyer, with the email wording: "We will try again on or
+      after [day], and will not start a new try after [last day]"; "We
+      tried this debit again on [day]" when the try was made before the
+      email could go; and a second try of rent made with no email from
+      us at all (no address, email held by the limits or given up).
+- [ ] With the defaults (3 working days, 3 days' notice) a one-off
+      charge is carried by the second try only when the Renter's email
+      goes the day the failure is recorded. Decide with one email per
+      Renter (step 6c part 3) whether the day should allow for the
+      email going the next morning.
+- [ ] The app's own tests give Stripe's stand-in the real time, so a
+      test with a made-up future clock never sees the stand-in forget a
+      request's key. The stand-in's own tests cover its clock.
 
 ## Documents
 

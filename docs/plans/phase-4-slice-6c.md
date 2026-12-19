@@ -1,6 +1,7 @@
 # Phase 4 slice 6, step 6c: the second try (detailed plan)
 
-Status: **waiting for Abhi's approval (19 Dec 2026).** Nothing is built.
+Status: **approved by Abhi 19 Dec 2026. Part 1 is built on the working
+branch ("What part 1 built" below); parts 2 and 3 are next.**
 
 The outline of this step is already approved (docs/plans/phase-4-slice-6.md,
 "6c. The second try", 13 Dec 2026). This is that outline checked against
@@ -357,6 +358,127 @@ checkers per finding), each with its checklist rows:
 
 Then merged to main with Abhi's say-so (migration 0075 on the dev
 database), and tried on the dev site with Stripe's failing test account.
+
+## What part 1 built (19 Dec 2026)
+
+Migration `0075_debit_retries` (not applied anywhere until the merge).
+Built: the stand-in's clock, the booking, the second try, the re-send,
+the setting, and the wording on the rental's page, Needs attention and
+both emails. Parts 2 (two unpaid in a row) and 3 (one email per Renter)
+are still to build.
+
+The choices made while building, each the cautious one:
+
+- **Booked in the failure's own step, and never able to undo it.** The
+  booking is written inside the step that records the failure. If the
+  database's own rules refuse it, only the booking is undone: the
+  failure is always recorded and reads "No automatic second try".
+- **Which try belongs to a part** is read from the part's own rows: a
+  second try or re-send is made only for the parts the failed debit is
+  still the latest try of.
+- **The database checks every step itself.** A later try is refused
+  without its booked row, outside its days, after a failure that does
+  not allow that kind, or (for a one-off charge) without the Renter
+  emailed in time. A row is marked made only by a debit reserved a
+  moment ago whose parts are all its own.
+- **Clocks.** A week's rent on a second try goes by the app's own clock
+  for its day, as every weekly debit does. A one-off charge's part is
+  also held to the database's clock, as its first try is.
+- **When the Renter was told** is recorded by the database's clock at
+  the moment their email is marked sent. If that record cannot be made,
+  the email still counts as sent and the charge is simply left out.
+- **A booked try while debits are paused** reads "A second try is
+  booked, but automatic debits are paused: it is made only if they are
+  resumed before [last day]" ("before", because that day's run comes in
+  the night). Resume's question says a booked second try will then be
+  made, and when. A re-send promises nothing of a resume: a week that
+  began before the resume is not debited.
+- **The Renter's email, per debit.** Each failed debit in the email says
+  for itself whether it will be tried again (the plan's part 3 then
+  puts every car in one email): "We will try again on or after [day],
+  and will not start a new try after [last day]." A one-off charge the
+  second try will not carry is named: "but not for this debit's part
+  of: [charge]. We will not try that part again automatically." A debit
+  of one-off charges only that would all be left out is told as not
+  tried again.
+- **A charge left out of a try that was made** shows under the failed
+  debit while it is still owing: "Left out of the second try: [charge].
+  Collect that part another way". The business is not emailed again
+  about it (the Owing list of step 6e will carry it).
+- **Old tests.** Tests that proved a debit never sent was never sent
+  again now prove it is sent again once, as a new debit.
+
+### What the review found and changed (19 Dec 2026)
+
+Deep review: three separate reviewers (money, database and tenancy,
+wording and tests), and every finding checked by two independent
+checkers. Nothing critical or high; no path that reaches another
+business's data; no ordinary sequence that debits twice. Every finding
+was confirmed by both checkers. What was changed, each with a test:
+
+- **A second try is stopped if Stripe later says the failed debit was
+  paid, or is on its way again** (only possible if someone asks Stripe
+  for the same debit a second time in the business's own Stripe
+  account; the app never does). Before, the booked try would still have
+  been made. AGS is alerted in both cases.
+- **A debit sent again, whose first then turns out to be at Stripe
+  after all and paid:** both may be taken. It cannot be prevented (it
+  needs Stripe's own look-up to miss a debit for a day), so AGS is
+  alerted by name to have one refunded.
+- **A one-off charge's own second try is made on a rental not yet
+  picked up,** as its first try was. Before, it would have waited and
+  lapsed after the Renter was told a day.
+- **No second try is booked for a one-off charge's own debit that could
+  never be made:** its day would come before the notice a one-off
+  charge needs could run (the setting at 1 or 2 working days, or the
+  rental's notice days longer than the wait). Before, a day was shown
+  to the business and the try was then stopped.
+- **If the database refuses a one-off charge's part on the night, the
+  rent is still tried again alone,** and AGS is told.
+- **The day a try is judged by is the day its debit is dated,** taken
+  from one reading of the clock in the business's own timezone.
+- **The database now also holds:** a part is never tried again for
+  more than the failed debit asked for it; a second try follows only a
+  first try or its re-send, a re-send only a first try; where more than
+  one booked row could match, always the same one is taken.
+- **The Renter is still emailed when the second try was made before
+  their email could go** (a short setting and a failure late in the
+  day). It says "We tried this debit again on [day]", never "We will
+  not try this debit again". Before, the email was withdrawn and a
+  second debit could reach their bank with no word from us.
+- **Nothing is promised that the night will not do.** The business's
+  line and the Renter's email no longer give a day for a try the
+  rental is no longer open for; a paused, closed or no-direct-debit
+  hold is said on the rental's page; a second try that will leave its
+  one-off charges out says so beforehand ("for the rent only"); money
+  left out of a try that was made reads "Tried again on [day], without
+  what is still owing here: collect it another way" on Overdue.
+- **Smaller wording:** "The second try was not paid either" only when
+  the bank refused it (otherwise "This was the second try. No more
+  automatic tries"); a debit "not sent" still being checked says it is
+  sent again once that is certain; a reason no screen could ever show
+  was removed.
+- **Rule 19:** recording that the Renter was told a second try's day is
+  now written to the activity log.
+
+Left as they are, with the reason:
+
+- A booking the database refuses is logged, not alerted. It cannot
+  happen by design (the same rule is on both sides, proven by a test
+  for every failure code); reporting it would mean threading a new
+  return through the three money paths that record a failure. Listed
+  in docs/launch-checklist.md for when log alerts are set up.
+- The app's tests give Stripe's stand-in the real time; the stand-in's
+  own tests cover its clock.
+- The many-ledgers money test tries a failed part again with the shared
+  sizing rule itself (never more than failed, never more than is
+  owing), not through the night's own step; that step is proven
+  against the stand-in instead (cash paid in between, the cap, two
+  runs at once, a real booking to its real day, a Sydney business).
+- A rent second try does not wait for the Renter's email (the plan's
+  own choice, "The second try"). The review showed what it means with
+  a short setting: the second try can be made before the Renter has
+  heard of the first failure. Put to Abhi as a decision.
 
 ## Not in this step
 
