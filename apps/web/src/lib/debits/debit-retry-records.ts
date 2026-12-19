@@ -351,11 +351,22 @@ export interface RetryFacts {
 
 export const NO_RETRY_FACTS: RetryFacts = { after: new Map(), madeAs: new Map() };
 
-/** The tries by the debit each was booked after, and by the debit each made. */
+/**
+ * The tries by the debit each was booked after, and by the debit each
+ * made. A debit can have two booked after it: a re-send stopped because
+ * Stripe turned out to have the debit, then the second try booked once
+ * the bank did not pay it. The one stopped that way gives way to the
+ * other, whatever order they are read in.
+ */
 export function retryFactsOf(retries: readonly DebitRetryRow[]): RetryFacts {
+  const after = new Map<string, DebitRetryRow>();
+  for (const retry of retries) {
+    if (!after.has(retry.paymentId) || retry.reason !== "superseded") {
+      after.set(retry.paymentId, retry);
+    }
+  }
   return {
-    // In booking order, so a later one replaces an earlier one of the same debit.
-    after: new Map(retries.map((retry) => [retry.paymentId, retry])),
+    after,
     madeAs: new Map(
       retries.flatMap((retry): [string, DebitRetryKind][] =>
         retry.madePaymentId ? [[retry.madePaymentId, retry.kind]] : [],
@@ -413,4 +424,47 @@ export async function selectPartsLeftByRetries(
     left.set(row.paymentId, [...(left.get(row.paymentId) ?? []), row.ledgerLineId]);
   }
   return left;
+}
+
+/**
+ * Records that the Renter was emailed these second tries' day, as that
+ * email is confirmed sent: by the database's own clock, once. A one-off
+ * charge is part of a second try only if this was at least its notice
+ * days before the day. Never allowed to undo the step it is part of (the
+ * email has gone and must be marked sent): a refusal by the database's own
+ * rules is logged by our IDs and leaves the try without a notice, which
+ * only ever means the charge is left out.
+ */
+export async function markRetriesTold(
+  tx: AnyTransaction,
+  operatorId: string,
+  retryIds: readonly string[],
+): Promise<void> {
+  if (retryIds.length === 0) {
+    return;
+  }
+  try {
+    await tx.transaction((savepoint) =>
+      savepoint
+        .update(debitRetries)
+        .set({ renterToldAt: sql`now()`, updatedAt: sql`now()` })
+        .where(
+          and(
+            eq(debitRetries.operatorId, operatorId),
+            inArray(debitRetries.id, [...retryIds]),
+            eq(debitRetries.kind, "second_try"),
+            eq(debitRetries.state, "booked"),
+            sql`${debitRetries.renterToldAt} is null`,
+          ),
+        ),
+    );
+  } catch (error) {
+    if (!isCheckViolation(error)) {
+      throw error;
+    }
+    console.error("The database refused to record that a Renter was told a second try's day", {
+      operatorId,
+      retryIds,
+    });
+  }
 }
