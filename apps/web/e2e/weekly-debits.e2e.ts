@@ -121,6 +121,44 @@ test.describe.serial("weekly debits on the rental page", () => {
     }
   });
 
+  test("says a booked second try waits while debits are paused, and what resuming will do", async ({
+    page,
+  }) => {
+    await recordSecondTryBooked(rentalId, true);
+    try {
+      await openRentalPage(page, rentalId, PARTIES, "money");
+      await page.getByRole("button", { name: "Pause automatic debits" }).click();
+      const dialog = page.getByRole("dialog", { name: "Pause automatic debits" });
+      await dialog.getByLabel(/Why are they paused/).fill("Payment arrangement");
+      await dialog.getByRole("button", { name: "Pause automatic debits" }).click();
+      await expect(page.getByText("Automatic debits paused.")).toBeVisible();
+      const bounced = page
+        .getByRole("list", { name: "Debits from the Renter's bank" })
+        .getByRole("listitem")
+        .filter({ hasText: "The Renter's bank did not pay it" });
+      // Nothing is promised that the night will not do: the try waits for a resume.
+      await expect(bounced).toContainText(
+        /A second try is booked, but automatic debits are paused: it is made only if they are resumed before \w{3} \d{1,2} \w{3}/,
+      );
+      await expect(bounced).not.toContainText("We'll try again on or after");
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+
+      await page.getByRole("button", { name: "Resume automatic debits" }).focus();
+      await page.keyboard.press("Enter");
+      const confirm = page.getByRole("alertdialog");
+      await expect(confirm).toContainText(
+        /A failed debit's second try is still booked: it will be made on or after \w{3} \d{1,2} \w{3}\./,
+      );
+      await expectAccessible(page);
+      await confirm.getByRole("button", { name: "Yes, resume" }).click();
+      await expect(page.getByRole("button", { name: "Pause automatic debits" })).toBeVisible();
+      await expect(bounced).toContainText(/We'll try again on or after \w{3} \d{1,2} \w{3}/);
+    } finally {
+      await recordSecondTryBooked(rentalId, false);
+    }
+  });
+
   test("asks how a one-off charge is collected, invoice only unless changed, by keyboard", async ({
     page,
   }) => {
@@ -264,12 +302,15 @@ test.describe.serial("weekly debits on the rental page", () => {
       await page.keyboard.press("Enter");
       await expect(form.getByText("Saved.")).toBeVisible();
     };
-    await save("0");
-    await page.reload({ waitUntil: "networkidle" });
-    await expect(days).toHaveValue("0");
-    // Back to what a business starts with, for the tests after this one.
-    await save("3");
-    await expectNoSidewaysScroll(page);
+    try {
+      await save("0");
+      await page.reload({ waitUntil: "networkidle" });
+      await expect(days).toHaveValue("0");
+      await expectNoSidewaysScroll(page);
+    } finally {
+      // Back to what a business starts with, for the tests after this one.
+      await save("3");
+    }
   });
 
   test("Needs attention lists a Renter whose direct debit ended, opening the rental, by keyboard", async ({

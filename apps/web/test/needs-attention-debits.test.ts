@@ -151,7 +151,7 @@ describe("Needs attention: failed debits and ended direct debits", () => {
             failureSource: "bank",
             retry: null,
             wasSecondTry: false,
-            isPaused: false,
+            outlook: {},
           },
         ],
       ]);

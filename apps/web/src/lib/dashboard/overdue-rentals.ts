@@ -4,6 +4,8 @@ import {
   overdueOf,
   type DebitFailureSource,
   type Overdue,
+  type PaymentPurpose,
+  type RetryOutlook,
   type RetryStanding,
 } from "@fleetapp/core";
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
@@ -11,7 +13,14 @@ import { debitItems, payments, rentals, renters, vehicles } from "@fleetapp/db/s
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 
-import { nextStepFactsOf, retryFactsOf, selectRetries } from "../debits/debit-retry-records";
+import {
+  nextStepFactsOf,
+  retryFactsOf,
+  retryHoldOf,
+  retryOutlookOf,
+  type RetryRentalStanding,
+  selectRetries,
+} from "../debits/debit-retry-records";
 import { selectRentalStandings } from "../debits/debit-standing";
 import { CAR_OF_RENTAL, RENTER_OF_RENTAL } from "../rentals/rental-queries";
 import type { FewOfMany } from "./fleet-overview";
@@ -38,8 +47,8 @@ export interface FailedDebitReason {
   failureSource: DebitFailureSource | null;
   retry: RetryStanding | null;
   wasSecondTry: boolean;
-  /** The rental's automatic debits are paused: a booked try waits. */
-  isPaused: boolean;
+  /** What is known here of whether a booked try will be made, and with what. */
+  outlook: RetryOutlook;
 }
 
 /**
@@ -58,6 +67,7 @@ export type OverdueRentals = FewOfMany<OverdueRental> & { overLimit: OverLimitRe
 interface FailedDebitOfCharge extends Pick<FailedDebitReason, "failureCode" | "failureSource"> {
   rentalId: string;
   paymentId: string;
+  purpose: PaymentPurpose;
   failedAt: Date;
 }
 
@@ -78,6 +88,7 @@ async function selectFailedDebitsOf(
     .select({
       rentalId: debitItems.rentalId,
       paymentId: payments.id,
+      purpose: payments.purpose,
       failureCode: payments.failureCode,
       failureSource: payments.failureSource,
       failedAt: payments.createdAt,
@@ -96,6 +107,31 @@ async function selectFailedDebitsOf(
     )
     .orderBy(desc(payments.createdAt), desc(payments.id));
   return rows;
+}
+
+/**
+ * Why the overdue money's debit failed and what happens next, with no
+ * more promised of a booked try than this list can see: what holds it,
+ * what it will carry, and, once it was made while this money is still
+ * late for that failed debit, that the try left it out.
+ */
+function failedDebitReasonOf(
+  latest: FailedDebitOfCharge,
+  facts: ReturnType<typeof nextStepFactsOf>,
+  known: { today: string; standing: RetryRentalStanding },
+): FailedDebitReason {
+  return {
+    failureCode: latest.failureCode,
+    failureSource: latest.failureSource,
+    ...facts,
+    outlook: retryOutlookOf(facts.retry, {
+      today: known.today,
+      hold: retryHoldOf(facts.retry, latest, known.standing),
+      // Whether the Renter's email has gone is not read for this list: by the days alone.
+      canRenterStillBeTold: true,
+      isLeftOut: facts.retry?.state === "made",
+    }),
+  };
 }
 
 /** The refusals over the business's Stripe limit among these failed debits, each debit counted once. */
@@ -167,6 +203,9 @@ export async function loadOverdueRentals(
         renterFullName: renters.fullName,
         vehicleId: rentals.vehicleId,
         rego: vehicles.rego,
+        status: rentals.status,
+        rentModel: rentals.rentModel,
+        isLongTerm: rentals.isLongTerm,
         isPaused: sql<boolean>`${rentals.debitsPausedAt} is not null`,
       })
       .from(rentals)
@@ -194,15 +233,15 @@ export async function loadOverdueRentals(
       if (!found) {
         return [];
       }
-      const { isPaused, ...rental } = found;
+      const { status, rentModel, isLongTerm, isPaused, ...rental } = found;
       const latest = latestOf(rentalId);
+      // Whether the Renter has a working direct debit is not read for this list: taken as so.
+      const standing = { status, rentModel, isLongTerm, isPaused, hasDirectDebit: true };
       const failedDebit = latest
-        ? {
-            failureCode: latest.failureCode,
-            failureSource: latest.failureSource,
-            isPaused,
-            ...nextStepFactsOf(retries, latest.paymentId),
-          }
+        ? failedDebitReasonOf(latest, nextStepFactsOf(retries, latest.paymentId), {
+            today: request.today,
+            standing,
+          })
         : null;
       return [{ ...rental, overdue, failedDebit }];
     });

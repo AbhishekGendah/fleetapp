@@ -36,6 +36,11 @@ import { RenterLinkStatus } from "../../../components/renter-link-status";
 import { appDb } from "../../../lib/app-db";
 import { BOND_OPEN_STATUSES } from "../../../lib/bonds/bond-account";
 import {
+  retryHoldOf,
+  retryOutlookOf,
+  type RetryRentalStanding,
+} from "../../../lib/debits/debit-retry-records";
+import {
   isWaitingForDebit,
   loadRentalDebitState,
   type ChargePlanRow,
@@ -267,15 +272,15 @@ function leftOutOfRetryText(debit: RentalDebit, choices: RecordChoices): string 
   }
   const stillOwing = choices.owingChoices
     .filter((choice) => debit.leftLineIds.includes(choice.lineId))
-    .map((choice) => `${choice.title} (${formatCents(choice.owingCents)} owing)`);
+    .map((choice) => choice.title);
   return retryLeftOutText(debit.retry.kind, stillOwing);
 }
 
 /** A debit asked of the Renter's bank. One that failed says why, what happens next and whether the Renter was told. */
 function DebitRecord(props: {
   debit: RentalDebit;
-  /** The rental's automatic debits are paused: a booked try waits. */
-  isPaused: boolean;
+  /** The rental as it stands for a booked try: open, paused, with a working direct debit. */
+  rental: RetryRentalStanding;
   told: RenterTold;
   clock: ToldClock;
   recording: RecordingDetails;
@@ -283,6 +288,13 @@ function DebitRecord(props: {
   const { debit, told, clock, recording } = props;
   const { timeZone } = clock;
   const leftOut = leftOutOfRetryText(debit, recording.choices);
+  const renterNotice = told.byPayment.get(debit.id) ?? null;
+  // Only as much is promised of a booked try as this page can see will be made.
+  const outlook = retryOutlookOf(debit.retry, {
+    today: clock.today,
+    hold: retryHoldOf(debit.retry, debit, props.rental),
+    canRenterStillBeTold: renterNotice?.state === "waiting",
+  });
   return (
     <RecordItem
       title={debitListTitle(debit, timeZone)}
@@ -295,9 +307,9 @@ function DebitRecord(props: {
           {debit.status === "failed" ? (
             <>
               <span>{debitFailureText(debit.failureCode, debit.failureSource)}</span>
-              <span>{debitNextStepText({ ...debit, isPaused: props.isPaused }, clock.today)}</span>
+              <span>{debitNextStepText({ ...debit, outlook }, clock.today)}</span>
               {leftOut ? <span>{leftOut}</span> : null}
-              <span>{renterToldText(told.byPayment.get(debit.id) ?? null, clock)}</span>
+              <span>{renterToldText(renterNotice, clock)}</span>
               <StandingLines payment={debit} choices={recording.choices} timeZone={timeZone} />
             </>
           ) : null}
@@ -319,6 +331,7 @@ function DebitRecord(props: {
  */
 function DebitRecords(props: {
   state: RentalDebitState;
+  rental: RetryRentalStanding;
   told: RenterTold;
   clock: ToldClock;
   recording: RecordingDetails;
@@ -335,7 +348,7 @@ function DebitRecords(props: {
         <DebitRecord
           key={debit.id}
           debit={debit}
-          isPaused={props.state.isPaused}
+          rental={props.rental}
           told={props.told}
           clock={props.clock}
           recording={props.recording}
@@ -518,7 +531,17 @@ export async function PaymentsCard(props: {
           recording={recording}
           canReceiveBond={isOpen}
         />
-        <DebitRecords state={debits} told={told} clock={toldClock} recording={recording} />
+        <DebitRecords
+          state={debits}
+          rental={{
+            ...rental,
+            isPaused: debits.isPaused,
+            hasDirectDebit: payments.directDebit === "active",
+          }}
+          told={told}
+          clock={toldClock}
+          recording={recording}
+        />
         {told.phone && isRenterToCall(payments, debits, recording.choices.standings) ? (
           <p className="flex flex-wrap items-center gap-x-2 text-sm">
             {firstName}&apos;s phone: {told.phone}
