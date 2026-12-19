@@ -533,6 +533,11 @@ read out).
 
 ### 6c. The second try
 
+Detailed plan, checked against the code as built:
+docs/plans/phase-4-slice-6c.md (19 Dec 2026, waiting for approval). It
+counts "two failures in a row" per direct debit, not per rental (Abhi,
+19 Dec).
+
 - **Which failures:** only `refer_to_customer` on a weekly or one-off
   debit the app made. Never a debit the business asked for with the
   button (they decide).

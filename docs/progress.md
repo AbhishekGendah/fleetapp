@@ -1923,7 +1923,9 @@ main (13 Dec). Step 6b (telling people; recording and ticking off) is
 built, reviewed and merged into main on 14 Dec 2026 (Abhi: "Yes").
 GitHub's checks and "Migrate and deploy" both passed, so database
 updates 0073 and 0074 have run on the dev database and step 6b is on the
-dev site. Next: step 6c (the second try).**
+dev site. Next: step 6c (the second try): its detailed plan
+(docs/plans/phase-4-slice-6c.md, 19 Dec) is waiting for Abhi's approval;
+nothing of it is built.**
 Then 7 (closing a rental: bond refund, closing statement) and 8
 (profit per car, money on the dashboard), whose plans (5 Nov) still
 need refreshing and his approval; each now lists where it no longer
@@ -2036,6 +2038,13 @@ metadata generator (about 40 KB off each form page); running the
 generator needs Abhi's say-so.
 
 ## Open items
+
+- **Slice 6 step 6c, the second try (plan written 19 Dec).**
+  docs/plans/phase-4-slice-6c.md. **For Abhi:** approve it or say what
+  to change. Decided by him on 19 Dec, in the plan: two unpaid in a row
+  is counted per direct debit (all that Renter's rentals stop), and one
+  email per Renter listing every car. Database update 0075 comes with
+  it.
 
 - **Slice 6 step 6b, part 2 (built 13 Dec, on the dev site since 14 Dec).**
   **For Abhi:** try O-617 to O-626 and the changed rows
