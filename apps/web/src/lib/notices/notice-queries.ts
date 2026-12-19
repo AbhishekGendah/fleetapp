@@ -1,6 +1,9 @@
 import {
   ACCOUNT_HOLDER_FAILURE_CODES,
   hasFailureEndedDirectDebit,
+  MAXIMUM_ONE_OFF_NOTICE_DAYS,
+  operatorSettingsSchema,
+  readSettings,
   type DebitFailureSource,
   type NoticeReader,
   type PaymentMethod,
@@ -246,6 +249,21 @@ export interface NoticeParty {
   isPaused: boolean;
   /** e.g. "1ABC234 Toyota Corolla". */
   rentalSummary: string;
+  /** The rental's own notice days for a one-off charge, from its copy of the settings (rule 14). */
+  oneOffNoticeDays: number;
+}
+
+/**
+ * The rental's one-off notice days. A copy of the settings that can no
+ * longer be read gives the longest there is, so no email is ever taken as
+ * notice enough on a guess.
+ */
+function oneOffNoticeDaysOf(settingsSnapshot: Record<string, unknown>): number {
+  try {
+    return readSettings(operatorSettingsSchema, settingsSnapshot).oneOffNoticeDays;
+  } catch {
+    return MAXIMUM_ONE_OFF_NOTICE_DAYS;
+  }
 }
 
 /** The party of each of these rentals. */
@@ -267,25 +285,42 @@ export async function selectNoticeParties(
       isRenterArchived: sql<boolean>`${renters.archivedAt} is not null`,
       isPaused: sql<boolean>`${rentals.debitsPausedAt} is not null`,
       rentalSummary: sql<string>`${vehicles.rego} || ' ' || ${vehicles.make} || ' ' || ${vehicles.model}`,
+      settingsSnapshot: rentals.settingsSnapshot,
     })
     .from(rentals)
     .innerJoin(renters, RENTER_OF_RENTAL)
     .innerJoin(vehicles, VEHICLE_OF_RENTAL)
     .where(and(eq(rentals.operatorId, operatorId), inArray(rentals.id, [...rentalIds])));
-  return new Map(rows.map((row) => [row.rentalId, row]));
+  return new Map(
+    rows.map(({ settingsSnapshot, ...row }) => [
+      row.rentalId,
+      { ...row, oneOffNoticeDays: oneOffNoticeDaysOf(settingsSnapshot) },
+    ]),
+  );
 }
 
-/** What each of these debits was for: its charges as the Renter reads them, oldest first. */
-export async function selectDebitForLines(
+/** A charge a debit was for, as the Renter reads it. */
+export interface DebitChargeLine {
+  description: string;
+  /** A one-off charge; not a week's rent. */
+  isOneOff: boolean;
+}
+
+/** The charges each of these debits was for, oldest first, each named once. */
+export async function selectDebitChargeLines(
   tx: AnyTransaction,
   operatorId: string,
   paymentIds: readonly string[],
-): Promise<Map<string, string[]>> {
+): Promise<Map<string, DebitChargeLine[]>> {
   if (paymentIds.length === 0) {
     return new Map();
   }
   const rows = await tx
-    .select({ paymentId: debitItems.paymentId, description: ledgerLines.description })
+    .select({
+      paymentId: debitItems.paymentId,
+      description: ledgerLines.description,
+      isOneOff: sql<boolean>`${ledgerLines.periodStartsAt} is null`,
+    })
     .from(debitItems)
     .innerJoin(
       ledgerLines,
@@ -298,18 +333,33 @@ export async function selectDebitForLines(
       and(eq(debitItems.operatorId, operatorId), inArray(debitItems.paymentId, [...paymentIds])),
     )
     .orderBy(asc(ledgerLines.effectiveOn), asc(ledgerLines.createdAt), asc(ledgerLines.id));
-  const forLines = new Map<string, string[]>();
-  for (const row of rows) {
-    if (row.paymentId === null) {
-      continue;
+  const chargeLines = new Map<string, DebitChargeLine[]>();
+  for (const { paymentId, ...line } of rows) {
+    const known = paymentId === null ? null : (chargeLines.get(paymentId) ?? []);
+    if (
+      paymentId !== null &&
+      known &&
+      !known.some((each) => each.description === line.description)
+    ) {
+      chargeLines.set(paymentId, [...known, line]);
     }
-    const known = forLines.get(row.paymentId) ?? [];
-    forLines.set(
-      row.paymentId,
-      known.includes(row.description) ? known : [...known, row.description],
-    );
   }
-  return forLines;
+  return chargeLines;
+}
+
+/** What each of these debits was for: its charges as the Renter reads them, oldest first. */
+export async function selectDebitForLines(
+  tx: AnyTransaction,
+  operatorId: string,
+  paymentIds: readonly string[],
+): Promise<Map<string, string[]>> {
+  const chargeLines = await selectDebitChargeLines(tx, operatorId, paymentIds);
+  return new Map(
+    [...chargeLines].map(([paymentId, lines]) => [
+      paymentId,
+      lines.map((line) => line.description),
+    ]),
+  );
 }
 
 /** Which notices to read the Renter's standing from, and what they are keyed by. */

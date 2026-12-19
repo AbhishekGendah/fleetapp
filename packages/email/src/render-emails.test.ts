@@ -512,8 +512,14 @@ describe("the emails about a payment that was not paid", () => {
     renterName: "Sam",
     operatorName: "Sam's Cars Pty Ltd",
     rentalSummary: "1ABC234 Toyota Corolla",
-    payments: [{ kind: "debit", amount: "$350.00", forLines: ["Rent, week from Thu 12 Nov"] }],
-    nextTryLine: "We will not try this debit again automatically.",
+    payments: [
+      {
+        kind: "debit",
+        amount: "$350.00",
+        forLines: ["Rent, week from Thu 12 Nov"],
+        nextTry: "We will not try this debit again automatically.",
+      },
+    ],
     hasDirectDebitEnded: false,
     link: null,
     howToPayLines: [
@@ -555,15 +561,26 @@ describe("the emails about a payment that was not paid", () => {
       ...RENTER_EMAIL,
       payments: [
         ...RENTER_EMAIL.payments,
-        { kind: "debit", amount: "$80.00", forLines: ["Toll", "Cleaning"] },
+        {
+          kind: "debit",
+          amount: "$80.00",
+          forLines: ["Toll", "Cleaning"],
+          nextTry:
+            "We will try again on or after Thu 19 Nov 2026, and no later than Thu 26 Nov 2026.",
+        },
       ],
     });
 
     expect(message.text).toContain(
       "These payments to Sam's Cars Pty Ltd for 1ABC234 Toyota Corolla were not paid by your bank:",
     );
-    expect(message.text).toContain("A direct debit of $350.00, for: Rent, week from Thu 12 Nov.");
-    expect(message.text).toContain("A direct debit of $80.00, for: Toll; Cleaning.");
+    // Each says for itself whether it will be tried again: one may be, another not.
+    expect(message.text).toContain(
+      "A direct debit of $350.00, for: Rent, week from Thu 12 Nov. We will not try this debit again automatically.",
+    );
+    expect(message.text).toContain(
+      "A direct debit of $80.00, for: Toll; Cleaning. We will try again on or after Thu 19 Nov 2026, and no later than Thu 26 Nov 2026.",
+    );
   });
 
   it("says the direct debit ended and carries the link to a new one", async () => {
@@ -596,7 +613,6 @@ describe("the emails about a payment that was not paid", () => {
     const message = await renderPaymentNotPaidEmail({
       ...RENTER_EMAIL,
       payments: [],
-      nextTryLine: null,
       hasDirectDebitEnded: true,
     });
 
@@ -607,8 +623,7 @@ describe("the emails about a payment that was not paid", () => {
   it("offers the payments page for a bond payment that was not paid", async () => {
     const message = await renderPaymentNotPaidEmail({
       ...RENTER_EMAIL,
-      payments: [{ kind: "bond", amount: "$500.00", forLines: [] }],
-      nextTryLine: null,
+      payments: [{ kind: "bond", amount: "$500.00", forLines: [], nextTry: null }],
       link: { url: "https://app.example.test/r/a-secret", validUntil: "Friday 6 November" },
     });
 

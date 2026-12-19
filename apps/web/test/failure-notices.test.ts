@@ -7,6 +7,7 @@ import {
   activityLog,
   debitFailureNotices,
   debitItems,
+  debitRetries,
   mandateEndNotices,
   operators,
   paymentMandates,
@@ -170,6 +171,18 @@ describe("telling people of a payment not paid", () => {
     const made = await debitOnItsWay(owner, email);
     await deliver(stripe.settleDebit(made.debit.stripePaymentIntentId!, false, { failureCode }));
     return made;
+  }
+
+  /** The second tries and re-sends booked for a rental. */
+  async function retriesOf(owner: ActingUser, rentalId: string) {
+    return withTenant(web.db, owner.operatorId, (tx) =>
+      tx
+        .select()
+        .from(debitRetries)
+        .where(
+          and(eq(debitRetries.operatorId, owner.operatorId), eq(debitRetries.rentalId, rentalId)),
+        ),
+    );
   }
 
   async function failureNoticesOf(owner: ActingUser, rentalId: string) {
@@ -418,12 +431,14 @@ describe("telling people of a payment not paid", () => {
       expect(toRenter!.text).toContain("A direct debit of $350.00");
       expect(toRenter!.text).toContain("was not paid by your bank");
       expect(toRenter!.text).toContain("It was for: Rent ");
-      expect(toRenter!.text).toContain("We will not try this debit again automatically.");
+      // The bank gave no reason, so one second try is booked (step 6c): its day and its last day.
+      expect(toRenter!.text).toMatch(
+        /We will try again on or after \w{3} \d+ \w{3} \d{4}, and no later than \w{3} \d+ \w{3} \d{4}\./,
+      );
       expect(toBusiness!.subject).toBe("Direct debit not paid");
       expect(toBusiness!.text).toContain("Direct debit of $350.00 not paid");
       expect(toBusiness!.text).toContain("Riley Renter");
       expect(toBusiness!.text).toContain("The Renter's bank did not pay it");
-      // The bank gave no reason, so one second try is booked (step 6c) and its day is told.
       expect(toBusiness!.text).toContain("We'll try again on or after ");
       expect(toBusiness!.text).toContain("An email was sent to the Renter on");
       expect(toBusiness!.text).toContain(`${PAYMENTS_APP_URL}/rentals/${rentalId}?tab=money`);
@@ -439,6 +454,34 @@ describe("telling people of a payment not paid", () => {
       }
       expect(await sendAt(new Date(noon.getTime() + HOUR_MS), owner)).toEqual([]);
       expect(await sendAt(new Date(noon.getTime() + DAY_MS), owner)).toEqual([]);
+      // The email is the notice of the second try's day: when it went is kept on the booked try.
+      const [retry] = await retriesOf(owner, rentalId);
+      expect(retry).toMatchObject({ kind: "second_try", state: "booked" });
+      expect(retry!.renterToldAt).toBeInstanceOf(Date);
+    });
+
+    it("tells the Renter there will be no second try where none is booked", async () => {
+      const owner = await newBusiness();
+      const email = emailOf("no-try");
+      const { rentalId } = await failedDebit(owner, email, "invalid_routing_number");
+
+      const [toRenter, toBusiness] = await sendAt(nextPerth(12), owner);
+
+      expect(toRenter!.text).toContain("We will not try this debit again automatically.");
+      expect(toBusiness!.text).toContain("Ask the Renter for a new direct debit");
+      expect(await retriesOf(owner, rentalId)).toEqual([]);
+    });
+
+    it("says nothing of a second try's day to a Renter whose business then pauses the debits", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await failedDebit(owner, emailOf("paused-try"));
+      await setDebitsPaused(web.db, owner, rentalId, { reason: "Payment arrangement" });
+
+      const sent = await sendAt(nextPerth(12), owner);
+
+      // Held, as any Renter's email is while debits are paused: no day was told.
+      expect(sent.map((message) => message.to)).toEqual([owner.userEmail]);
+      expect((await retriesOf(owner, rentalId))[0]!.renterToldAt).toBeNull();
     });
 
     it("tells the Renter only facts about this payment: no reason, total, fee or the word overdue", async () => {

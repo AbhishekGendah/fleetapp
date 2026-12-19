@@ -216,13 +216,21 @@ describe("sending a notice", () => {
     expect(isMandateEndSettled(new Date(NOW.getTime() + 60_000), NOW)).toBe(false);
   });
 
-  it("tells the Renter whether a debit will be tried again, and nothing when none is listed", () => {
-    expect(renterNextTryText(0, null)).toBeNull();
-    expect(renterNextTryText(1, null)).toBe("We will not try this debit again automatically.");
-    expect(renterNextTryText(2, null)).toBe("We will not try these debits again automatically.");
+  it("tells the Renter whether a debit will be tried again, with the day and the last day", () => {
+    expect(renterNextTryText({ secondTryOn: null, leftOut: [] })).toBe(
+      "We will not try this debit again automatically.",
+    );
     // The last day too, and the year: the email is the whole notice of the second try.
-    expect(renterNextTryText(1, "2026-11-19")).toBe(
+    expect(renterNextTryText({ secondTryOn: "2026-11-19", leftOut: [] })).toBe(
       "We will try again on or after Thu 19 Nov 2026, and no later than Thu 26 Nov 2026.",
+    );
+  });
+
+  it("names a charge the second try will not carry", () => {
+    expect(
+      renterNextTryText({ secondTryOn: "2026-11-19", leftOut: ["Interior cleaning", "Toll"] }),
+    ).toBe(
+      "We will try again on or after Thu 19 Nov 2026, and no later than Thu 26 Nov 2026, but not for: Interior cleaning; Toll. That will not be debited again automatically.",
     );
   });
 

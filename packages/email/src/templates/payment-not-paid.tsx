@@ -10,6 +10,8 @@ export interface NotPaidPayment {
   amount: string;
   /** What a debit was for, one line per charge, e.g. "Rent, week from Thu 12 Nov"; none for a bond. */
   forLines: readonly string[];
+  /** Whether this debit will be tried again and when, already worded; none for a bond. */
+  nextTry: string | null;
 }
 
 export interface PaymentNotPaidEmailProps {
@@ -20,8 +22,6 @@ export interface PaymentNotPaidEmailProps {
   rentalSummary: string;
   /** The payments this email is about; none when it only says the direct debit ended. */
   payments: readonly NotPaidPayment[];
-  /** Whether a debit will be tried again and when, already worded; none when no debit is listed. */
-  nextTryLine: string | null;
   hasDirectDebitEnded: boolean;
   /** The Renter's own payments page, to set up a new direct debit or pay the bond; none if it can't be offered. */
   link: { url: string; validUntil: string } | null;
@@ -56,6 +56,7 @@ function NotPaidPayments(props: PaymentNotPaidEmailProps): ReactElement | null {
           {paymentText(only)} {whom} was not paid by your bank.
         </Text>
         {only.forLines.length > 0 ? <Text>It was for: {only.forLines.join("; ")}.</Text> : null}
+        {only.nextTry ? <Text>{only.nextTry}</Text> : null}
       </>
     );
   }
@@ -66,6 +67,7 @@ function NotPaidPayments(props: PaymentNotPaidEmailProps): ReactElement | null {
         <Text key={index}>
           {paymentText(payment)}
           {payment.forLines.length > 0 ? `, for: ${payment.forLines.join("; ")}` : ""}.
+          {payment.nextTry ? ` ${payment.nextTry}` : ""}
         </Text>
       ))}
     </>
@@ -109,7 +111,6 @@ export function PaymentNotPaidEmail(props: PaymentNotPaidEmailProps): ReactEleme
     >
       <Text>Hi {props.renterName},</Text>
       <NotPaidPayments {...props} />
-      {props.nextTryLine ? <Text>{props.nextTryLine}</Text> : null}
       <DirectDebitEnded {...props} />
       {props.link && hasBond(props) && !props.hasDirectDebitEnded ? (
         <Text>You can pay the bond again on your payments page.</Text>

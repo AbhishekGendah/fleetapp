@@ -10,8 +10,10 @@ import {
   isNoticeBeingSent,
   isNoticeGivenUp,
   isRenterEmailHour,
+  isRetryNoticedInTime,
   renterEmailLimitReached,
   renterNextTryText,
+  secondTryDayOf,
   type NoticeState,
 } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
@@ -21,6 +23,12 @@ import { renderPaymentNotPaidEmail, type EmailMessage } from "@fleetapp/email";
 import { lockPaymentRental } from "../bonds/bond-records";
 import { hasFailedDebitStillOwing, selectRentalDebitFacts } from "../debits/debit-facts";
 import {
+  type DebitRetryRow,
+  markRetriesTold,
+  retryFactsOf,
+  selectRetries,
+} from "../debits/debit-retry-records";
+import {
   cancelPaymentsLinkBySystem,
   issuePaymentsLinkBySystem,
   type SystemPaymentsLink,
@@ -29,7 +37,8 @@ import { rentalPaymentsIn, selectMandates } from "../payments/renter-payment-rec
 import { renterLinkUrl } from "../renter-links/details-links";
 import type { NoticeBusiness, NoticeDependencies, NoticeSendCount } from "./notice-business";
 import {
-  selectDebitForLines,
+  type DebitChargeLine,
+  selectDebitChargeLines,
   selectNoticeParties,
   selectRentalsWithRenterNotices,
   selectWaitingFailureNotices,
@@ -210,6 +219,45 @@ interface PreparedRenterEmail {
   notices: NoticeRef[];
   /** The payments link made to go in it, to cancel if the email does not go. */
   link: SystemPaymentsLink | null;
+  /** The second tries whose day it states: recorded as told once it has gone. */
+  toldRetryIds: string[];
+}
+
+/** Whether a failed debit will be tried again, as its Renter's email says it, and the try whose day that states. */
+interface RenterNextTry {
+  text: string;
+  toldRetryId: string | null;
+}
+
+/**
+ * What the Renter is told of a failed debit's second try
+ * (docs/plans/phase-4-slice-6c.md): its day, when one is booked and still
+ * to come. This email is the notice of it for a one-off charge, so a
+ * charge is named as left out when the email goes fewer than the rental's
+ * notice days before that day (the try is then made without it). A debit
+ * of one-off charges only that would all be left out is told as not tried
+ * again: nothing of it will be.
+ */
+export function renterNextTryOf(
+  retry: DebitRetryRow | null,
+  charges: readonly DebitChargeLine[],
+  clock: { today: string; noticeDays: number },
+): RenterNextTry {
+  const secondTryOn = secondTryDayOf(retry, clock.today);
+  const isNoticeEnough =
+    secondTryOn !== null &&
+    isRetryNoticedInTime({
+      toldOn: clock.today,
+      noticeDays: clock.noticeDays,
+      dueOn: secondTryOn,
+    });
+  const leftOut = isNoticeEnough
+    ? []
+    : charges.filter((charge) => charge.isOneOff).map((charge) => charge.description);
+  if (retry === null || secondTryOn === null || leftOut.length >= charges.length) {
+    return { text: renterNextTryText({ secondTryOn: null, leftOut: [] }), toldRetryId: null };
+  }
+  return { text: renterNextTryText({ secondTryOn, leftOut }), toldRetryId: retry.id };
 }
 
 /** The rental's waiting notices and what decides them, read under its lock. */
@@ -303,10 +351,19 @@ async function renterEmailOf(
   if (!to) {
     return null;
   }
-  const forLines = await selectDebitForLines(
-    tx,
-    business.operatorId,
-    debits.map((notice) => notice.payment.id),
+  const debitIds = debits.map((notice) => notice.payment.id);
+  const charges = await selectDebitChargeLines(tx, business.operatorId, debitIds);
+  const retries = retryFactsOf(
+    await selectRetries(tx, business.operatorId, { paymentIds: debitIds }),
+  );
+  const nextTries = new Map(
+    debitIds.map((paymentId) => [
+      paymentId,
+      renterNextTryOf(retries.after.get(paymentId) ?? null, charges.get(paymentId) ?? [], {
+        today: business.today,
+        noticeDays: facts.party.oneOffNoticeDays,
+      }),
+    ]),
   );
   const message = await renderPaymentNotPaidEmail({
     to,
@@ -317,10 +374,9 @@ async function renterEmailOf(
     payments: toSend.failures.map((notice) => ({
       kind: notice.payment.purpose === "bond" ? "bond" : "debit",
       amount: formatCents(notice.payment.amountCents),
-      forLines: forLines.get(notice.payment.id) ?? [],
+      forLines: (charges.get(notice.payment.id) ?? []).map((charge) => charge.description),
+      nextTry: nextTries.get(notice.payment.id)?.text ?? null,
     })),
-    // The second try (step 6c) will give its day here; until then there is none.
-    nextTryLine: renterNextTryText(debits.length, null),
     hasDirectDebitEnded,
     link: link
       ? {
@@ -331,7 +387,8 @@ async function renterEmailOf(
     howToPayLines: business.howToPayLines,
     contactWays: business.contactWays,
   });
-  return { message, link };
+  const toldRetryIds = [...nextTries.values()].flatMap((next) => next.toldRetryId ?? []);
+  return { message, link, toldRetryIds };
 }
 
 /**
@@ -417,9 +474,11 @@ async function sendRentalNotices(
     await cancelUnsentLink(deps, operatorId, prepared.link);
     throw error;
   }
-  await withTenant(deps.database, operatorId, (tx) =>
-    markNoticesSent(tx, operatorId, prepared.notices, deps.now()),
-  );
+  await withTenant(deps.database, operatorId, async (tx) => {
+    await markNoticesSent(tx, operatorId, prepared.notices, deps.now());
+    // The email is the notice of each second try's day it states, from now.
+    await markRetriesTold(tx, operatorId, prepared.toldRetryIds);
+  });
   return true;
 }
 

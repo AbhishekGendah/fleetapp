@@ -72,7 +72,7 @@ export const RENTER_ONLY_NOTICE_STATES = [
  * Which wording a notice was sent in. Kept on the row in place of the text
  * or the address (rule 7). Raise it whenever what an email says changes.
  */
-export const FAILURE_NOTICE_WORDING_VERSION = 1;
+export const FAILURE_NOTICE_WORDING_VERSION = 2;
 
 /** Who is told about a failure with this code: the business always, the Renter only when it was their bank. */
 export function failureNoticeReaders(failureCode: string | null): NoticeReader[] {
@@ -269,20 +269,25 @@ export function debitNextStepText(failed: FailedDebitNextStep, today: string): s
 /**
  * Whether a failed debit will be tried again, for the Renter it was taken
  * from: the day of the second try ("on or after") with its last day, so
- * the email is a whole notice of it, or that there will be none. Never a
- * reason, a total or a fee. The year is always given: it may be read later.
+ * the email is a whole notice of it, or that there will be none. A one-off
+ * charge the second try will not carry (the email goes too late to be its
+ * notice) is named as left out. Never a reason, a total or a fee. The year
+ * is always given: it may be read later.
  */
-export function renterNextTryText(debitCount: number, secondTryOn: string | null): string | null {
-  if (debitCount === 0) {
-    return null;
+export function renterNextTryText(next: {
+  /** The second try's day; none when the debit will not be tried again. */
+  secondTryOn: string | null;
+  /** The charges of the debit the second try will not carry, in the Renter's words. */
+  leftOut: readonly string[];
+}): string {
+  if (next.secondTryOn === null) {
+    return "We will not try this debit again automatically.";
   }
-  if (secondTryOn !== null) {
-    const day = (isoDate: string): string => formatShortCalendarDate(isoDate, "");
-    return `We will try again on or after ${day(secondTryOn)}, and no later than ${day(retryLastDay(secondTryOn))}.`;
-  }
-  return debitCount === 1
-    ? "We will not try this debit again automatically."
-    : "We will not try these debits again automatically.";
+  const day = (isoDate: string): string => formatShortCalendarDate(isoDate, "");
+  const days = `on or after ${day(next.secondTryOn)}, and no later than ${day(retryLastDay(next.secondTryOn))}`;
+  return next.leftOut.length === 0
+    ? `We will try again ${days}.`
+    : `We will try again ${days}, but not for: ${next.leftOut.join("; ")}. That will not be debited again automatically.`;
 }
 
 /** Whether a notice has waited so long that the direct debit's own end may now be told. */
