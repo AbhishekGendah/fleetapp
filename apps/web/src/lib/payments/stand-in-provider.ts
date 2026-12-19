@@ -93,8 +93,10 @@ export interface StandInPayments extends PaymentsProvider {
   /** The next debit requests are refused at once, with this code (say, over the BECS limit). */
   refuseNextDebits(count: number, failureCode: string): void;
   /**
-   * "Stripe" forgets every earlier debit request, as it does 24 hours after
-   * each: the same request is then a new one, no longer answered as before.
+   * "Stripe" forgets every earlier debit request at once, as it does by
+   * itself 24 hours after each (`STAND_IN_KEY_LIFETIME_MS`, by the
+   * stand-in's clock): the same request is then a new one, no longer
+   * answered as before.
    */
   forgetDebitRequests(): void;
   /** The next debit requests never reach "Stripe": no answer, and nothing made. */
@@ -137,6 +139,20 @@ export const STAND_IN_BOUNCE_CODE = "refer_to_customer";
 
 /** The last four digits of every stand-in bank account. */
 export const STAND_IN_ACCOUNT_ENDING = "3456";
+
+/**
+ * How long "Stripe" answers a repeated request as it first did: Stripe
+ * keeps a request's key for 24 hours, then the same request is a new one.
+ */
+export const STAND_IN_KEY_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
+/** A debit request "Stripe" still remembers by its key: when it came, what it asked and what was answered. */
+interface RememberedRequest {
+  at: Date;
+  /** Everything asked, as one text: a repeat must ask exactly the same. */
+  asked: string;
+  answer: { paymentIntentId: string } | { refusedWith: string };
+}
 
 /** The stand-in's fee for a debit that cleared, unless a test sets one. */
 const STAND_IN_DEBIT_FEE_CENTS = 1_50;
@@ -184,7 +200,14 @@ function signatureOf(secret: string, payload: string): string {
   return createHmac("sha256", secret).update(payload).digest("hex");
 }
 
-export function createStandInPayments(webhookSecret: string): StandInPayments {
+/**
+ * `clock` is the stand-in's own time, for what Stripe does by the clock
+ * (forgetting a request's key); a test moves it to let that time pass.
+ */
+export function createStandInPayments(
+  webhookSecret: string,
+  clock: () => Date = () => new Date(),
+): StandInPayments {
   const accounts = new Map<string, PaymentAccountStatus>();
   const madeFor = new Map<string, string>();
   const customers = new Map<string, string>();
@@ -199,8 +222,7 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
   const customerDetails = new Map<string, { name: string; email: string | null }>();
   let failingCustomerUpdates = 0;
   const debits = new Map<string, StandInDebit>();
-  const debitByKey = new Map<string, string>();
-  const refusalByKey = new Map<string, string>();
+  const requestByKey = new Map<string, RememberedRequest>();
   let refusingDebits = { count: 0, failureCode: "" };
   let failingOutcomeTimeLookUps = 0;
   let failingDebitRequests = 0;
@@ -343,22 +365,48 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
         throw new Error("The stand-in's Stripe is down.");
       }
       const key = `${accountId}:debit:${request.paymentId}`;
-      const madeBefore = debitByKey.get(key);
+      const now = clock();
+      const asked = JSON.stringify([
+        request.customerId,
+        request.paymentMethodId,
+        request.mandateId,
+        request.amountCents,
+        request.description,
+      ]);
       // The same key gives back the first answer, as Stripe's idempotency does: the answer as
       // it was first given (a refusal too), never the debit as it has become since. Stripe
-      // forgets a key after 24 hours; the stand-in has no clock, so it does so only when a test
-      // says (`forgetDebitRequests`; launch checklist: give it a clock before step 6c's tests).
-      const existing = madeBefore ? debits.get(madeBefore) : undefined;
+      // forgets a key after 24 hours, and refuses one used again with anything changed.
+      const remembered = requestByKey.get(key);
+      const before =
+        remembered && now.getTime() - remembered.at.getTime() < STAND_IN_KEY_LIFETIME_MS
+          ? remembered
+          : undefined;
+      if (before && before.asked !== asked) {
+        throw new Error(
+          "The stand-in's Stripe refuses a repeated request that asks for something else.",
+        );
+      }
+      if (before && "refusedWith" in before.answer) {
+        return {
+          status: "refused",
+          failureCode: before.answer.refusedWith,
+          paymentIntentId: null,
+        };
+      }
+      const existing =
+        before && "paymentIntentId" in before.answer
+          ? debits.get(before.answer.paymentIntentId)
+          : undefined;
       if (existing) {
         return { status: "sent", debit: existing.firstAnswer };
       }
-      const refusedBefore = refusalByKey.get(key);
-      if (refusedBefore !== undefined) {
-        return { status: "refused", failureCode: refusedBefore, paymentIntentId: null };
-      }
       if (refusingDebits.count > 0) {
         refusingDebits = { ...refusingDebits, count: refusingDebits.count - 1 };
-        refusalByKey.set(key, refusingDebits.failureCode);
+        requestByKey.set(key, {
+          at: now,
+          asked,
+          answer: { refusedWith: refusingDebits.failureCode },
+        });
         return {
           status: "refused",
           failureCode: refusingDebits.failureCode,
@@ -380,13 +428,13 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
       const debit: StandInDebit = {
         accountId,
         request,
-        createdAt: new Date(),
+        createdAt: now,
         outcomeAt: null,
         read: firstAnswer,
         firstAnswer,
       };
       debits.set(paymentIntentId, debit);
-      debitByKey.set(key, paymentIntentId);
+      requestByKey.set(key, { at: now, asked, answer: { paymentIntentId } });
       if (losingDebitAnswers > 0) {
         losingDebitAnswers -= 1;
         throw new Error("The stand-in's answer was lost on its way back.");
@@ -467,8 +515,7 @@ export function createStandInPayments(webhookSecret: string): StandInPayments {
       refusingDebits = { count, failureCode };
     },
     forgetDebitRequests() {
-      debitByKey.clear();
-      refusalByKey.clear();
+      requestByKey.clear();
     },
     failNextDebitRequests(count) {
       failingDebitRequests = count;
