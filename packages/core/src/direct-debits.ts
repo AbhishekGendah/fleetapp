@@ -61,6 +61,9 @@ export const PAYMENT_PURPOSE_LABELS: Readonly<Record<PaymentPurpose, string>> = 
   one_off_debit: "One-off debit",
 };
 
+/** How a debit the app made after an earlier one failed is marked in a list. */
+export const DEBIT_MADE_AS_LABELS = { second_try: "second try", resend: "sent again" } as const;
+
 /**
  * What a debit is called in a list: what it is and, for a week's debit, the
  * week it is for on the business's own clock ("Weekly debit · week from …").
@@ -69,15 +72,22 @@ export const PAYMENT_PURPOSE_LABELS: Readonly<Record<PaymentPurpose, string>> = 
  * a one-off debit is only ever one-off charges, so it is never marked.
  */
 export function debitListTitle(
-  debit: { purpose: PaymentPurpose; periodStartsAt: Date | null; isChargesOnly?: boolean },
+  debit: {
+    purpose: PaymentPurpose;
+    periodStartsAt: Date | null;
+    isChargesOnly?: boolean;
+    /** The try it was made as, when the app made it after an earlier debit failed. */
+    madeAs?: keyof typeof DEBIT_MADE_AS_LABELS | null;
+  },
   timeZone: string,
 ): string {
   const label = PAYMENT_PURPOSE_LABELS[debit.purpose];
-  if (!debit.periodStartsAt) {
-    return label;
-  }
-  const title = `${label} · week from ${formatDateTimeInTimeZone(debit.periodStartsAt, timeZone)}`;
-  return debit.isChargesOnly ? `${title} · one-off charges only` : title;
+  const week = debit.periodStartsAt
+    ? [`week from ${formatDateTimeInTimeZone(debit.periodStartsAt, timeZone)}`]
+    : [];
+  const chargesOnly = debit.periodStartsAt && debit.isChargesOnly ? ["one-off charges only"] : [];
+  const madeAs = debit.madeAs ? [DEBIT_MADE_AS_LABELS[debit.madeAs]] : [];
+  return [label, ...week, ...chargesOnly, ...madeAs].join(" · ");
 }
 
 /** What a visit to Stripe's page is for, carried in the session's metadata. */

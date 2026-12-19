@@ -134,6 +134,18 @@ describe("what a debit is called in a list", () => {
     ).toMatch(/^Weekly debit · week from .* · one-off charges only$/);
   });
 
+  it("marks a debit the app made after an earlier one failed", () => {
+    expect(
+      debitListTitle(
+        { purpose: "scheduled_debit", periodStartsAt: WEEK, madeAs: "second_try" },
+        PERTH,
+      ),
+    ).toMatch(/^Weekly debit · week from .*7 Dec.* · second try$/);
+    expect(
+      debitListTitle({ purpose: "one_off_debit", periodStartsAt: null, madeAs: "resend" }, PERTH),
+    ).toBe("One-off debit · sent again");
+  });
+
   it("never marks a one-off debit, which is only ever one-off charges (review of the fix)", () => {
     expect(
       debitListTitle(

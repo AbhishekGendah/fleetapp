@@ -36,6 +36,7 @@ import {
   MINIMUM_EXPIRY_WARNING_DAYS,
 } from "./expiry";
 import { DEFAULT_PAYMENT_GRACE_DAYS, MAXIMUM_PAYMENT_GRACE_DAYS } from "./overdue";
+import { DEFAULT_SECOND_TRY_WORKING_DAYS, MAXIMUM_SECOND_TRY_WORKING_DAYS } from "./debit-retries";
 import { DEBIT_COLLECTION_PLANS, DEFAULT_ONE_OFF_COLLECTION } from "./weekly-debits";
 import {
   DEFAULT_ONE_OFF_NOTICE_DAYS,
@@ -165,6 +166,18 @@ export const operatorSettingsSchema = z.object({
     .min(MINIMUM_ONE_OFF_NOTICE_DAYS)
     .max(MAXIMUM_ONE_OFF_NOTICE_DAYS)
     .default(DEFAULT_ONE_OFF_NOTICE_DAYS),
+  /**
+   * Working days after a debit the Renter's bank did not pay before the app
+   * tries it once more (docs/plans/phase-4-slice-6c.md); 0 turns the second
+   * try off. Copied onto each rental (rule 14); rentals made before it read
+   * the default.
+   */
+  secondTryWorkingDays: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAXIMUM_SECOND_TRY_WORKING_DAYS)
+    .default(DEFAULT_SECOND_TRY_WORKING_DAYS),
   /**
    * Whether rent invoices, credit notes and receipts are emailed to the Renter
    * as they are issued. A one-off charge's invoice is always emailed.

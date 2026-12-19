@@ -1,5 +1,6 @@
 import { TZDate } from "@date-fns/tz";
 import {
+  addBusinessDays,
   addDays as addDaysTo,
   addMonths as addMonthsTo,
   differenceInCalendarDays,
@@ -33,6 +34,17 @@ export function todayInTimeZone(moment: Date, timeZone: string): string {
 /** The date so many days after another. */
 export function addDays(isoDate: string, days: number): string {
   return format(addDaysTo(plainDate(isoDate), days), ISO_DATE_FORMAT);
+}
+
+/**
+ * The date so many working days (Monday to Friday) after another. No
+ * holiday calendar: a bank debit asked for on a public holiday is sent by
+ * Stripe on the next banking day by itself (docs/plans/phase-4-slice-6.md,
+ * "Words used here"). From a Saturday or Sunday, the first working day
+ * counted is the Monday.
+ */
+export function addWorkingDays(isoDate: string, workingDays: number): string {
+  return format(addBusinessDays(plainDate(isoDate), workingDays), ISO_DATE_FORMAT);
 }
 
 /** Whole days from one date to a later one: 0 for the same day, negative if earlier. */

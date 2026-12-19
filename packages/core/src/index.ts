@@ -69,6 +69,7 @@ export * from "./driver-changes";
 export * from "./direct-debits";
 export * from "./weekly-debits";
 export * from "./debit-failures";
+export * from "./debit-retries";
 export * from "./failure-notices";
 export * from "./picture-size";
 export * from "./privacy-notice";
