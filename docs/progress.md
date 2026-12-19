@@ -2045,9 +2045,10 @@ generator needs Abhi's say-so.
 
 - **Slice 6 step 6b, part 1 (built 13 Dec, on the dev site since 14 Dec).**
   **For Abhi:** (1) Merged 14 Dec (database updates 0073 and 0074 have
-  run on the dev database). (2) In the dev Stripe
-  account, add `payment_intent.canceled` to the events the app is sent
-  (one step at a time, when he is ready; again for live at launch).
+  run on the dev database). (2) Done by Abhi on 19 Dec: `payment_intent.canceled` added to the
+  dev Stripe destination "Fleet dev connected events" (now 15 events;
+  same address and signing secret); to do again for live at launch
+  (launch checklist).
   (3) Try O-608 to O-616 and the changed rows O-557 and O-591; the
   Renter's email goes at about 9:30am or 3:30pm Perth time. (4) Decide:
   one email per Renter covering all their cars, instead of one per

@@ -567,9 +567,10 @@ Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
 Left by the build and its review (docs/plans/phase-4-slice-6.md, "What
 6b built, part 1"; docs/legal-notes.md, "Slice 6 step 6b, part 1").
 
-- [ ] By hand in Stripe, for the dev destination now and the live one at
-      launch: add `payment_intent.canceled` to the destination's list of
-      events. Until then a debit cancelled in Stripe is only seen at the
+- [ ] By hand in Stripe, for the live destination at launch: add
+      `payment_intent.canceled` to the destination's list of events.
+      (Dev done by Abhi on 19 Dec 2026: "Fleet dev connected events" now
+      has 15 events.) Until then a debit cancelled in Stripe is only seen at the
       7-day re-read (it then reads "Cancelled in Stripe").
 - [ ] **Before any real Renter is emailed** (with Postmark going live):
       the lawyer has read the two emails (packages/email, "payment not
