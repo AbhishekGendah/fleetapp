@@ -151,6 +151,29 @@ describe("what happens next, for the business", () => {
     );
   });
 
+  it("never says the bank did not pay a second try that never reached it", () => {
+    for (const code of ["not_sent", "charge_exceeds_source_limit", "stripe_disconnected", null]) {
+      expect(debitNextStepText(failed(code, null, true), TODAY), String(code)).toBe(
+        "This was the second try. No more automatic tries",
+      );
+    }
+  });
+
+  it("says a debit marked not sent is being checked, and sent again once that is certain", () => {
+    expect(debitNextStepText({ ...failed("not_sent"), isNotSentOpen: true }, TODAY)).toBe(
+      "We are checking whether Stripe has it. If Stripe never had it, it is sent again once",
+    );
+  });
+
+  it("passes on what the screen knows of whether a booked try will be made", () => {
+    expect(
+      debitNextStepText(
+        { ...failed("refer_to_customer", BOOKED), outlook: { hold: "paused" } },
+        TODAY,
+      ),
+    ).toMatch(/^A second try is booked, but automatic debits are paused/);
+  });
+
   it("asks for a new direct debit where the old one ended or its details are wrong", () => {
     for (const code of [
       "debit_not_authorized",
@@ -216,21 +239,39 @@ describe("sending a notice", () => {
     expect(isMandateEndSettled(new Date(NOW.getTime() + 60_000), NOW)).toBe(false);
   });
 
-  it("tells the Renter whether a debit will be tried again, with the day and the last day", () => {
+  const DAYS = "on or after Thu 19 Nov 2026, and will not start a new try after Thu 26 Nov 2026";
+
+  it("tells the Renter whether a debit will be tried again, with the day and the last day a try is started", () => {
     expect(renterNextTryText({ secondTryOn: null, leftOut: [] })).toBe(
       "We will not try this debit again automatically.",
     );
-    // The last day too, and the year: the email is the whole notice of the second try.
+    // The year too: the email is the whole notice of the second try. The last day is when the
+    // last try is started, never called the last day the money can leave the account.
     expect(renterNextTryText({ secondTryOn: "2026-11-19", leftOut: [] })).toBe(
-      "We will try again on or after Thu 19 Nov 2026, and no later than Thu 26 Nov 2026.",
+      `We will try again ${DAYS}.`,
     );
   });
 
-  it("names a charge the second try will not carry", () => {
+  it("names a charge the second try will not carry, without saying later parts of it never will be", () => {
+    expect(renterNextTryText({ secondTryOn: "2026-11-19", leftOut: ["Interior cleaning"] })).toBe(
+      `We will try again ${DAYS}, but not for this debit's part of: Interior cleaning. We will not try that part again automatically.`,
+    );
     expect(
       renterNextTryText({ secondTryOn: "2026-11-19", leftOut: ["Interior cleaning", "Toll"] }),
     ).toBe(
-      "We will try again on or after Thu 19 Nov 2026, and no later than Thu 26 Nov 2026, but not for: Interior cleaning; Toll. That will not be debited again automatically.",
+      `We will try again ${DAYS}, but not for this debit's part of: Interior cleaning; Toll. We will not try those parts again automatically.`,
+    );
+  });
+
+  it("says the try needs a new direct debit when the same email says theirs has ended", () => {
+    expect(
+      renterNextTryText({ secondTryOn: "2026-11-19", leftOut: [], needsNewDirectDebit: true }),
+    ).toBe(`We will try again ${DAYS}, if you have set up a new direct debit by then.`);
+  });
+
+  it("says a debit was already tried again when the email goes after that, never that it will not be", () => {
+    expect(renterNextTryText({ secondTryOn: null, leftOut: [], triedAgainOn: "2026-11-19" })).toBe(
+      "We tried this debit again on Thu 19 Nov 2026. Anything of it that try did not take will not be tried again automatically.",
     );
   });
 

@@ -9,7 +9,9 @@ import {
 import {
   retryLastDay,
   retryNextStepText,
+  SECOND_TRY_ENDED_TEXT,
   SECOND_TRY_FAILED_TEXT,
+  type RetryOutlook,
   type RetryStanding,
 } from "./debit-retries";
 import type { PaymentPurpose } from "./direct-debits";
@@ -247,9 +249,14 @@ export interface FailedDebitNextStep {
   retry: RetryStanding | null;
   /** It was itself a second try: there is never a third. */
   wasSecondTry: boolean;
-  /** The rental's automatic debits are paused: a booked try waits. */
-  isPaused?: boolean;
+  /** What the screen knows of whether the booked try will be made, and with what. */
+  outlook?: RetryOutlook;
+  /** Marked "not sent" and still being checked with Stripe: it is sent again once that is certain. */
+  isNotSentOpen?: boolean;
 }
+
+const NOT_SENT_OPEN_TEXT =
+  "We are checking whether Stripe has it. If Stripe never had it, it is sent again once";
 
 /**
  * What happens next after a failed debit, for the business. The direct
@@ -263,33 +270,59 @@ export function debitNextStepText(failed: FailedDebitNextStep, today: string): s
     return NEW_DIRECT_DEBIT_TEXT;
   }
   if (failed.retry) {
-    return retryNextStepText(failed.retry, today, failed.isPaused);
+    return retryNextStepText(failed.retry, today, failed.outlook);
   }
-  return failed.wasSecondTry ? SECOND_TRY_FAILED_TEXT : NO_SECOND_TRY_TEXT;
+  if (failed.wasSecondTry) {
+    // Only a refusal by the Renter's bank is "not paid either": one never sent was not theirs.
+    return group === "renter_bank" ? SECOND_TRY_FAILED_TEXT : SECOND_TRY_ENDED_TEXT;
+  }
+  return failed.isNotSentOpen ? NOT_SENT_OPEN_TEXT : NO_SECOND_TRY_TEXT;
 }
 
-/**
- * Whether a failed debit will be tried again, for the Renter it was taken
- * from: the day of the second try ("on or after") with its last day, so
- * the email is a whole notice of it, or that there will be none. A one-off
- * charge the second try will not carry (the email goes too late to be its
- * notice) is named as left out. Never a reason, a total or a fee. The year
- * is always given: it may be read later.
- */
-export function renterNextTryText(next: {
+/** What a Renter is told of whether a failed debit will be tried again. */
+export interface RenterNextTry {
   /** The second try's day; none when the debit will not be tried again. */
   secondTryOn: string | null;
   /** The charges of the debit the second try will not carry, in the Renter's words. */
   leftOut: readonly string[];
-}): string {
-  if (next.secondTryOn === null) {
-    return "We will not try this debit again automatically.";
-  }
+  /** The day it was already tried again, when the email goes after that. */
+  triedAgainOn?: string | null;
+  /** The same email says their direct debit has ended: the try needs a new one. */
+  needsNewDirectDebit?: boolean;
+}
+
+const NO_NEXT_TRY_TEXT = "We will not try this debit again automatically.";
+
+/**
+ * Whether a failed debit will be tried again, for the Renter it was taken
+ * from: the day of the second try ("on or after") and the last day a try
+ * is started, so the email is a whole notice of it, or that there will be
+ * none. The last day is when the app last asks the bank: the money can
+ * leave the account a banking day or two after, so it is never called the
+ * last day of the debit itself. A one-off charge the second try will not
+ * carry (the email goes too late to be its notice) is named as left out.
+ * Never a reason, a total or a fee. The year is always given: it may be
+ * read later.
+ */
+export function renterNextTryText(next: RenterNextTry): string {
   const day = (isoDate: string): string => formatShortCalendarDate(isoDate, "");
-  const days = `on or after ${day(next.secondTryOn)}, and no later than ${day(retryLastDay(next.secondTryOn))}`;
-  return next.leftOut.length === 0
-    ? `We will try again ${days}.`
-    : `We will try again ${days}, but not for: ${next.leftOut.join("; ")}. That will not be debited again automatically.`;
+  if (next.triedAgainOn) {
+    return `We tried this debit again on ${day(next.triedAgainOn)}. Anything of it that try did not take will not be tried again automatically.`;
+  }
+  if (next.secondTryOn === null) {
+    return NO_NEXT_TRY_TEXT;
+  }
+  const days = `on or after ${day(next.secondTryOn)}, and will not start a new try after ${day(retryLastDay(next.secondTryOn))}`;
+  const ifDirectDebit = next.needsNewDirectDebit
+    ? ", if you have set up a new direct debit by then"
+    : "";
+  const tryAgain = `We will try again ${days}${ifDirectDebit}`;
+  if (next.leftOut.length === 0) {
+    return `${tryAgain}.`;
+  }
+  // "This debit's part": a charge split over weeks still has its later parts debited with their weeks.
+  const those = next.leftOut.length === 1 ? "that part" : "those parts";
+  return `${tryAgain}, but not for this debit's part of: ${next.leftOut.join("; ")}. We will not try ${those} again automatically.`;
 }
 
 /** Whether a notice has waited so long that the direct debit's own end may now be told. */

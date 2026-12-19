@@ -49,7 +49,6 @@ export const DEBIT_RETRY_REASONS = [
   "business_cannot_debit",
   "paused",
   "rental_closed",
-  "money_on_its_way",
   "not_made",
 ] as const;
 export type DebitRetryReason = (typeof DEBIT_RETRY_REASONS)[number];
@@ -111,11 +110,14 @@ export interface RetryToBook {
  *   failure was recorded (`recordedOn`), unless the rental's setting is 0;
  * - a re-send the same night, only once "not sent" is final.
  * Never for a bond payment, a debit with no parts recorded (it could not
- * be sized), or one already tried again.
+ * be sized), or one already tried again. Nor a second try of a one-off
+ * charge's own debit whose day would come before the notice a one-off
+ * charge needs could run, even from an email sent today: it could never
+ * be made, so no day is told for it.
  */
 export function retryToBook(
   debit: FailedDebitToRetry,
-  booking: { recordedOn: string; secondTryWorkingDays: number },
+  booking: { recordedOn: string; secondTryWorkingDays: number; oneOffNoticeDays: number },
 ): RetryToBook | null {
   const isRetryable =
     AUTOMATIC_DEBIT_PURPOSES.includes(debit.purpose) &&
@@ -132,33 +134,41 @@ export function retryToBook(
   const followsAllowed = debit.partTryKinds.every((kind) =>
     TRIES_A_SECOND_TRY_FOLLOWS.includes(kind),
   );
-  return doesFailureAllowRetry("second_try", debit) &&
+  const isBookable =
+    doesFailureAllowRetry("second_try", debit) &&
     followsAllowed &&
-    booking.secondTryWorkingDays > 0
-    ? {
-        kind: "second_try",
-        dueOn: addWorkingDays(booking.recordedOn, booking.secondTryWorkingDays),
-      }
-    : null;
+    booking.secondTryWorkingDays > 0;
+  if (!isBookable) {
+    return null;
+  }
+  const dueOn = addWorkingDays(booking.recordedOn, booking.secondTryWorkingDays);
+  const canBeNoticed =
+    debit.purpose !== "one_off_debit" ||
+    isRetryNoticedInTime({
+      toldOn: booking.recordedOn,
+      noticeDays: booking.oneOffNoticeDays,
+      dueOn,
+    });
+  return canBeNoticed ? { kind: "second_try", dueOn } : null;
 }
 
 /**
- * Whether a rental is open for a booked try. A second try was told to the
- * Renter with its day, so it is still made once the car is back (not on a
- * rental closed or cancelled); a re-send is made only while its first try
- * could be (`isRentalOpenForDebit`).
+ * Whether a rental is open for a booked try: wherever its first try could
+ * be made (`isRentalOpenForDebit`: a week's debit while the car is out, a
+ * charge's own debit also before pickup and once the car is back). A
+ * second try was told to the Renter with its day, so a week's is also
+ * still made once the car is back; never on a rental closed or cancelled.
+ * A re-send is made only where its first try still could be.
  */
 export function isRentalOpenForRetry(
   retry: { kind: DebitRetryKind; purpose: PaymentPurpose },
   rental: DebitedRental,
 ): boolean {
-  if (retry.kind === "second_try") {
-    return rental.status === "active" || rental.status === "returned";
-  }
-  return isRentalOpenForDebit(
+  const isOpenForFirstTry = isRentalOpenForDebit(
     retry.purpose === "scheduled_debit" ? "scheduled_debit" : "one_off_debit",
     rental,
   );
+  return isOpenForFirstTry || (retry.kind === "second_try" && rental.status === "returned");
 }
 
 /** The last day a booked try may be made. */
@@ -304,8 +314,8 @@ export interface RetryStanding {
 
 /**
  * Where a try stands on `today`: one still booked whose days have passed
- * reads as lapsed, though the run has not yet recorded it (a business
- * that is suspended is not visited).
+ * reads as lapsed, though no run has recorded it yet (an archived business
+ * is no longer visited, and a run may not have come round).
  */
 export function retryStateOn(
   retry: Pick<RetryStanding, "state" | "dueOn">,
@@ -329,51 +339,155 @@ const RETRY_REASON_TEXTS: Readonly<Record<DebitRetryReason, string>> = {
   out_of_window: "its week, or the notice the Renter was emailed, had passed",
   business_cannot_debit: "your business could not take debits (suspended, or Stripe not ready)",
   paused: "automatic debits were paused for this rental",
-  rental_closed: "the rental was closed or cancelled",
-  money_on_its_way: "other money was already on its way for this rental",
+  rental_closed: "the rental was no longer open for it",
   not_made: `it could not be made within ${RETRY_LAPSE_DAYS} days of its day`,
 };
+
+/** What a screen can know is holding a booked try for now. */
+export type RetryHold = "paused" | "rental_closed" | "no_direct_debit";
+
+/**
+ * How much of the failed debit a booked second try will carry, as far as
+ * can be said yet: all of it, the week's rent only (its one-off charges
+ * were not noticed in time), or nothing (it was one-off charges only).
+ */
+export type RetryCarry = "all" | "rent_only" | "none";
+
+/**
+ * How much a booked second try will carry (`RetryCarry`). A one-off charge
+ * is carried only if the Renter was emailed the day in time
+ * (`isRetryNoticedInTime`). While that email could still go in time,
+ * nothing is said against it.
+ */
+export function retryCarryOf(
+  retry: { kind: DebitRetryKind; dueOn: string; toldOn: string | null },
+  debit: { hasRentPart: boolean; hasOneOffPart: boolean },
+  notice: {
+    today: string;
+    noticeDays: number;
+    /** The Renter's email about the failure has not gone yet and still may. */
+    canRenterStillBeTold: boolean;
+  },
+): RetryCarry {
+  if (retry.kind !== "second_try" || !debit.hasOneOffPart) {
+    return "all";
+  }
+  const isInTimeIfToldOn = (toldOn: string | null): boolean =>
+    isRetryNoticedInTime({ toldOn, noticeDays: notice.noticeDays, dueOn: retry.dueOn });
+  const mayStillBeInTime =
+    retry.toldOn === null && notice.canRenterStillBeTold && isInTimeIfToldOn(notice.today);
+  if (isInTimeIfToldOn(retry.toldOn) || mayStillBeInTime) {
+    return "all";
+  }
+  return debit.hasRentPart ? "rent_only" : "none";
+}
+
+/** What a screen knows beyond the try's own row, to word it truthfully. */
+export interface RetryOutlook {
+  /** What is holding it for now, if the screen knows of anything. */
+  hold?: RetryHold | null;
+  /** How much of the failed debit it will carry. */
+  carry?: RetryCarry;
+  /** The money the line is about was left out of the try that was made. */
+  isLeftOut?: boolean;
+}
+
+/** The days a booked try's words give: its day and the last day it can be made. */
+interface RetryDays {
+  due: string;
+  last: string;
+}
 
 /** Each kind's own words: what is coming, what was done, and what was not. */
 const RETRY_WORDS: Readonly<
   Record<
     DebitRetryKind,
-    { booked: string; whilePaused: string; made: string; notNeeded: string; notMade: string }
+    {
+      booked: string;
+      held: Readonly<Record<RetryHold, (days: RetryDays) => string>>;
+      made: string;
+      notNeeded: string;
+      notMade: string;
+    }
   >
 > = {
   second_try: {
     booked: "We'll try again on or after",
-    whilePaused: "A second try is booked, but automatic debits are paused: it is made only if",
+    held: {
+      // The night's run on the last day comes before the business's working day: "before", not "by".
+      paused: ({ last }) =>
+        `A second try is booked, but automatic debits are paused: it is made only if they are resumed before ${last}`,
+      rental_closed: () =>
+        "A second try was booked, but the rental is no longer open for it: it will not be made",
+      no_direct_debit: ({ due }) =>
+        `A second try is booked for on or after ${due}, but the Renter has no working direct debit: it is made only if they have one by then`,
+    },
     made: "Tried again on",
-    notNeeded: "No second try was needed: it was paid another way",
+    notNeeded: "No second try was needed: nothing was left to take",
     notMade: "The second try was not made",
   },
   resend: {
     booked: "We'll send it again overnight, on or after",
-    whilePaused: "It is to be sent again, but automatic debits are paused: it is sent only if",
+    held: {
+      // A week's rent is never sent again once debits were paused (weeks before a resume are
+      // not debited), so nothing is promised of a resume.
+      paused: () =>
+        "It was to be sent again, but automatic debits are paused: it is not sent while they are. Collect it another way",
+      rental_closed: () =>
+        "It was to be sent again, but the rental is no longer open for it: it will not be",
+      no_direct_debit: () => "It is sent again only if the Renter has a working direct debit",
+    },
     made: "Sent again on",
-    notNeeded: "Not sent again: it was paid another way",
+    notNeeded: "Not sent again: nothing was left to take",
     notMade: "Not sent again",
   },
 };
 
+const NOT_NOTICED_TEXT =
+  "No second try: the Renter was not emailed its day in time for a one-off charge. Collect it another way";
+const RENT_ONLY_TEXT =
+  "for the rent only: its one-off charges are left out, as the Renter was not emailed the day in time";
+const LEFT_OUT_OF_MADE_TEXT = "without what is still owing here: collect it another way";
+
+/** A try still booked: what holds it, how much it will carry, or simply its day. */
+function bookedRetryText(retry: RetryStanding, days: RetryDays, outlook: RetryOutlook): string {
+  const words = RETRY_WORDS[retry.kind];
+  if (outlook.carry === "none") {
+    return NOT_NOTICED_TEXT;
+  }
+  if (outlook.hold) {
+    return words.held[outlook.hold](days);
+  }
+  const booked = `${words.booked} ${days.due}`;
+  return outlook.carry === "rent_only" ? `${booked}, ${RENT_ONLY_TEXT}` : booked;
+}
+
 /**
  * What happens next after a failed debit that has a try booked, for the
  * business: its day ("on or after", because Stripe sends a debit on the
- * next banking day), or what became of it. While the rental's automatic
- * debits are paused a booked try waits, so it says by when they would have
- * to be resumed, never that it will be made.
+ * next banking day), or what became of it. A booked try is only promised
+ * as far as the screen knows it will be made (`RetryOutlook`): one held
+ * says what would free it, and one that will leave a one-off charge out
+ * says so beforehand.
  */
-export function retryNextStepText(retry: RetryStanding, today: string, isPaused = false): string {
+export function retryNextStepText(
+  retry: RetryStanding,
+  today: string,
+  outlook: RetryOutlook = {},
+): string {
   const words = RETRY_WORDS[retry.kind];
   const day = (isoDate: string): string => formatShortCalendarDate(isoDate, today);
   switch (retryStateOn(retry, today)) {
     case "booked":
-      return isPaused
-        ? `${words.whilePaused} they are resumed by ${day(retryLastDay(retry.dueOn))}`
-        : `${words.booked} ${day(retry.dueOn)}`;
-    case "made":
-      return `${words.made} ${day(retry.endedOn ?? retry.dueOn)}`;
+      return bookedRetryText(
+        retry,
+        { due: day(retry.dueOn), last: day(retryLastDay(retry.dueOn)) },
+        outlook,
+      );
+    case "made": {
+      const made = `${words.made} ${day(retry.endedOn ?? retry.dueOn)}`;
+      return outlook.isLeftOut ? `${made}, ${LEFT_OUT_OF_MADE_TEXT}` : made;
+    }
     case "nothing_owing":
       return words.notNeeded;
     case "lapsed":
@@ -382,19 +496,23 @@ export function retryNextStepText(retry: RetryStanding, today: string, isPaused 
   }
 }
 
-/** Said of a second try that was itself not paid: there is never a third. */
+/** Said of a second try the Renter's bank did not pay either: there is never a third. */
 export const SECOND_TRY_FAILED_TEXT = "The second try was not paid either. No more automatic tries";
+/** Said of a second try that ended some other way (never sent, refused by Stripe): not the bank's doing. */
+export const SECOND_TRY_ENDED_TEXT = "This was the second try. No more automatic tries";
 
 /**
  * Said under a failed debit whose try was made without some of its
  * charges, while they are still owing: nothing collects them by itself.
+ * A split charge's later parts are still debited with their own weeks, so
+ * only "that part" is said to need collecting.
  */
 export function retryLeftOutText(kind: DebitRetryKind, charges: readonly string[]): string | null {
   if (charges.length === 0) {
     return null;
   }
   const from = kind === "second_try" ? "the second try" : "the debit sent again";
-  return `Left out of ${from}: ${charges.join("; ")}. Collect it another way`;
+  return `Left out of ${from}: ${charges.join("; ")}. Collect that part another way`;
 }
 
 const RESUME_TEXT =
@@ -402,18 +520,26 @@ const RESUME_TEXT =
 
 /**
  * What resuming a rental's automatic debits will do, said before it is
- * done: debits start again, and a second try or re-send still booked
- * inside its days is then made at the next nightly run, so the business
- * is not surprised by it.
+ * done: debits start again, and a second try still booked that a later
+ * night can still make is then made, so the business is not surprised by
+ * it. One on its last day is not counted (that day's run has been), nor a
+ * re-send (a week's rent is not sent again after a pause).
  */
 export function resumeDebitsText(retries: readonly RetryStanding[], today: string): string {
-  const waiting = retries.filter((retry) => retryStateOn(retry, today) === "booked").length;
-  if (waiting === 0) {
+  const stillToMake = retries.filter(
+    (retry) =>
+      retry.kind === "second_try" && retry.state === "booked" && today < retryLastDay(retry.dueOn),
+  );
+  const [only, ...others] = stillToMake;
+  if (!only) {
     return RESUME_TEXT;
   }
-  const what =
-    waiting === 1
-      ? "A failed debit's second try (or a debit to be sent again) is still booked: it"
-      : `${waiting} failed debits have a second try (or a debit to be sent again) still booked: they`;
-  return `${RESUME_TEXT} ${what} will be made at the next nightly run.`;
+  if (others.length > 0) {
+    return `${RESUME_TEXT} ${stillToMake.length} failed debits have a second try still booked: each will be made at the next nightly run, or on its own day if that is later.`;
+  }
+  const when =
+    only.dueOn > today
+      ? `on or after ${formatShortCalendarDate(only.dueOn, today)}`
+      : "at the next nightly run";
+  return `${RESUME_TEXT} A failed debit's second try is still booked: it will be made ${when}.`;
 }

@@ -14,6 +14,7 @@ import {
   isRetryLapsed,
   isRetryNoticedInTime,
   resumeDebitsText,
+  retryCarryOf,
   retryGateOn,
   retryLastDay,
   retryLeftOutText,
@@ -32,7 +33,7 @@ import { operatorSettingsSchema } from "./settings";
 const BOUNCED = "refer_to_customer";
 /** Monday 14 Dec 2026. */
 const MONDAY = "2026-12-14";
-const THREE_DAYS = { recordedOn: MONDAY, secondTryWorkingDays: 3 };
+const THREE_DAYS = { recordedOn: MONDAY, secondTryWorkingDays: 3, oneOffNoticeDays: 3 };
 
 describe("working days", () => {
   it("counts Monday to Friday only, across a weekend and a year end", () => {
@@ -71,8 +72,27 @@ describe("what is booked when a debit fails", () => {
       dueOn: "2026-12-17",
     });
     expect(
-      retryToBook(failed(), { recordedOn: "2026-12-18", secondTryWorkingDays: 5 })?.dueOn,
+      retryToBook(failed(), { ...THREE_DAYS, recordedOn: "2026-12-18", secondTryWorkingDays: 5 })
+        ?.dueOn,
     ).toBe("2026-12-25");
+  });
+
+  it("books no second try of a one-off charge's own debit that could never be noticed in time", () => {
+    const charge = failed({ purpose: "one_off_debit" });
+    // 1 or 2 working days from a Monday: the day comes before 3 days' notice could run.
+    expect(retryToBook(charge, { ...THREE_DAYS, secondTryWorkingDays: 1 })).toBeNull();
+    expect(retryToBook(charge, { ...THREE_DAYS, secondTryWorkingDays: 2 })).toBeNull();
+    // From a Friday the weekend makes room: Monday is 3 days on.
+    expect(
+      retryToBook(charge, { ...THREE_DAYS, recordedOn: "2026-12-18", secondTryWorkingDays: 1 }),
+    ).toEqual({ kind: "second_try", dueOn: "2026-12-21" });
+    // The rental's own, longer notice counts; never under the least allowed.
+    expect(retryToBook(charge, { ...THREE_DAYS, oneOffNoticeDays: 7 })).toBeNull();
+    expect(retryToBook(charge, { ...THREE_DAYS, oneOffNoticeDays: 0 })?.dueOn).toBe("2026-12-17");
+    // A week's debit is still tried again for its rent, whatever charges ride with it.
+    expect(retryToBook(failed(), { ...THREE_DAYS, secondTryWorkingDays: 1 })?.dueOn).toBe(
+      "2026-12-15",
+    );
   });
 
   it("books none when the rental's setting is 0", () => {
@@ -125,12 +145,26 @@ describe("which rentals a booked try is made on", () => {
     ({ status, rentModel: "blocks", isLongTerm: true }) as const;
   const WEEKLY = "scheduled_debit";
 
-  it("makes a second try while the car is out or back, never once the rental is closed or cancelled", () => {
+  it("makes a week's second try while the car is out or back, never once the rental is closed or cancelled", () => {
     const open = (status: Parameters<typeof rental>[0]) =>
       isRentalOpenForRetry({ kind: "second_try", purpose: WEEKLY }, rental(status));
     expect(["active", "returned"].map((status) => open(status as "active"))).toEqual([true, true]);
     expect(["booked", "closed", "cancelled"].map((status) => open(status as "closed"))).toEqual([
       false,
+      false,
+      false,
+    ]);
+  });
+
+  it("makes a charge's own second try wherever its first try was made: before pickup too", () => {
+    const open = (status: Parameters<typeof rental>[0]) =>
+      isRentalOpenForRetry({ kind: "second_try", purpose: "one_off_debit" }, rental(status));
+    expect(["booked", "active", "returned"].map((status) => open(status as "booked"))).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    expect(["closed", "cancelled"].map((status) => open(status as "closed"))).toEqual([
       false,
       false,
     ]);
@@ -323,17 +357,59 @@ describe("how a booked try reads", () => {
     }
   });
 
-  it("says a booked try waits while debits are paused, and by when they must be resumed", () => {
-    expect(retryNextStepText(retry(), TODAY, true)).toBe(
-      "A second try is booked, but automatic debits are paused: it is made only if they are resumed by Thu 24 Dec",
-    );
-    expect(retryNextStepText(retry({ kind: "resend", dueOn: TODAY }), TODAY, true)).toBe(
-      "It is to be sent again, but automatic debits are paused: it is sent only if they are resumed by Mon 21 Dec",
+  it("says a booked second try waits while debits are paused, and before when they must be resumed", () => {
+    // The last day's own run comes in the night: resumed ON that day is too late.
+    expect(retryNextStepText(retry(), TODAY, { hold: "paused" })).toBe(
+      "A second try is booked, but automatic debits are paused: it is made only if they are resumed before Thu 24 Dec",
     );
     // Only while it is still booked: what became of it reads the same paused or not.
-    expect(retryNextStepText(retry({ state: "made", endedOn: "2026-12-17" }), TODAY, true)).toBe(
-      "Tried again on Thu 17 Dec",
+    expect(
+      retryNextStepText(retry({ state: "made", endedOn: "2026-12-17" }), TODAY, { hold: "paused" }),
+    ).toBe("Tried again on Thu 17 Dec");
+  });
+
+  it("promises nothing of a re-send while debits are paused: a week's rent is not sent again after a pause", () => {
+    const text = retryNextStepText(retry({ kind: "resend", dueOn: TODAY }), TODAY, {
+      hold: "paused",
+    });
+    expect(text).toBe(
+      "It was to be sent again, but automatic debits are paused: it is not sent while they are. Collect it another way",
     );
+    expect(text).not.toMatch(/resumed/);
+  });
+
+  it("says when a booked try cannot be made as things stand", () => {
+    expect(retryNextStepText(retry(), TODAY, { hold: "rental_closed" })).toBe(
+      "A second try was booked, but the rental is no longer open for it: it will not be made",
+    );
+    expect(retryNextStepText(retry(), TODAY, { hold: "no_direct_debit" })).toBe(
+      "A second try is booked for on or after Thu 17 Dec, but the Renter has no working direct debit: it is made only if they have one by then",
+    );
+    expect(retryNextStepText(retry({ kind: "resend" }), TODAY, { hold: "no_direct_debit" })).toBe(
+      "It is sent again only if the Renter has a working direct debit",
+    );
+  });
+
+  it("says beforehand when a second try will leave its one-off charges out, or will not be made for them", () => {
+    expect(retryNextStepText(retry(), TODAY, { carry: "rent_only" })).toBe(
+      "We'll try again on or after Thu 17 Dec, for the rent only: its one-off charges are left out, as the Renter was not emailed the day in time",
+    );
+    const none =
+      "No second try: the Renter was not emailed its day in time for a one-off charge. Collect it another way";
+    expect(retryNextStepText(retry(), TODAY, { carry: "none" })).toBe(none);
+    // Nothing would be tried, whatever else holds it.
+    expect(retryNextStepText(retry(), TODAY, { carry: "none", hold: "paused" })).toBe(none);
+    expect(retryNextStepText(retry(), TODAY, { carry: "all" })).toBe(
+      "We'll try again on or after Thu 17 Dec",
+    );
+  });
+
+  it("says of money still owing that the try made left it out", () => {
+    expect(
+      retryNextStepText(retry({ state: "made", endedOn: "2026-12-17" }), TODAY, {
+        isLeftOut: true,
+      }),
+    ).toBe("Tried again on Thu 17 Dec, without what is still owing here: collect it another way");
   });
 
   it("says why one was not made", () => {
@@ -343,19 +419,67 @@ describe("how a booked try reads", () => {
     expect(
       retryNextStepText(retry({ kind: "resend", state: "lapsed", reason: "paused" }), TODAY),
     ).toBe("Not sent again: automatic debits were paused for this rental");
+    // Paid another way, or under Stripe's 50c: either way nothing was left to take.
     expect(retryNextStepText(retry({ state: "nothing_owing" }), TODAY)).toBe(
-      "No second try was needed: it was paid another way",
+      "No second try was needed: nothing was left to take",
     );
+  });
+});
+
+describe("how much a booked second try will carry", () => {
+  const DUE = "2026-12-17";
+  const BOTH = { hasRentPart: true, hasOneOffPart: true };
+  const second = (toldOn: string | null) => ({ kind: "second_try", dueOn: DUE, toldOn }) as const;
+  const notice = (today = MONDAY, canRenterStillBeTold = true, noticeDays = 3) => ({
+    today,
+    noticeDays,
+    canRenterStillBeTold,
+  });
+
+  it("carries everything when there is no one-off charge, or the Renter was emailed in time", () => {
+    expect(retryCarryOf(second(null), { hasRentPart: true, hasOneOffPart: false }, notice())).toBe(
+      "all",
+    );
+    expect(retryCarryOf(second(MONDAY), BOTH, notice("2026-12-16"))).toBe("all");
+  });
+
+  it("says nothing against a one-off charge while the Renter's email can still go in time", () => {
+    expect(retryCarryOf(second(null), BOTH, notice(MONDAY))).toBe("all");
+  });
+
+  it("leaves the one-off charges out once the email went too late, can no longer go in time, or will never go", () => {
+    expect(retryCarryOf(second("2026-12-15"), BOTH, notice("2026-12-15"))).toBe("rent_only");
+    expect(retryCarryOf(second(null), BOTH, notice("2026-12-15"))).toBe("rent_only");
+    // Held, no address, given up: never told.
+    expect(retryCarryOf(second(null), BOTH, notice(MONDAY, false))).toBe("rent_only");
+    expect(retryCarryOf(second(MONDAY), BOTH, notice(MONDAY, true, 7))).toBe("rent_only");
+  });
+
+  it("carries nothing when the debit was one-off charges only and they were not noticed", () => {
+    expect(
+      retryCarryOf(
+        second(null),
+        { hasRentPart: false, hasOneOffPart: true },
+        notice(MONDAY, false),
+      ),
+    ).toBe("none");
+  });
+
+  it("is never short for a re-send: it goes by the charge's own notice", () => {
+    expect(
+      retryCarryOf({ kind: "resend", dueOn: MONDAY, toldOn: null }, BOTH, notice(MONDAY, false)),
+    ).toBe("all");
   });
 });
 
 describe("a charge left out of a try that was made", () => {
   it("is named, with what to do, and nothing is said when none was left", () => {
-    expect(retryLeftOutText("second_try", ["Cleaning · 2 Dec 2026"])).toBe(
-      "Left out of the second try: Cleaning · 2 Dec 2026. Collect it another way",
+    // "That part": a split charge's later parts are still debited with their own weeks.
+    expect(retryLeftOutText("second_try", ["Cleaning"])).toBe(
+      "Left out of the second try: Cleaning. Collect that part another way",
     );
     expect(retryLeftOutText("resend", ["Toll", "Cleaning"])).toBe(
-      "Left out of the debit sent again: Toll; Cleaning. Collect it another way",
+      "Left out of the debit sent again: Toll; Cleaning. Collect that part another way",
     );
     expect(retryLeftOutText("second_try", [])).toBeNull();
   });
@@ -369,23 +493,35 @@ describe("what resuming automatic debits will do", () => {
     dueOn: "2026-12-17",
     endedOn: null,
   };
+  const plain = resumeDebitsText([], MONDAY);
 
-  it("says a try still booked inside its days will then be made", () => {
-    expect(resumeDebitsText([booked], MONDAY)).toMatch(
-      /stay owing, to collect another way\. A failed debit's second try \(or a debit to be sent again\) is still booked: it will be made at the next nightly run\.$/,
-    );
-    expect(resumeDebitsText([booked, booked], MONDAY)).toContain(
-      "2 failed debits have a second try (or a debit to be sent again) still booked: they will be made",
+  it("says a second try whose day is still ahead will be made on its day, not at the next run", () => {
+    expect(plain).toMatch(/to collect another way\.$/);
+    expect(resumeDebitsText([booked], MONDAY)).toBe(
+      `${plain} A failed debit's second try is still booked: it will be made on or after Thu 17 Dec.`,
     );
   });
 
-  it("says nothing of one that has ended or whose days have passed", () => {
-    const plain = resumeDebitsText([], MONDAY);
-    expect(plain).toMatch(/to collect another way\.$/);
+  it("says one whose day has come will be made at the next nightly run", () => {
+    expect(resumeDebitsText([booked], "2026-12-18")).toBe(
+      `${plain} A failed debit's second try is still booked: it will be made at the next nightly run.`,
+    );
+    expect(resumeDebitsText([booked, booked], "2026-12-18")).toContain(
+      "2 failed debits have a second try still booked: each will be made at the next nightly run, or on its own day if that is later.",
+    );
+  });
+
+  it("promises nothing on the try's last day: that day's run has been", () => {
+    expect(resumeDebitsText([booked], "2026-12-23")).not.toBe(plain);
+    expect(resumeDebitsText([booked], "2026-12-24")).toBe(plain);
+    expect(resumeDebitsText([booked], "2026-12-25")).toBe(plain);
+  });
+
+  it("says nothing of one that has ended, or of a re-send", () => {
     expect(resumeDebitsText([{ ...booked, state: "lapsed", reason: "paused" }], MONDAY)).toBe(
       plain,
     );
-    expect(resumeDebitsText([booked], "2026-12-25")).toBe(plain);
+    expect(resumeDebitsText([{ ...booked, kind: "resend" }], MONDAY)).toBe(plain);
   });
 });
 

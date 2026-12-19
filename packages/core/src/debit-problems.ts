@@ -10,7 +10,9 @@ export const DEBIT_PROBLEM_KINDS = [
   "unreadable",
   "unmatched",
   "paid_after_failed",
+  "moving_after_failed",
   "found_after_final",
+  "sent_again_then_found",
   "one_off_refused",
   "closed_on_disconnect",
   "bond_closed_on_disconnect",
@@ -33,9 +35,13 @@ const DEBIT_PROBLEM_TEXTS: Readonly<Record<DebitProblemKind, string>> = {
   unmatched:
     "were found at Stripe but do not match our record (amount, customer or direct debit); check each in the business's Stripe account by hand",
   paid_after_failed:
-    "are failed in our records but Stripe now says they succeeded; check each in the business's Stripe account and have the payment recorded by hand",
+    "are failed in our records but Stripe now says they succeeded; check each in the business's Stripe account and have the payment recorded by hand. If one was tried again since, both may have been taken: have one refunded",
+  moving_after_failed:
+    "are failed in our records but Stripe now says they are on their way again (someone asked Stripe for them a second time); any second try still booked after them was stopped; check each in the business's Stripe account and have any payment recorded by hand. If one was tried again since, both may be taken: have one refunded",
   found_after_final:
     "were marked not sent for good but are at Stripe after all, and now follow what Stripe says; check that nothing was debited twice for each",
+  sent_again_then_found:
+    "were sent again as new debits after the first was marked not sent for good, and the first is at Stripe after all, so both may be taken from the Renter's bank; check each in the business's Stripe account and have one refunded. These IDs are of the debits sent again",
   one_off_refused:
     "had a one-off charge refused by the notice rule; the week's rent was still debited",
   closed_on_disconnect:
