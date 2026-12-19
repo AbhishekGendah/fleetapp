@@ -6,7 +6,7 @@ import { MINIMUM_TOUCH_TARGET_PX, PHONE_VIEWPORT } from "./e2e-settings";
 import { expectRecordedByHand, openRentalPage, rentalOutAndCharged } from "./money-steps";
 import { expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
-import { recordChargeDebit, recordUnpaidCharge } from "./test-records";
+import { recordChargeDebit, recordSecondTryBooked, recordUnpaidCharge } from "./test-records";
 
 /**
  * Overdue money and the rental's money at a glance
@@ -138,6 +138,19 @@ test.describe.serial("overdue money", () => {
       await page.goto(RENTERS_LIST_PATH, { waitUntil: "networkidle" });
       await expect(renterRow.getByText("Overdue", { exact: true })).toBeVisible();
       await expectAccessible(page);
+
+      // With a second try booked for it, the line gives its day instead (step 6c).
+      await recordSecondTryBooked(rentalId, true);
+      try {
+        await expect(await overdueList(page)).not.toHaveCount(0);
+        await expect(page.getByRole("main")).toContainText(
+          /or the Renter stopped it\) · We'll try again on or after \w{3} \d{1,2} \w{3}/,
+        );
+        await expectNoSidewaysScroll(page);
+        await expectAccessible(page);
+      } finally {
+        await recordSecondTryBooked(rentalId, false);
+      }
     });
   });
 

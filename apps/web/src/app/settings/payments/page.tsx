@@ -356,6 +356,12 @@ export default async function PaymentSettingsPage(props: {
             hint="Counted from the day its invoice is emailed to the Renter, who is told the date. At least 3. Each new rental keeps the number it was made with."
             value={settings.oneOffNoticeDays}
           />
+          <NumberSettingForm
+            setting="secondTryWorkingDays"
+            label="Try a failed debit again after this many working days"
+            hint="When a Renter's bank does not pay a debit and gives no reason, it is tried once more this many working days (Monday to Friday) later, and the Renter is emailed the day. Never a third time. 0 turns the second try off. Stripe charges you a fee for each debit that fails. Each new rental keeps the number it was made with."
+            value={settings.secondTryWorkingDays}
+          />
         </CardContent>
       </Card>
       <Card>

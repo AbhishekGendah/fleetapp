@@ -155,7 +155,11 @@ function problemOf(notice: BusinessNotice, sources: ProblemSources): PaymentProb
     nextStep: isBond
       ? bondNextStepOf(isToCheck)
       : debitNextStepText(
-          { failureCode: payment.failureCode, ...nextStepFactsOf(sources.retries, payment.id) },
+          {
+            failureCode: payment.failureCode,
+            isPaused: party.isPaused,
+            ...nextStepFactsOf(sources.retries, payment.id),
+          },
           business.today,
         ),
     renterTold: renterToldText(sources.failureStandings.get(payment.id) ?? null, clock),

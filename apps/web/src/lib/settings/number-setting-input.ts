@@ -14,6 +14,7 @@ import {
   MAXIMUM_LONG_TERM_MINIMUM_DAYS,
   MAXIMUM_PAYMENT_GRACE_DAYS,
   MAXIMUM_ONE_OFF_NOTICE_DAYS,
+  MAXIMUM_SECOND_TRY_WORKING_DAYS,
   MINIMUM_ONE_OFF_NOTICE_DAYS,
 } from "@fleetapp/core";
 import { z } from "zod";
@@ -66,6 +67,8 @@ const NUMBER_SETTING_RANGES = {
     max: MAXIMUM_ONE_OFF_NOTICE_DAYS,
     unit: "days",
   },
+  /** Working days before a debit the Renter's bank did not pay is tried once more; 0 turns it off. */
+  secondTryWorkingDays: { min: 0, max: MAXIMUM_SECOND_TRY_WORKING_DAYS, unit: "working days" },
 } as const;
 
 export type NumberSetting = keyof typeof NUMBER_SETTING_RANGES;

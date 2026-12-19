@@ -14,7 +14,12 @@ import {
 } from "./money-steps";
 import { expectNoSidewaysScroll } from "./phone-checks";
 import type { RentalParties } from "./rental-steps";
-import { recordDebits, recordDirectDebitEnded, recordStripeDisconnected } from "./test-records";
+import {
+  recordDebits,
+  recordDirectDebitEnded,
+  recordSecondTryBooked,
+  recordStripeDisconnected,
+} from "./test-records";
 
 /**
  * Weekly debits on the rental page (docs/plans/phase-4-slice-5.md): a debit
@@ -95,6 +100,25 @@ test.describe.serial("weekly debits on the rental page", () => {
     expect(await scriptKilobytes(page)).toBeLessThanOrEqual(RENTAL_PAGE_BUDGET_KB);
     await expectNoSidewaysScroll(page);
     await expectAccessible(page);
+  });
+
+  test("says the day of a second try booked for the debit the bank did not pay", async ({
+    page,
+  }) => {
+    await recordSecondTryBooked(rentalId, true);
+    try {
+      await openRentalPage(page, rentalId, PARTIES, "money");
+      const bounced = page
+        .getByRole("list", { name: "Debits from the Renter's bank" })
+        .getByRole("listitem")
+        .filter({ hasText: "The Renter's bank did not pay it" });
+      await expect(bounced).toContainText(/We'll try again on or after \w{3} \d{1,2} \w{3}/);
+      await expect(bounced).not.toContainText("No automatic second try");
+      await expectNoSidewaysScroll(page);
+      await expectAccessible(page);
+    } finally {
+      await recordSecondTryBooked(rentalId, false);
+    }
   });
 
   test("asks how a one-off charge is collected, invoice only unless changed, by keyboard", async ({
@@ -213,6 +237,38 @@ test.describe.serial("weekly debits on the rental page", () => {
     await form.getByRole("button", { name: "Save" }).focus();
     await page.keyboard.press("Enter");
     await expect(form.getByText("Saved.")).toBeVisible();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("Settings → Payments sets the second try's working days: one digit, 0 to 5, by keyboard", async ({
+    page,
+  }) => {
+    await page.goto("/settings/payments", { waitUntil: "networkidle" });
+    const days = page.getByRole("textbox", {
+      name: /Try a failed debit again after this many working days/,
+    });
+    await expect(days).toHaveValue("3");
+    await expect(page.getByText(/0 turns the second try off/)).toBeVisible();
+    await days.fill("");
+    await days.pressSequentially("x45");
+    // Digits only, stopping at one (rule 31).
+    await expect(days).toHaveValue("4");
+    await days.fill("6");
+    await days.blur();
+    await expect(page.getByText("Enter a number of working days from 0 to 5.")).toBeVisible();
+    await expectAccessible(page);
+    const form = page.locator("form").filter({ has: days });
+    const save = async (value: string) => {
+      await days.fill(value);
+      await form.getByRole("button", { name: "Save" }).focus();
+      await page.keyboard.press("Enter");
+      await expect(form.getByText("Saved.")).toBeVisible();
+    };
+    await save("0");
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(days).toHaveValue("0");
+    // Back to what a business starts with, for the tests after this one.
+    await save("3");
     await expectNoSidewaysScroll(page);
   });
 

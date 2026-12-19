@@ -9,7 +9,7 @@ import {
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
 import { debitItems, payments, rentals, renters, vehicles } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 
 import { nextStepFactsOf, retryFactsOf, selectRetries } from "../debits/debit-retry-records";
 import { selectRentalStandings } from "../debits/debit-standing";
@@ -38,6 +38,8 @@ export interface FailedDebitReason {
   failureSource: DebitFailureSource | null;
   retry: RetryStanding | null;
   wasSecondTry: boolean;
+  /** The rental's automatic debits are paused: a booked try waits. */
+  isPaused: boolean;
 }
 
 /**
@@ -165,6 +167,7 @@ export async function loadOverdueRentals(
         renterFullName: renters.fullName,
         vehicleId: rentals.vehicleId,
         rego: vehicles.rego,
+        isPaused: sql<boolean>`${rentals.debitsPausedAt} is not null`,
       })
       .from(rentals)
       .innerJoin(renters, RENTER_OF_RENTAL)
@@ -187,16 +190,21 @@ export async function loadOverdueRentals(
       }),
     );
     const items = shown.flatMap(({ rentalId, overdue }) => {
-      const rental = detailsById.get(rentalId);
+      const found = detailsById.get(rentalId);
+      if (!found) {
+        return [];
+      }
+      const { isPaused, ...rental } = found;
       const latest = latestOf(rentalId);
       const failedDebit = latest
         ? {
             failureCode: latest.failureCode,
             failureSource: latest.failureSource,
+            isPaused,
             ...nextStepFactsOf(retries, latest.paymentId),
           }
         : null;
-      return rental ? [{ ...rental, overdue, failedDebit }] : [];
+      return [{ ...rental, overdue, failedDebit }];
     });
     return { total: overdueRentals.length, items, overLimit };
   });

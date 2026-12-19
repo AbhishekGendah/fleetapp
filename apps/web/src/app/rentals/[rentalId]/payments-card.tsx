@@ -10,6 +10,7 @@ import {
   formatDateTimeInTimeZone,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
+  resumeDebitsText,
   retryLeftOutText,
   STRIPE_DISCONNECTED_CODE,
   BOND_PAYMENT_DISCONNECTED_TEXT,
@@ -273,6 +274,8 @@ function leftOutOfRetryText(debit: RentalDebit, choices: RecordChoices): string 
 /** A debit asked of the Renter's bank. One that failed says why, what happens next and whether the Renter was told. */
 function DebitRecord(props: {
   debit: RentalDebit;
+  /** The rental's automatic debits are paused: a booked try waits. */
+  isPaused: boolean;
   told: RenterTold;
   clock: ToldClock;
   recording: RecordingDetails;
@@ -292,7 +295,7 @@ function DebitRecord(props: {
           {debit.status === "failed" ? (
             <>
               <span>{debitFailureText(debit.failureCode, debit.failureSource)}</span>
-              <span>{debitNextStepText(debit, clock.today)}</span>
+              <span>{debitNextStepText({ ...debit, isPaused: props.isPaused }, clock.today)}</span>
               {leftOut ? <span>{leftOut}</span> : null}
               <span>{renterToldText(told.byPayment.get(debit.id) ?? null, clock)}</span>
               <StandingLines payment={debit} choices={recording.choices} timeZone={timeZone} />
@@ -332,6 +335,7 @@ function DebitRecords(props: {
         <DebitRecord
           key={debit.id}
           debit={debit}
+          isPaused={props.state.isPaused}
           told={props.told}
           clock={props.clock}
           recording={props.recording}
@@ -357,15 +361,16 @@ function DebitRecords(props: {
  * Pausing a rental's automatic debits (a payment arrangement, a dispute),
  * with why, or resuming them. Charges and invoices carry on either way.
  */
-function DebitPauseActions(props: { rentalId: string; state: RentalDebitState }) {
+function DebitPauseActions(props: { rentalId: string; state: RentalDebitState; today: string }) {
   if (props.state.isPaused) {
+    const booked = props.state.debits.flatMap((debit) => debit.retry ?? []);
     return (
       <ConfirmButton
         label="Resume automatic debits"
         icon={<PlayCircle aria-hidden />}
         variant="outline"
         title="Resume automatic debits?"
-        description="Weekly debits start again from the next rent week. Weeks that began while paused stay owing, to collect another way."
+        description={resumeDebitsText(booked, props.today)}
         confirmLabel="Yes, resume"
         pendingLabel="Resuming…"
         keepLabel="No, keep them paused"
@@ -523,7 +528,7 @@ export async function PaymentsCard(props: {
           </p>
         ) : null}
         {rental.status === "active" && rental.isLongTerm && payments.directDebit === "active" ? (
-          <DebitPauseActions rentalId={rental.id} state={debits} />
+          <DebitPauseActions rentalId={rental.id} state={debits} today={toldClock.today} />
         ) : null}
         {isOpen && payments.bond.toCollectCents > 0 ? (
           <p className="text-sm">Bond still to pay: {formatCents(payments.bond.toCollectCents)}.</p>

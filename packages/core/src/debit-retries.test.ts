@@ -13,6 +13,7 @@ import {
   isRentalOpenForRetry,
   isRetryLapsed,
   isRetryNoticedInTime,
+  resumeDebitsText,
   retryGateOn,
   retryLastDay,
   retryLeftOutText,
@@ -322,6 +323,19 @@ describe("how a booked try reads", () => {
     }
   });
 
+  it("says a booked try waits while debits are paused, and by when they must be resumed", () => {
+    expect(retryNextStepText(retry(), TODAY, true)).toBe(
+      "A second try is booked, but automatic debits are paused: it is made only if they are resumed by Thu 24 Dec",
+    );
+    expect(retryNextStepText(retry({ kind: "resend", dueOn: TODAY }), TODAY, true)).toBe(
+      "It is to be sent again, but automatic debits are paused: it is sent only if they are resumed by Mon 21 Dec",
+    );
+    // Only while it is still booked: what became of it reads the same paused or not.
+    expect(retryNextStepText(retry({ state: "made", endedOn: "2026-12-17" }), TODAY, true)).toBe(
+      "Tried again on Thu 17 Dec",
+    );
+  });
+
   it("says why one was not made", () => {
     expect(retryNextStepText(retry({ state: "stopped", reason: "no_direct_debit" }), TODAY)).toBe(
       "The second try was not made: the Renter has no working direct debit. Ask the Renter for a new one",
@@ -344,6 +358,34 @@ describe("a charge left out of a try that was made", () => {
       "Left out of the debit sent again: Toll; Cleaning. Collect it another way",
     );
     expect(retryLeftOutText("second_try", [])).toBeNull();
+  });
+});
+
+describe("what resuming automatic debits will do", () => {
+  const booked: RetryStanding = {
+    kind: "second_try",
+    state: "booked",
+    reason: null,
+    dueOn: "2026-12-17",
+    endedOn: null,
+  };
+
+  it("says a try still booked inside its days will then be made", () => {
+    expect(resumeDebitsText([booked], MONDAY)).toMatch(
+      /stay owing, to collect another way\. A failed debit's second try \(or a debit to be sent again\) is still booked: it will be made at the next nightly run\.$/,
+    );
+    expect(resumeDebitsText([booked, booked], MONDAY)).toContain(
+      "2 failed debits have a second try (or a debit to be sent again) still booked: they will be made",
+    );
+  });
+
+  it("says nothing of one that has ended or whose days have passed", () => {
+    const plain = resumeDebitsText([], MONDAY);
+    expect(plain).toMatch(/to collect another way\.$/);
+    expect(resumeDebitsText([{ ...booked, state: "lapsed", reason: "paused" }], MONDAY)).toBe(
+      plain,
+    );
+    expect(resumeDebitsText([booked], "2026-12-25")).toBe(plain);
   });
 });
 

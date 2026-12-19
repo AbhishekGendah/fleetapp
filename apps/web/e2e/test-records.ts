@@ -427,6 +427,38 @@ export async function recordChargeDebit(
 }
 
 /**
+ * A second try booked three days ahead for each of the rental's debits the
+ * Renter's bank did not pay, as recording the failure leaves it, or none
+ * again so later tests find the debit as it was. Written with the
+ * database's own rules skipped (a booked try is never removed); the
+ * booking itself and the try are proven in the app's own tests
+ * (second-try.test.ts).
+ */
+export async function recordSecondTryBooked(rentalId: string, isBooked: boolean): Promise<void> {
+  const client = new Client({ connectionString: process.env.E2E_SUPERUSER_URL });
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL session_replication_role = replica");
+    await client.query("DELETE FROM debit_retries WHERE rental_id = $1", [rentalId]);
+    if (isBooked) {
+      await client.query(
+        `INSERT INTO debit_retries (operator_id, rental_id, payment_id, kind, due_on)
+         SELECT payment.operator_id, payment.rental_id, payment.id, 'second_try',
+           (now() AT TIME ZONE operator.timezone)::date + 3
+         FROM payments payment JOIN operators operator ON operator.id = payment.operator_id
+         WHERE payment.rental_id = $1 AND payment.status = 'failed'
+           AND payment.failure_code = 'refer_to_customer'`,
+        [rentalId],
+      );
+    }
+    await client.query("COMMIT");
+  } finally {
+    await client.end();
+  }
+}
+
+/**
  * The Renter's direct debit as their bank ending it leaves it, or working
  * again so later tests find it set up (the ending itself, and who is told,
  * are proven in the app's own tests).

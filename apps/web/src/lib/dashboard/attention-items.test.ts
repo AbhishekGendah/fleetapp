@@ -63,7 +63,7 @@ function car(id: string, changes: Partial<CarPaperworkDue>): CarPaperworkDue {
 }
 
 /** A failed debit with no second try or re-send booked after it, and not itself a second try. */
-const NO_TRY_BOOKED = { retry: null, wasSecondTry: false } as const;
+const NO_TRY_BOOKED = { retry: null, wasSecondTry: false, isPaused: false } as const;
 
 function overdueRental(id: string, overdue: OverdueRental["overdue"]): OverdueRental {
   return {
@@ -220,6 +220,7 @@ describe("the Needs attention list", () => {
                 failureSource: "bank",
                 retry,
                 wasSecondTry: false,
+                isPaused: false,
               },
             },
           ],

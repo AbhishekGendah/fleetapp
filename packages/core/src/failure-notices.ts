@@ -247,6 +247,8 @@ export interface FailedDebitNextStep {
   retry: RetryStanding | null;
   /** It was itself a second try: there is never a third. */
   wasSecondTry: boolean;
+  /** The rental's automatic debits are paused: a booked try waits. */
+  isPaused?: boolean;
 }
 
 /**
@@ -261,7 +263,7 @@ export function debitNextStepText(failed: FailedDebitNextStep, today: string): s
     return NEW_DIRECT_DEBIT_TEXT;
   }
   if (failed.retry) {
-    return retryNextStepText(failed.retry, today);
+    return retryNextStepText(failed.retry, today, failed.isPaused);
   }
   return failed.wasSecondTry ? SECOND_TRY_FAILED_TEXT : NO_SECOND_TRY_TEXT;
 }

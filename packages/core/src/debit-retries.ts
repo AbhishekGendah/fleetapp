@@ -336,16 +336,21 @@ const RETRY_REASON_TEXTS: Readonly<Record<DebitRetryReason, string>> = {
 
 /** Each kind's own words: what is coming, what was done, and what was not. */
 const RETRY_WORDS: Readonly<
-  Record<DebitRetryKind, { booked: string; made: string; notNeeded: string; notMade: string }>
+  Record<
+    DebitRetryKind,
+    { booked: string; whilePaused: string; made: string; notNeeded: string; notMade: string }
+  >
 > = {
   second_try: {
     booked: "We'll try again on or after",
+    whilePaused: "A second try is booked, but automatic debits are paused: it is made only if",
     made: "Tried again on",
     notNeeded: "No second try was needed: it was paid another way",
     notMade: "The second try was not made",
   },
   resend: {
     booked: "We'll send it again overnight, on or after",
+    whilePaused: "It is to be sent again, but automatic debits are paused: it is sent only if",
     made: "Sent again on",
     notNeeded: "Not sent again: it was paid another way",
     notMade: "Not sent again",
@@ -355,14 +360,18 @@ const RETRY_WORDS: Readonly<
 /**
  * What happens next after a failed debit that has a try booked, for the
  * business: its day ("on or after", because Stripe sends a debit on the
- * next banking day), or what became of it.
+ * next banking day), or what became of it. While the rental's automatic
+ * debits are paused a booked try waits, so it says by when they would have
+ * to be resumed, never that it will be made.
  */
-export function retryNextStepText(retry: RetryStanding, today: string): string {
+export function retryNextStepText(retry: RetryStanding, today: string, isPaused = false): string {
   const words = RETRY_WORDS[retry.kind];
   const day = (isoDate: string): string => formatShortCalendarDate(isoDate, today);
   switch (retryStateOn(retry, today)) {
     case "booked":
-      return `${words.booked} ${day(retry.dueOn)}`;
+      return isPaused
+        ? `${words.whilePaused} they are resumed by ${day(retryLastDay(retry.dueOn))}`
+        : `${words.booked} ${day(retry.dueOn)}`;
     case "made":
       return `${words.made} ${day(retry.endedOn ?? retry.dueOn)}`;
     case "nothing_owing":
@@ -386,4 +395,25 @@ export function retryLeftOutText(kind: DebitRetryKind, charges: readonly string[
   }
   const from = kind === "second_try" ? "the second try" : "the debit sent again";
   return `Left out of ${from}: ${charges.join("; ")}. Collect it another way`;
+}
+
+const RESUME_TEXT =
+  "Weekly debits start again from the next rent week. Weeks that began while paused stay owing, to collect another way.";
+
+/**
+ * What resuming a rental's automatic debits will do, said before it is
+ * done: debits start again, and a second try or re-send still booked
+ * inside its days is then made at the next nightly run, so the business
+ * is not surprised by it.
+ */
+export function resumeDebitsText(retries: readonly RetryStanding[], today: string): string {
+  const waiting = retries.filter((retry) => retryStateOn(retry, today) === "booked").length;
+  if (waiting === 0) {
+    return RESUME_TEXT;
+  }
+  const what =
+    waiting === 1
+      ? "A failed debit's second try (or a debit to be sent again) is still booked: it"
+      : `${waiting} failed debits have a second try (or a debit to be sent again) still booked: they`;
+  return `${RESUME_TEXT} ${what} will be made at the next nightly run.`;
 }
