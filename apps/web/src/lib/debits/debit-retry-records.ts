@@ -3,11 +3,18 @@ import {
   type DebitRetryReason,
   type DebitRetryState,
   type DebitTryKind,
+  type DebitedRental,
   describeErrorForLog,
   doesFailureAllowRetry,
   isCheckViolation,
+  isRentalOpenForRetry,
+  MAXIMUM_ONE_OFF_NOTICE_DAYS,
   operatorSettingsSchema,
+  type PaymentPurpose,
   readSettings,
+  retryCarryOf,
+  type RetryHold,
+  type RetryOutlook,
   type RetryStanding,
   retryToBook,
 } from "@fleetapp/core";
@@ -19,6 +26,7 @@ import {
   ACTIVITY_ENTITY_TYPES,
   debitItems,
   debitRetries,
+  ledgerLines,
   operators,
   payments,
   rentals,
@@ -67,24 +75,42 @@ async function triesOfDebit(
   };
 }
 
+/** The rental's own settings that a second try goes by. */
+export interface RentalRetrySettings {
+  secondTryWorkingDays: number;
+  oneOffNoticeDays: number;
+}
+
+/** What a rental whose settings cannot be read is taken to have: no second try, and no email ever notice enough. */
+const UNREADABLE_SETTINGS: RentalRetrySettings = {
+  secondTryWorkingDays: 0,
+  oneOffNoticeDays: MAXIMUM_ONE_OFF_NOTICE_DAYS,
+};
+
 /**
- * The rental's own second-try days, from its copy of the settings (rule
- * 14). A copy that can no longer be read books no second try: a failure
- * must always be recorded, and "no automatic second try" is the cautious
- * outcome. Logged by our IDs only.
+ * The rental's own second-try days and one-off notice days, from its copy
+ * of the settings (rule 14): one reading for the booking, the Renter's
+ * email, the screens and the night, so they cannot disagree. A copy that
+ * can no longer be read books no second try and counts no email as notice
+ * enough: a failure must always be recorded, and "nothing more is taken"
+ * is the cautious outcome. Logged by our IDs only.
  */
-function secondTryDaysOf(
+export function rentalRetrySettingsOf(
   settingsSnapshot: Record<string, unknown>,
   ids: { operatorId: string; rentalId: string },
-): number {
+): RentalRetrySettings {
   try {
-    return readSettings(operatorSettingsSchema, settingsSnapshot).secondTryWorkingDays;
+    const settings = readSettings(operatorSettingsSchema, settingsSnapshot);
+    return {
+      secondTryWorkingDays: settings.secondTryWorkingDays,
+      oneOffNoticeDays: settings.oneOffNoticeDays,
+    };
   } catch (error) {
-    console.error("A rental's settings could not be read: no second try is booked", {
+    console.error("A rental's settings could not be read: no second try is booked or carried", {
       ...ids,
       ...describeErrorForLog(error),
     });
-    return 0;
+    return UNREADABLE_SETTINGS;
   }
 }
 
@@ -138,6 +164,22 @@ export async function endRetry(
   return true;
 }
 
+/** The tries still booked after this debit. */
+function selectBookedRetries(tx: AnyTransaction, operatorId: string, debitId: string) {
+  return tx
+    .select({ id: debitRetries.id, kind: debitRetries.kind })
+    .from(debitRetries)
+    .where(
+      and(
+        eq(debitRetries.operatorId, operatorId),
+        eq(debitRetries.paymentId, debitId),
+        eq(debitRetries.state, "booked"),
+      ),
+    );
+}
+
+const SUPERSEDED = { state: "stopped", reason: "superseded" } as const;
+
 /**
  * Stops the tries booked after this debit whose failure no longer allows
  * them: a debit marked "not sent" that Stripe turned out to have is no
@@ -150,21 +192,54 @@ async function stopRetriesNoLongerAllowed(
   failed: { status: string; failureCode: string | null; isNotSentFinal: boolean },
   now: Date,
 ): Promise<void> {
-  const booked = await tx
-    .select({ id: debitRetries.id, kind: debitRetries.kind })
+  for (const retry of await selectBookedRetries(tx, operatorId, debit.id)) {
+    if (failed.status !== "failed" || !doesFailureAllowRetry(retry.kind, failed)) {
+      await endRetry(tx, operatorId, retry.id, SUPERSEDED, now);
+    }
+  }
+}
+
+/**
+ * Stops every try still booked after this debit. For a debit failed in our
+ * records that Stripe now says was paid, or is on its way again: our
+ * record cannot follow (a refused debit stays failed, and a person checks
+ * it), but the money may be real, so nothing booked after it may take it a
+ * second time (review of step 6c part 1, finding A1). The caller holds the
+ * rental's lock.
+ */
+export async function stopBookedRetriesOf(
+  tx: AnyTransaction,
+  operatorId: string,
+  debitId: string,
+  now: Date,
+): Promise<void> {
+  for (const retry of await selectBookedRetries(tx, operatorId, debitId)) {
+    await endRetry(tx, operatorId, retry.id, SUPERSEDED, now);
+  }
+}
+
+/**
+ * The debit that was sent again in this debit's place, if its re-send was
+ * made: for one marked "not sent" for good that Stripe has after all, both
+ * may then be taken, and a person has to refund one (finding A2).
+ */
+export async function debitSentAgainFor(
+  tx: AnyTransaction,
+  operatorId: string,
+  debitId: string,
+): Promise<string | null> {
+  const [resend] = await tx
+    .select({ madePaymentId: debitRetries.madePaymentId })
     .from(debitRetries)
     .where(
       and(
         eq(debitRetries.operatorId, operatorId),
-        eq(debitRetries.paymentId, debit.id),
-        eq(debitRetries.state, "booked"),
+        eq(debitRetries.paymentId, debitId),
+        eq(debitRetries.kind, "resend"),
+        eq(debitRetries.state, "made"),
       ),
     );
-  for (const retry of booked) {
-    if (failed.status !== "failed" || !doesFailureAllowRetry(retry.kind, failed)) {
-      await endRetry(tx, operatorId, retry.id, { state: "stopped", reason: "superseded" }, now);
-    }
-  }
+  return resend?.madePaymentId ?? null;
 }
 
 /** The row of a try booked after the debit; none when one of its kind was already booked. */
@@ -274,7 +349,7 @@ export async function updateRetriesOf(
     { ...failed, ...(await triesOfDebit(tx, operatorId, debit.id)) },
     {
       recordedOn: await businessDayOf(tx, operatorId, now),
-      secondTryWorkingDays: secondTryDaysOf(recorded.settingsSnapshot, {
+      ...rentalRetrySettingsOf(recorded.settingsSnapshot, {
         operatorId,
         rentalId: debit.rentalId,
       }),
@@ -295,6 +370,23 @@ export interface DebitRetryRow extends RetryStanding {
   madePaymentId: string | null;
   /** The business's day the Renter was emailed its day; none when they were not. */
   toldOn: string | null;
+  /** The failed debit took some of a week's rent. */
+  hasRentPart: boolean;
+  /** The failed debit took a one-off charge (or an instalment of one). */
+  hasOneOffPart: boolean;
+  /** The rental's own notice days for a one-off charge. */
+  noticeDays: number;
+}
+
+/** Whether the failed debit has a part for a week's rent (`isRent`), or for a one-off charge. */
+function hasPartOfKind(isRent: boolean): SQL<boolean> {
+  const isOfKind = isRent ? sql`is not null` : sql`is null`;
+  return sql<boolean>`exists (select 1 from ${debitItems} as part
+    join ${ledgerLines} as charge
+      on charge.id = part.ledger_line_id and charge.operator_id = part.operator_id
+    where part.payment_id = ${qualified(debitRetries.paymentId)}
+      and part.operator_id = ${qualified(debitRetries.operatorId)}
+      and part.amount_cents > 0 and charge.period_starts_at ${isOfKind})`;
 }
 
 /** A moment as the business's own calendar day, worked out in the database. */
@@ -322,7 +414,7 @@ export async function selectRetries(
           inArray(debitRetries.paymentId, [...ids]),
           inArray(debitRetries.madePaymentId, [...ids]),
         );
-  return tx
+  const rows = await tx
     .select({
       id: debitRetries.id,
       rentalId: debitRetries.rentalId,
@@ -334,11 +426,83 @@ export async function selectRetries(
       dueOn: debitRetries.dueOn,
       endedOn: businessDayOfColumn(debitRetries.endedAt),
       toldOn: businessDayOfColumn(debitRetries.renterToldAt),
+      hasRentPart: hasPartOfKind(true),
+      hasOneOffPart: hasPartOfKind(false),
+      settingsSnapshot: rentals.settingsSnapshot,
     })
     .from(debitRetries)
     .innerJoin(operators, eq(operators.id, debitRetries.operatorId))
+    .innerJoin(
+      rentals,
+      and(eq(rentals.id, debitRetries.rentalId), eq(rentals.operatorId, debitRetries.operatorId)),
+    )
     .where(and(eq(debitRetries.operatorId, operatorId), inScope))
     .orderBy(asc(debitRetries.createdAt), asc(debitRetries.id));
+  return rows.map(({ settingsSnapshot, ...retry }) => ({
+    ...retry,
+    noticeDays: rentalRetrySettingsOf(settingsSnapshot, { operatorId, rentalId: retry.rentalId })
+      .oneOffNoticeDays,
+  }));
+}
+
+/** A rental as a screen knows it stands for a booked try. */
+export interface RetryRentalStanding extends DebitedRental {
+  isPaused: boolean;
+  /** The Renter has a working direct debit; taken as so where the screen does not know. */
+  hasDirectDebit: boolean;
+}
+
+/**
+ * What a screen can see is holding a failed debit's booked try, in the
+ * order that settles it: a rental no longer open for it (it will not be
+ * made), then a pause, then no working direct debit.
+ */
+export function retryHoldOf(
+  retry: Pick<DebitRetryRow, "kind"> | null,
+  debit: { purpose: PaymentPurpose },
+  rental: RetryRentalStanding,
+): RetryHold | null {
+  if (!retry) {
+    return null;
+  }
+  if (!isRentalOpenForRetry({ kind: retry.kind, purpose: debit.purpose }, rental)) {
+    return "rental_closed";
+  }
+  if (rental.isPaused) {
+    return "paused";
+  }
+  return rental.hasDirectDebit ? null : "no_direct_debit";
+}
+
+/**
+ * What a screen knows of whether a failed debit's booked try will be made,
+ * and with what (`RetryOutlook`), so its line promises no more than the
+ * night will do: what holds it, and whether its one-off charges will be
+ * carried (`retryCarryOf`).
+ */
+export function retryOutlookOf(
+  retry: DebitRetryRow | null,
+  known: {
+    today: string;
+    hold: RetryHold | null;
+    /** The Renter's email about the failure has not gone yet and still may. */
+    canRenterStillBeTold: boolean;
+    /** The money the line is about was left out of the try that was made. */
+    isLeftOut?: boolean;
+  },
+): RetryOutlook {
+  if (!retry) {
+    return {};
+  }
+  return {
+    hold: known.hold,
+    isLeftOut: known.isLeftOut ?? false,
+    carry: retryCarryOf(retry, retry, {
+      today: known.today,
+      noticeDays: retry.noticeDays,
+      canRenterStillBeTold: known.canRenterStillBeTold,
+    }),
+  };
 }
 
 /** What a set of debits' booked tries say of each debit. */
@@ -444,8 +608,8 @@ export async function markRetriesTold(
     return;
   }
   try {
-    await tx.transaction((savepoint) =>
-      savepoint
+    await tx.transaction(async (savepoint) => {
+      const told = await savepoint
         .update(debitRetries)
         .set({ renterToldAt: sql`now()`, updatedAt: sql`now()` })
         .where(
@@ -456,8 +620,20 @@ export async function markRetriesTold(
             eq(debitRetries.state, "booked"),
             sql`${debitRetries.renterToldAt} is null`,
           ),
-        ),
-    );
+        )
+        .returning({ id: debitRetries.id });
+      // The fact a one-off charge's second try rests on: logged like every change (rule 19).
+      for (const retry of told) {
+        await recordActivity(savepoint, {
+          operatorId,
+          actor: SYSTEM_ACTOR,
+          entityType: ACTIVITY_ENTITY_TYPES.debitRetry,
+          entityId: retry.id,
+          action: ACTIVITY_ACTIONS.updated,
+          valuesAfter: { isRenterTold: true },
+        });
+      }
+    });
   } catch (error) {
     if (!isCheckViolation(error)) {
       throw error;

@@ -1,5 +1,6 @@
 import {
   type DebitFailureSource,
+  DEBIT_NOT_SENT_CODE,
   MILLISECONDS_PER_DAY,
   OVER_LIMIT_REMINDER_DAYS,
   paymentAccountState,
@@ -207,6 +208,8 @@ export interface RentalDebitRow {
   isStripeOutcomeTime: boolean;
   /** A week's debit that takes no rent (the rent was paid another way): one-off charges only. */
   isChargesOnly: boolean;
+  /** Marked "not sent" and still being checked with Stripe: not final yet. */
+  isNotSentOpen: boolean;
 }
 
 /** The debit's recorded parts, and those of them that are rent (their charge is for a week). */
@@ -239,6 +242,9 @@ export async function loadRentalDebits(
         isStripeOutcomeTime: IS_STRIPE_OUTCOME_TIME,
         isChargesOnly: sql<boolean>`${qualified(payments.periodStartsAt)} is not null
           and exists (${PARTS_OF_DEBIT}) and not exists (${RENT_PARTS_OF_DEBIT})`,
+        isNotSentOpen: sql<boolean>`${qualified(payments.status)} = 'failed'
+          and ${qualified(payments.failureCode)} = ${DEBIT_NOT_SENT_CODE}
+          and ${qualified(payments.notSentFinalAt)} is null`,
       })
       .from(payments)
       .where(and(eq(payments.operatorId, operatorId), eq(payments.rentalId, rentalId), IS_DEBIT))

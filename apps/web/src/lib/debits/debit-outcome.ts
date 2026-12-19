@@ -23,7 +23,7 @@ import { lockPaymentRental } from "../bonds/bond-records";
 import { addFailureNotices } from "../notices/failure-notice-records";
 import { businessDayOf } from "../payments/business-day";
 import type { DebitRead } from "../payments/payments-provider";
-import { updateRetriesOf } from "./debit-retry-records";
+import { debitSentAgainFor, stopBookedRetriesOf, updateRetriesOf } from "./debit-retry-records";
 import { addStripeLineOnce } from "./stripe-ledger-lines";
 import { IS_DEBIT } from "./debit-queries";
 
@@ -246,7 +246,12 @@ function stripeDetailsFor(debit: LockedDebit, read: DebitRead) {
 }
 
 /** The kinds of thing about Stripe's read of a debit that a person has to check. */
-type DebitReadProblemKind = "unmatched" | "paid_after_failed" | "found_after_final";
+type DebitReadProblemKind =
+  | "unmatched"
+  | "paid_after_failed"
+  | "moving_after_failed"
+  | "found_after_final"
+  | "sent_again_then_found";
 
 /**
  * What came of applying Stripe's read: the rental a ledger line was added
@@ -268,21 +273,25 @@ const NOTHING_APPLIED: DebitReadResult = { rentalWithLine: null, problem: null }
 /**
  * A debit failed in our records, for a reason other than "not sent", that
  * Stripe's read is about: it can't follow Stripe (a refused debit stays
- * failed). One Stripe now says succeeded is handed back as a problem.
+ * failed). One Stripe now says succeeded, or is on its way again (someone
+ * asked Stripe for it a second time: the app never does), is handed back
+ * as a problem: money may move that our records do not show.
  */
 function failedDebitResult(
   operatorId: string,
   debit: LockedDebit,
   read: DebitRead,
 ): DebitReadResult {
-  if (read.status !== "succeeded") {
+  if (read.status === "failed") {
     return NOTHING_APPLIED;
   }
-  console.error("A debit marked failed has succeeded at Stripe: check it by hand", {
+  const kind = read.status === "succeeded" ? "paid_after_failed" : "moving_after_failed";
+  console.error("A debit marked failed is no longer failed at Stripe: check it by hand", {
     operatorId,
     paymentId: debit.id,
+    kind,
   });
-  return { rentalWithLine: null, problem: { kind: "paid_after_failed", paymentId: debit.id } };
+  return { rentalWithLine: null, problem: { kind, paymentId: debit.id } };
 }
 
 /** What the activity log keeps of a debit's change of status: never Stripe's free text (rule 7). */
@@ -363,6 +372,29 @@ async function lockDebitOfRead(
 }
 
 /**
+ * What a person has to check when Stripe has a debit we had marked "not
+ * sent" for good: by then it may have been sent again as a new debit. If
+ * it was, and this one was not simply bounced, both may be taken from the
+ * Renter's bank: the debit sent again is named, to be refunded (finding
+ * A2). Otherwise the debit itself is named. None for one not yet final.
+ */
+async function foundAfterFinalProblem(
+  tx: AnyTransaction,
+  operatorId: string,
+  debit: LockedDebit,
+  read: DebitRead,
+): Promise<DebitReadResult["problem"]> {
+  if (debit.notSentFinalAt === null) {
+    return null;
+  }
+  const sentAgainId =
+    read.status === "failed" ? null : await debitSentAgainFor(tx, operatorId, debit.id);
+  return sentAgainId
+    ? { kind: "sent_again_then_found", paymentId: sentAgainId }
+    : { kind: "found_after_final", paymentId: debit.id };
+}
+
+/**
  * What Stripe says of a debit, applied once in the business's own
  * transaction: its Stripe ID and fee saved, and, when it cleared, a payment
  * line on the ledger (decision 2: counted only when the money arrived),
@@ -391,14 +423,15 @@ export async function applyDebitRead(
     return debit;
   }
   if (debit.status === "failed" && !isNotSent(debit)) {
+    if (read.status !== "failed") {
+      // Stripe no longer says it failed: a second try booked after it must not take the money too.
+      await stopBookedRetriesOf(tx, operatorId, debit.id, times.now);
+    }
     return failedDebitResult(operatorId, debit, read);
   }
   const statusChange = statusChangeFor(debit, read, times, arrival);
   await saveReadChanges(tx, operatorId, debit, read, statusChange, times.now);
-  const problem =
-    debit.notSentFinalAt === null
-      ? null
-      : { kind: "found_after_final" as const, paymentId: debit.id };
+  const problem = await foundAfterFinalProblem(tx, operatorId, debit, read);
   if (problem) {
     console.error("A debit marked not sent for good is at Stripe after all: check it by hand", {
       operatorId,

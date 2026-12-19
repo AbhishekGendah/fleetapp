@@ -1,4 +1,10 @@
-import { addDays, addWorkingDays, type DebitCollectionPlan, todayInTimeZone } from "@fleetapp/core";
+import {
+  addDays,
+  addWorkingDays,
+  type DebitCollectionPlan,
+  type DebitProblem,
+  todayInTimeZone,
+} from "@fleetapp/core";
 import {
   activityLog,
   debitItems,
@@ -33,6 +39,7 @@ import { debitTestKit, HOUR_MS, noticeTestKit } from "./debit-fixtures";
 import { PAYMENTS_WEBHOOK_SECRET, paymentsTestKit } from "./payment-fixtures";
 
 const PERTH = "Australia/Perth";
+const SYDNEY = "Australia/Sydney";
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 /** The test booking's weekly rent (attemptTestBooking). */
@@ -69,6 +76,16 @@ describe("the second try and the re-send", () => {
     debitsForOperator(depsAt(now), owner.operatorId);
   const deliver = (event: SignedEvent, now = new Date()) =>
     handlePaymentEvent(depsAt(now), event.payload, event.signature);
+  /** What a run or a message needs, with every problem it reports for a person kept. */
+  function collecting(now = new Date(), stripeAs: StandInPayments = stripe) {
+    const problems: DebitProblem[] = [];
+    const deps: PaymentDependencies = {
+      ...depsAt(now),
+      payments: stripeAs,
+      reportDebitProblem: (problem) => void problems.push(problem),
+    };
+    return { deps, problems };
+  }
 
   /** A business of its own for each test: a night's run looks at every try the business has. */
   async function newBusiness(): Promise<ActingUser> {
@@ -516,6 +533,125 @@ describe("the second try and the re-send", () => {
       expect(await debitsOf(owner, rentalId)).toHaveLength(1);
     });
 
+    it("goes from a real booking to its real day: not the night before, then on its night", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await bouncedWeek(owner);
+      const { dueOn } = await onlyRetry(owner, rentalId);
+      // 2am Perth on its day, as the nightly run comes, and the same hour the night before.
+      const itsNight = new Date(`${dueOn}T02:00:00+08:00`);
+
+      await runAt(owner, new Date(itsNight.getTime() - DAY_MS));
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({ state: "booked" });
+
+      await runAt(owner, itsNight);
+      const made = await onlyRetry(owner, rentalId);
+      expect(made).toMatchObject({ state: "made", endedAt: itsNight });
+      const debits = await debitsOf(owner, rentalId);
+      expect(debits.find((debit) => debit.id === made.madePaymentId)).toMatchObject({
+        status: "pending",
+        amountCents: RENT_CENTS,
+        requestedAt: itsNight,
+      });
+    });
+
+    it("goes by the business's own calendar: a Sydney business's try is made after its own midnight", async () => {
+      const owner = await newBusiness();
+      await asTimeWould(
+        sql`update operators set timezone = ${SYDNEY} where id = ${owner.operatorId}`,
+      );
+      const { rentalId } = await bouncedWeek(owner);
+      expect((await onlyRetry(owner, rentalId)).dueOn).toBe(
+        addWorkingDays(todayInTimeZone(new Date(), SYDNEY), 3),
+      );
+      // The next noon UTC: late evening in Sydney. Two hours on it is past Sydney's midnight,
+      // while Perth and UTC are still on the day before.
+      const lateEvening = new Date(Date.now() + HOUR_MS);
+      lateEvening.setUTCMinutes(0, 0, 0);
+      while (lateEvening.getUTCHours() !== 12) {
+        lateEvening.setTime(lateEvening.getTime() + HOUR_MS);
+      }
+      const pastMidnight = new Date(lateEvening.getTime() + 2 * HOUR_MS);
+      const itsDay = todayInTimeZone(pastMidnight, SYDNEY);
+      expect(todayInTimeZone(lateEvening, SYDNEY)).toBe(addDays(itsDay, -1));
+      expect(todayInTimeZone(pastMidnight, PERTH)).toBe(addDays(itsDay, -1));
+      await asTimeWould(
+        sql`update debit_retries set due_on = ${itsDay}::date where rental_id = ${rentalId}`,
+      );
+
+      await runAt(owner, lateEvening);
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({ state: "booked" });
+      await runAt(owner, pastMidnight);
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({
+        state: "made",
+        endedAt: pastMidnight,
+      });
+    });
+
+    it("is stopped when Stripe later says the failed debit was paid, or is on its way again (review finding A1)", async () => {
+      for (const news of ["succeeded", "processing"] as const) {
+        const owner = await newBusiness();
+        const { rentalId, debit } = await bouncedWeek(owner);
+        const { dueOn } = await onlyRetry(owner, rentalId);
+        // Someone asked Stripe for the same debit again: the app never does.
+        const message = stripe.settleDebit(debit.stripePaymentIntentId!, true);
+        const stripeNow: StandInPayments =
+          news === "succeeded"
+            ? stripe
+            : {
+                ...stripe,
+                readDebit: async (accountId, paymentIntentId) => ({
+                  ...(await stripe.readDebit(accountId, paymentIntentId)),
+                  status: "processing",
+                }),
+              };
+        const { deps, problems } = collecting(new Date(), stripeNow);
+
+        await quietly(() => handlePaymentEvent(deps, message.payload, message.signature));
+
+        expect(problems, news).toEqual([
+          {
+            kind: news === "succeeded" ? "paid_after_failed" : "moving_after_failed",
+            operatorId: owner.operatorId,
+            id: debit.id,
+          },
+        ]);
+        expect(await onlyRetry(owner, rentalId), news).toMatchObject({
+          state: "stopped",
+          reason: "superseded",
+        });
+        // Its night comes: nothing takes the week a second time.
+        await runAt(owner, new Date(`${dueOn}T02:00:00+08:00`));
+        const ofThatWeek = (await debitsOf(owner, rentalId)).filter(
+          (each) => each.periodStartsAt?.getTime() === debit.periodStartsAt?.getTime(),
+        );
+        expect(
+          ofThatWeek.map((each) => each.id),
+          news,
+        ).toEqual([debit.id]);
+      }
+    });
+
+    it("is made once when two runs come at once, and booked once when Stripe says so twice at once", async () => {
+      const owner = await newBusiness();
+      const { rentalId, debit } = await weekOnItsWay(owner);
+      const failedTwice = () => stripe.settleDebit(debit.stripePaymentIntentId!, false);
+      await Promise.all([deliver(failedTwice()), deliver(failedTwice())]);
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({ state: "booked" });
+
+      await makeDue(rentalId);
+      await Promise.all([runAt(owner), runAt(owner)]);
+
+      const debits = await debitsOf(owner, rentalId);
+      expect(debits.map((each) => each.status)).toEqual(["failed", "pending"]);
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({
+        state: "made",
+        madePaymentId: debits[1]!.id,
+      });
+      // Stripe was asked for each of the two once.
+      const askedFor = stripe.debitsMade().map((each) => each.request.paymentId);
+      expect(debits.map((each) => askedFor.filter((id) => id === each.id).length)).toEqual([1, 1]);
+    });
+
     it("books no third try when the second is not paid either", async () => {
       const owner = await newBusiness();
       const { rentalId } = await bouncedWeek(owner);
@@ -613,16 +749,79 @@ describe("the second try and the re-send", () => {
       }
     });
 
-    it("stops the second try of a charge's own debit when the Renter was not emailed in time", async () => {
+    it("still tries the rent again alone when the database refuses the charge's part (review finding A4)", async () => {
       const owner = await newBusiness();
+      const { rentalId } = await bouncedWeekWithCleaning(owner);
+      await makeDue(rentalId, 0, 3);
+      // The app's clock 10 minutes fast: the database dates a one-off part by its own clock.
+      const { deps, problems } = collecting(new Date(Date.now() + 10 * MINUTE_MS));
+
+      await quietly(() => debitsForOperator(deps, owner.operatorId));
+
+      const [, second] = await debitsOf(owner, rentalId);
+      expect(second).toMatchObject({ status: "pending", amountCents: RENT_CENTS });
+      expect(await partsOf(owner, second!.id)).toMatchObject([
+        { amountCents: RENT_CENTS, tryKind: "second_try" },
+      ]);
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({ state: "made" });
+      expect(problems).toContainEqual({
+        kind: "one_off_refused",
+        operatorId: owner.operatorId,
+        id: rentalId,
+      });
+    });
+
+    /** A rental whose week is paid and whose cleaning charge's own debit the bank did not pay. */
+    async function bouncedOwnDebit(owner: ActingUser) {
       const rental = await debitKit.rentalOut(owner);
-      // The week's rent is paid, so only the charge's own debit is made.
       await payCash(owner, rental.rentalId, 2 * RENT_CENTS);
       await addNoticedCleaning(owner, rental.rentalId, "own_debit");
       await runAt(owner);
       const [own] = await debitsOf(owner, rental.rentalId);
       expect(own).toMatchObject({ purpose: "one_off_debit", amountCents: CLEANING_CENTS });
       await bounce(own!);
+      return rental;
+    }
+
+    it("makes a charge's own second try on a rental not yet picked up, as its first try was (review finding A3)", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await bouncedOwnDebit(owner);
+      await makeDue(rentalId, 0, 3);
+      // As a rental still to be picked up stands: its charge's first debit was made so too.
+      await asTimeWould(
+        sql`update rentals set status = 'booked', handed_over_at = null where id = ${rentalId}`,
+      );
+
+      await runAt(owner);
+
+      const [, second] = await debitsOf(owner, rentalId);
+      expect(second).toMatchObject({
+        purpose: "one_off_debit",
+        status: "pending",
+        amountCents: CLEANING_CENTS,
+      });
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({ state: "made" });
+    });
+
+    it("books no second try of a charge's own debit whose day would come before its notice could run", async () => {
+      const owner = await newBusiness();
+      const rental = await debitKit.rentalOut(owner);
+      await setSecondTryDays(rental.rentalId, 1);
+      await asTimeWould(sql`update rentals
+        set settings_snapshot = settings_snapshot || '{"oneOffNoticeDays": 7}'::jsonb
+        where id = ${rental.rentalId}`);
+      await payCash(owner, rental.rentalId, 2 * RENT_CENTS);
+      await addNoticedCleaning(owner, rental.rentalId, "own_debit");
+      await runAt(owner);
+      const [own] = await debitsOf(owner, rental.rentalId);
+      await bounce(own!);
+      // 1 working day ahead is never 7 days' notice: nothing is booked, so no day is told.
+      expect(await retriesOf(owner, rental.rentalId)).toEqual([]);
+    });
+
+    it("stops the second try of a charge's own debit when the Renter was not emailed in time", async () => {
+      const owner = await newBusiness();
+      const rental = await bouncedOwnDebit(owner);
 
       await makeDue(rental.rentalId);
       await runAt(owner);
@@ -746,6 +945,66 @@ describe("the second try and the re-send", () => {
       expect(resend).toMatchObject({ kind: "resend", state: "stopped", reason: "superseded" });
       // Now a debit the bank did not pay: it gets the second try instead.
       expect(secondTry).toMatchObject({ kind: "second_try", state: "booked" });
+    });
+  });
+
+  describe("a debit sent again that Stripe had after all", () => {
+    it("names the debit sent again for a person to refund when the first was paid too (review finding A2)", async () => {
+      const owner = await newBusiness();
+      const rental = await debitKit.rentalOut(owner);
+      const now = new Date();
+      stripe.loseNextDebitAnswers(1);
+      await quietly(() => runAt(owner, now));
+      const [lost] = await debitsOf(owner, rental.rentalId);
+      // Stripe has it, but its look-up cannot see it: not sent, final a day on, and sent again.
+      const hidden: StandInPayments = { ...stripe, findDebitByReference: async () => null };
+      await quietly(() =>
+        debitsForOperator(
+          { ...depsAt(new Date(now.getTime() + 24 * HOUR_MS)), payments: hidden },
+          owner.operatorId,
+        ),
+      );
+      const resend = await onlyRetry(owner, rental.rentalId);
+      expect(resend).toMatchObject({ kind: "resend", state: "made" });
+
+      // Then Stripe's news of the first: the bank paid it. Both are now at the Renter's bank.
+      const first = stripe.debitsMade().find((each) => each.request.paymentId === lost!.id)!;
+      const message = stripe.settleDebit(first.read.paymentIntentId, true);
+      const { deps, problems } = collecting();
+      await quietly(() => handlePaymentEvent(deps, message.payload, message.signature));
+
+      expect(problems).toEqual([
+        { kind: "sent_again_then_found", operatorId: owner.operatorId, id: resend.madePaymentId },
+      ]);
+      const debits = await debitsOf(owner, rental.rentalId);
+      expect(debits.find((debit) => debit.id === lost!.id)).toMatchObject({ status: "succeeded" });
+      expect(debits.find((debit) => debit.id === resend.madePaymentId)).toMatchObject({
+        status: "pending",
+      });
+    });
+
+    it("names the first debit itself when it turns out to have bounced: the one sent again stands alone", async () => {
+      const owner = await newBusiness();
+      const rental = await debitKit.rentalOut(owner);
+      const now = new Date();
+      stripe.loseNextDebitAnswers(1);
+      await quietly(() => runAt(owner, now));
+      const [lost] = await debitsOf(owner, rental.rentalId);
+      const hidden: StandInPayments = { ...stripe, findDebitByReference: async () => null };
+      await quietly(() =>
+        debitsForOperator(
+          { ...depsAt(new Date(now.getTime() + 24 * HOUR_MS)), payments: hidden },
+          owner.operatorId,
+        ),
+      );
+      const first = stripe.debitsMade().find((each) => each.request.paymentId === lost!.id)!;
+      const message = stripe.settleDebit(first.read.paymentIntentId, false);
+      const { deps, problems } = collecting();
+      await quietly(() => handlePaymentEvent(deps, message.payload, message.signature));
+
+      expect(problems).toEqual([
+        { kind: "found_after_final", operatorId: owner.operatorId, id: lost!.id },
+      ]);
     });
   });
 

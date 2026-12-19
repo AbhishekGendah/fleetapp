@@ -369,14 +369,14 @@ async function reserveWeekParts(
 }
 
 /** What `unlessRefused` gives back when the database refused the work by a check. */
-const REFUSED = Symbol("refused");
+export const REFUSED = Symbol("refused");
 
 /**
  * Runs work in a savepoint: if the database refuses it by a check (the
  * one-off notice rule, migration 0064), only that work is undone and the
  * rest of the transaction carries on. Anything else is thrown as it came.
  */
-async function unlessRefused<Result>(
+export async function unlessRefused<Result>(
   tx: AnyTransaction,
   work: (savepoint: AnyTransaction) => Promise<Result>,
 ): Promise<Result | typeof REFUSED> {

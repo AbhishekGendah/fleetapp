@@ -343,7 +343,11 @@ async function applyRead(
     return;
   }
   if (applied.problem) {
-    deps.reportDebitProblem?.({ kind: applied.problem.kind, operatorId, id: debit.id });
+    deps.reportDebitProblem?.({
+      kind: applied.problem.kind,
+      operatorId,
+      id: applied.problem.paymentId,
+    });
   }
   if (applied.rentalWithLine) {
     await deps.afterLedgerLines?.(operatorId, applied.rentalWithLine);
@@ -585,15 +589,27 @@ interface NewDebits {
   isCutShort: boolean;
 }
 
-/** The business's booked tries whose day has come, with its own day now. */
+/**
+ * The business's booked tries whose day has come by its own day now; null
+ * if the list cannot be read. None is then looked at tonight and the
+ * business is counted as not finished, but its ordinary debits still run:
+ * a fault here must never cost a night's weekly debits (finding A8).
+ */
 async function retriesDue(
   deps: PaymentDependencies,
   operatorId: string,
-): Promise<{ today: string; due: DueRetry[] }> {
-  return withTenant(deps.database, operatorId, async (tx) => {
-    const today = await businessDayOf(tx, operatorId, deps.now());
-    return { today, due: await selectRetriesDue(tx, operatorId, today) };
-  });
+): Promise<DueRetry[] | null> {
+  try {
+    return await withTenant(deps.database, operatorId, async (tx) =>
+      selectRetriesDue(tx, operatorId, await businessDayOf(tx, operatorId, deps.now())),
+    );
+  } catch (error) {
+    console.error("The booked tries due could not be read", {
+      operatorId,
+      ...describeErrorForLog(error),
+    });
+    return null;
+  }
 }
 
 /**
@@ -611,15 +627,23 @@ async function settleRetries(
   isOutOfTime: () => boolean,
 ): Promise<NewDebits> {
   const tonight: NewDebits = { asked: 0, failed: 0, isCutShort: false };
-  const { today, due } = await retriesDue(deps, operatorId);
+  const due = await retriesDue(deps, operatorId);
+  if (!due) {
+    return { ...tonight, failed: 1 };
+  }
   for (const retry of due) {
     if (isOutOfTime()) {
       return { ...tonight, isCutShort: true };
     }
     try {
-      const canBusinessDebit = await canDebitNow(deps, operatorId);
+      const clock = {
+        now: deps.now(),
+        canBusinessDebit: await canDebitNow(deps, operatorId),
+        onOneOffRefused: () =>
+          deps.reportDebitProblem?.({ kind: "one_off_refused", operatorId, id: retry.rentalId }),
+      };
       const reserved = await withTenant(deps.database, operatorId, (tx) =>
-        settleRetry(tx, operatorId, retry, { now: deps.now(), today, canBusinessDebit }),
+        settleRetry(tx, operatorId, retry, clock),
       );
       if (reserved) {
         tonight.asked += 1;

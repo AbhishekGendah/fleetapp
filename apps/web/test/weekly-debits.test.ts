@@ -638,8 +638,8 @@ describe("weekly debits", () => {
       try {
         await handlePaymentEvent(deps, message.payload, message.signature);
         expect(logged).toHaveBeenCalledWith(
-          expect.stringContaining("marked failed has succeeded at Stripe"),
-          { operatorId: actor.operatorId, paymentId: refused.id },
+          expect.stringContaining("marked failed is no longer failed at Stripe"),
+          { operatorId: actor.operatorId, paymentId: refused.id, kind: "paid_after_failed" },
         );
       } finally {
         logged.mockRestore();

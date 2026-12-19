@@ -6,13 +6,12 @@ import {
   isRentWeekDebitable,
   isRetryNoticedInTime,
   isWithinNotice,
-  operatorSettingsSchema,
   type PaymentPurpose,
   type PaymentStatus,
-  readSettings,
   type RentModel,
   type RentalStatus,
   retryGateOn,
+  type RetryGate,
   type RetryPartTonight,
   retryResultOf,
   todayInTimeZone,
@@ -24,8 +23,14 @@ import { and, asc, eq, gt, lte, max, sql } from "drizzle-orm";
 
 import { lockPaymentRental } from "../bonds/bond-records";
 import { debitsResumedAt } from "./debit-queries";
-import { debitableMandateOf, insertDebit, type ReservedDebit } from "./debit-reserve";
-import { endRetry } from "./debit-retry-records";
+import {
+  debitableMandateOf,
+  insertDebit,
+  REFUSED,
+  type ReservedDebit,
+  unlessRefused,
+} from "./debit-reserve";
+import { endRetry, rentalRetrySettingsOf } from "./debit-retry-records";
 import { debitRoomOf, type DebitRoom } from "./debit-room";
 import { selectPlansWithNotices } from "./plan-notices";
 
@@ -63,11 +68,18 @@ export async function selectRetriesDue(
     .orderBy(asc(debitRetries.dueOn), asc(debitRetries.createdAt), asc(debitRetries.id));
 }
 
-/** The moment and the business's own day a try is looked at, and whether the business can debit now. */
+/**
+ * The moment a try is looked at, and whether the business can debit now.
+ * The business's own day is taken from this same moment, under the
+ * rental's lock, so the day a try is judged by is the day its debit is
+ * dated (a run that crosses the business's midnight never disagrees with
+ * itself; review of step 6c part 1, finding B4).
+ */
 export interface RetryClock {
   now: Date;
-  today: string;
   canBusinessDebit: boolean;
+  /** Told when the database refuses a one-off part and the rent is tried again alone. */
+  onOneOffRefused?: () => void;
 }
 
 /** A try still booked, with the failed debit it tries again, read under the rental's lock. */
@@ -208,7 +220,11 @@ async function partsStillToTry(
 interface CarryRules {
   retry: BookedRetry;
   rental: RetryRental;
-  clock: RetryClock;
+  now: Date;
+  /** The business's own day at `now`. */
+  today: string;
+  /** The rental's own notice days for a one-off charge. */
+  noticeDays: number;
   /** When the rental's debits were last resumed, for a re-send's week. */
   resumedAt: Date | null;
   /** Each one-off charge's current notice, for a re-send. */
@@ -227,23 +243,23 @@ function leftOutFor(
   weekStartsAt: Date | null,
   rules: CarryRules,
 ): RetryPartTonight["leftOutFor"] {
-  const { retry, rental, clock } = rules;
+  const { retry, rental } = rules;
   if (retry.kind === "second_try") {
     const isNoticed = isRetryNoticedInTime({
       toldOn: retry.renterToldAt ? todayInTimeZone(retry.renterToldAt, rental.timeZone) : null,
-      noticeDays: readSettings(operatorSettingsSchema, rental.settingsSnapshot).oneOffNoticeDays,
+      noticeDays: rules.noticeDays,
       dueOn: retry.dueOn,
     });
     return weekStartsAt !== null || isNoticed ? null : "no_notice";
   }
   const isInWindow =
     weekStartsAt === null
-      ? isWithinNotice(rules.noticeOf.get(part.ledgerLineId) ?? null, part.instalment, clock.today)
+      ? isWithinNotice(rules.noticeOf.get(part.ledgerLineId) ?? null, part.instalment, rules.today)
       : rental.handedOverAt !== null &&
         isRentWeekDebitable({
           weekStartsAt,
           handedOverAt: rental.handedOverAt,
-          now: clock.now,
+          now: rules.now,
           resumedAt: rules.resumedAt,
         });
   return isInWindow ? null : "out_of_window";
@@ -265,8 +281,8 @@ async function noticesOf(
   );
 }
 
-/** A part as tonight finds it: whether the try may carry it, and what would come of it. */
-type SizedPart = FailedPart & RetryPartTonight;
+/** A part as tonight finds it: whether it is a week's rent, whether the try may carry it, and what would come of it. */
+type SizedPart = FailedPart & RetryPartTonight & { isRent: boolean };
 
 /**
  * The failed debit's parts sized for tonight, the week's rent first and
@@ -283,7 +299,11 @@ function sizeParts(parts: readonly FailedPart[], room: DebitRoom, rules: CarryRu
     (weekOf(part) === null ? room.lines.length : 0) + (lineAt.get(part.ledgerLineId)?.index ?? 0);
   const inOrder = [...parts]
     .sort((first, second) => placeOf(first) - placeOf(second))
-    .map((part) => ({ ...part, leftOutFor: leftOutFor(part, weekOf(part), rules) }));
+    .map((part) => ({
+      ...part,
+      isRent: weekOf(part) !== null,
+      leftOutFor: leftOutFor(part, weekOf(part), rules),
+    }));
   const asked = (part: FailedPart) => ({
     ledgerLineId: part.ledgerLineId,
     plannedCents: part.amountCents,
@@ -329,7 +349,7 @@ async function nextAttemptOf(
 async function reserveRetryDebit(
   tx: AnyTransaction,
   operatorId: string,
-  made: { retry: BookedRetry; rental: RetryRental; mandateId: string; now: Date },
+  made: RetryToMake,
   parts: readonly SizedPart[],
 ): Promise<ReservedDebit> {
   const { retry, rental, now } = made;
@@ -370,6 +390,74 @@ async function reserveRetryDebit(
   return reserved;
 }
 
+/** A booked try and what it would be made with: its rental and the Renter's direct debit that night. */
+interface RetryToMake {
+  retry: BookedRetry;
+  rental: RetryRental;
+  mandateId: string;
+  now: Date;
+}
+
+/**
+ * The try's debit reserved, each step in a savepoint. If the database's
+ * own rules refuse it with a one-off part in it (its notice, by the
+ * database's clock), the week's rent is still tried again alone, as the
+ * week's own debit falls back (`reserveWeekParts`): a refused charge never
+ * costs the rent its second try (finding A4). A refusal with no rent to
+ * fall back to is thrown, for the run to count.
+ */
+async function reserveCarriedParts(
+  tx: AnyTransaction,
+  operatorId: string,
+  made: RetryToMake,
+  sized: readonly SizedPart[],
+  onOneOffRefused?: () => void,
+): Promise<ReservedDebit> {
+  const reserve = (parts: readonly SizedPart[]) =>
+    unlessRefused(tx, (savepoint) => reserveRetryDebit(savepoint, operatorId, made, parts));
+  const whole = await reserve(sized);
+  if (whole !== REFUSED) {
+    return whole;
+  }
+  const rentOnly = sized.filter((part) => part.isRent);
+  const isRentTaken = rentOnly.some(
+    (part) => part.leftOutFor === null && part.outcome.kind === "taken",
+  );
+  const alone = isRentTaken && rentOnly.length < sized.length ? await reserve(rentOnly) : REFUSED;
+  if (alone === REFUSED) {
+    throw new Error("The database refused a booked try's debit.");
+  }
+  console.error("A booked try's one-off parts were refused; its rent is tried again alone", {
+    operatorId,
+    retryId: made.retry.id,
+  });
+  onOneOffRefused?.();
+  return alone;
+}
+
+/** Whether a booked try may be sized tonight, from what was read under the rental's lock. */
+function retryGateTonight(
+  found: { retry: BookedRetry; rental: RetryRental; parts: readonly FailedPart[] },
+  clock: RetryClock & { today: string; hasDirectDebit: boolean },
+): RetryGate {
+  const { retry, rental, parts } = found;
+  const { failed } = retry;
+  return retryGateOn(retry, {
+    today: clock.today,
+    isStillFailedAsBooked:
+      failed.status === "failed" &&
+      parts.length > 0 &&
+      doesFailureAllowRetry(retry.kind, {
+        failureCode: failed.failureCode,
+        isNotSentFinal: failed.notSentFinalAt !== null,
+      }),
+    canBusinessDebit: clock.canBusinessDebit,
+    isPaused: rental.debitsPausedAt !== null,
+    isRentalOpen: isRentalOpenForRetry({ kind: retry.kind, purpose: failed.purpose }, rental),
+    hasDirectDebit: clock.hasDirectDebit,
+  });
+}
+
 /**
  * One booked try, looked at under its rental's lock (the caller's own
  * transaction). It is made (its debit reserved, for the caller to send
@@ -392,23 +480,13 @@ export async function settleRetry(
   if (!retry || !rental) {
     return null;
   }
-  const { failed } = retry;
-  const parts = await partsStillToTry(tx, operatorId, failed.id);
+  const today = todayInTimeZone(clock.now, rental.timeZone);
+  const parts = await partsStillToTry(tx, operatorId, retry.failed.id);
   const mandate = await debitableMandateOf(tx, operatorId, rental.renterId);
-  const gate = retryGateOn(retry, {
-    today: clock.today,
-    isStillFailedAsBooked:
-      failed.status === "failed" &&
-      parts.length > 0 &&
-      doesFailureAllowRetry(retry.kind, {
-        failureCode: failed.failureCode,
-        isNotSentFinal: failed.notSentFinalAt !== null,
-      }),
-    canBusinessDebit: clock.canBusinessDebit,
-    isPaused: rental.debitsPausedAt !== null,
-    isRentalOpen: isRentalOpenForRetry({ kind: retry.kind, purpose: failed.purpose }, rental),
-    hasDirectDebit: mandate !== null,
-  });
+  const gate = retryGateTonight(
+    { retry, rental, parts },
+    { ...clock, today, hasDirectDebit: mandate !== null },
+  );
   if (gate.step === "end") {
     await endRetry(tx, operatorId, retry.id, gate, clock.now);
   }
@@ -418,7 +496,10 @@ export async function settleRetry(
   const sized = sizeParts(parts, await debitRoomOf(tx, operatorId, rental.id), {
     retry,
     rental,
-    clock,
+    now: clock.now,
+    today,
+    noticeDays: rentalRetrySettingsOf(rental.settingsSnapshot, { operatorId, rentalId: rental.id })
+      .oneOffNoticeDays,
     resumedAt: await debitsResumedAt(tx, operatorId, rental.id),
     noticeOf: await noticesOf(tx, operatorId, rental.id),
   });
@@ -426,12 +507,9 @@ export async function settleRetry(
   if (result.step === "end") {
     await endRetry(tx, operatorId, retry.id, result, clock.now);
   }
-  return result.step === "make"
-    ? reserveRetryDebit(
-        tx,
-        operatorId,
-        { retry, rental, mandateId: mandate.id, now: clock.now },
-        sized,
-      )
-    : null;
+  if (result.step !== "make") {
+    return null;
+  }
+  const made = { retry, rental, mandateId: mandate.id, now: clock.now };
+  return reserveCarriedParts(tx, operatorId, made, sized, clock.onOneOffRefused);
 }
