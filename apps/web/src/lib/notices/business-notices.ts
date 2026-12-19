@@ -6,6 +6,7 @@ import {
   DIRECT_DEBIT_ENDED_REASON_TEXT,
   directDebitState,
   emailedFailureReason,
+  type FailedDebitNextStep,
   formatCents,
   isDirectDebitInHand,
   isFailureToCheck,
@@ -15,6 +16,7 @@ import {
   NEW_DIRECT_DEBIT_TEXT,
   renterToldText,
   type NoticeState,
+  type PaymentPurpose,
 } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import { withTenant } from "@fleetapp/db/tenant-context";
@@ -28,6 +30,8 @@ import {
   nextStepFactsOf,
   retryFactsOf,
   type RetryFacts,
+  retryHoldOf,
+  retryOutlookOf,
   selectRetries,
 } from "../debits/debit-retry-records";
 import { ATTENTION_PATH, rentalMoneyPath } from "../paths";
@@ -154,15 +158,32 @@ function problemOf(notice: BusinessNotice, sources: ProblemSources): PaymentProb
     reason: emailedFailureReason(payment, payment.failureSource),
     nextStep: isBond
       ? bondNextStepOf(isToCheck)
-      : debitNextStepText(
-          {
-            failureCode: payment.failureCode,
-            isPaused: party.isPaused,
-            ...nextStepFactsOf(sources.retries, payment.id),
-          },
-          business.today,
-        ),
+      : debitNextStepText(failedDebitNextStepOf(payment, party, sources), business.today),
     renterTold: renterToldText(sources.failureStandings.get(payment.id) ?? null, clock),
+  };
+}
+
+/**
+ * A failed debit as its next step is worded for the business: the try
+ * booked after it, and no more promised of that try than is known here
+ * (a rental no longer open for it or a pause holds it; a one-off charge is
+ * carried only if the Renter's own email goes in time). Whether the Renter
+ * has a working direct debit is not read for this email: taken as so.
+ */
+function failedDebitNextStepOf(
+  payment: { id: string; purpose: PaymentPurpose; failureCode: string | null },
+  party: NoticeParty,
+  sources: ProblemSources,
+): FailedDebitNextStep {
+  const facts = nextStepFactsOf(sources.retries, payment.id);
+  return {
+    failureCode: payment.failureCode,
+    ...facts,
+    outlook: retryOutlookOf(facts.retry, {
+      today: sources.business.today,
+      hold: retryHoldOf(facts.retry, payment, { ...party, hasDirectDebit: true }),
+      canRenterStillBeTold: sources.failureStandings.get(payment.id)?.state === "waiting",
+    }),
   };
 }
 

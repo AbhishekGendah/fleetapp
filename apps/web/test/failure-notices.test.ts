@@ -1,7 +1,12 @@
 import {
+  addDays,
   DEBIT_CANCELLED_CODE,
+  daysBetween,
   FAILURE_NOTICE_WORDING_VERSION,
+  formatShortCalendarDate,
   type NoticeReader,
+  retryLastDay,
+  todayInTimeZone,
 } from "@fleetapp/core";
 import {
   activityLog,
@@ -24,7 +29,8 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import type { ActingUser } from "../src/lib/acting-user";
 import { setDebitsPaused } from "../src/lib/debits/debit-pause";
 import { debitsForOperator } from "../src/lib/debits/debit-run";
-import { recordPayment } from "../src/lib/ledger/ledger-records";
+import { listChargeTypes } from "../src/lib/ledger/charge-types";
+import { addCharge, recordPayment } from "../src/lib/ledger/ledger-records";
 import { addFailureNotices } from "../src/lib/notices/failure-notice-records";
 import { claimNotices } from "../src/lib/notices/notice-rows";
 import { loadRenterTold } from "../src/lib/notices/renter-told";
@@ -41,7 +47,7 @@ import { emptyRenterForm, parseRenterForm } from "../src/lib/renters/renter-inpu
 import { createRenter } from "../src/lib/renters/renter-records";
 import { openLink } from "../src/lib/renter-links/link-visits";
 import { seedOperatorWithUser } from "./car-fixtures";
-import { debitTestKit } from "./debit-fixtures";
+import { debitTestKit, noticeTestKit } from "./debit-fixtures";
 import { PAYMENTS_APP_URL, PAYMENTS_WEBHOOK_SECRET, paymentsTestKit } from "./payment-fixtures";
 import { recordingEmailSender } from "./renter-link-fixtures";
 
@@ -84,6 +90,7 @@ describe("telling people of a payment not paid", () => {
   let renterCount = 0;
   const kit = paymentsTestKit(() => ({ web, stripe }));
   const debitKit = debitTestKit(() => ({ web, superuser }));
+  const noticeKit = noticeTestKit(() => ({ superuser }));
 
   const paymentDeps = (now: Date): PaymentDependencies => ({
     database: web.db,
@@ -171,6 +178,17 @@ describe("telling people of a payment not paid", () => {
     const made = await debitOnItsWay(owner, email);
     await deliver(stripe.settleDebit(made.debit.stripePaymentIntentId!, false, { failureCode }));
     return made;
+  }
+
+  /** The rental's debits, in the order they were asked for. */
+  async function debitsOf(owner: ActingUser, rentalId: string) {
+    return withTenant(web.db, owner.operatorId, (tx) =>
+      tx
+        .select()
+        .from(payments)
+        .where(and(eq(payments.operatorId, owner.operatorId), eq(payments.rentalId, rentalId)))
+        .orderBy(asc(payments.attempt), asc(payments.createdAt)),
+    );
   }
 
   /** The second tries and re-sends booked for a rental. */
@@ -431,9 +449,12 @@ describe("telling people of a payment not paid", () => {
       expect(toRenter!.text).toContain("A direct debit of $350.00");
       expect(toRenter!.text).toContain("was not paid by your bank");
       expect(toRenter!.text).toContain("It was for: Rent ");
-      // The bank gave no reason, so one second try is booked (step 6c): its day and its last day.
-      expect(toRenter!.text).toMatch(
-        /We will try again on or after \w{3} \d+ \w{3} \d{4}, and no later than \w{3} \d+ \w{3} \d{4}\./,
+      // The bank gave no reason, so one second try is booked (step 6c): the email states the
+      // very day that is booked, and the last day a try is started.
+      const [booked] = await retriesOf(owner, rentalId);
+      const day = (isoDate: string) => formatShortCalendarDate(isoDate, "");
+      expect(toRenter!.text).toContain(
+        `We will try again on or after ${day(booked!.dueOn)}, and will not start a new try after ${day(retryLastDay(booked!.dueOn))}.`,
       );
       expect(toBusiness!.subject).toBe("Direct debit not paid");
       expect(toBusiness!.text).toContain("Direct debit of $350.00 not paid");
@@ -458,6 +479,95 @@ describe("telling people of a payment not paid", () => {
       const [retry] = await retriesOf(owner, rentalId);
       expect(retry).toMatchObject({ kind: "second_try", state: "booked" });
       expect(retry!.renterToldAt).toBeInstanceOf(Date);
+    });
+
+    /** Leaves rows as time passing would, on the superuser's connection with the rules skipped. */
+    async function asTimeWould(query: ReturnType<typeof sql>): Promise<void> {
+      await superuser.db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+        await tx.execute(query);
+      });
+    }
+    const perthDay = (moment: Date) => todayInTimeZone(moment, "Australia/Perth");
+    const shortDay = (isoDate: string) => formatShortCalendarDate(isoDate, "");
+
+    it("still emails a Renter whose second try was made before their email could go, and says so (review finding C2)", async () => {
+      const owner = await newBusiness();
+      const email = emailOf("tried-again");
+      const { rentalId } = await failedDebit(owner, email);
+      // A short setting and a failure late in the day: its night comes before the next email hour.
+      await asTimeWould(sql`update debit_retries set due_on = ${perthDay(new Date())}::date
+        where rental_id = ${rentalId}`);
+      await debitsForOperator(paymentDeps(new Date()), owner.operatorId);
+      const [made] = await retriesOf(owner, rentalId);
+      expect(made).toMatchObject({ kind: "second_try", state: "made" });
+
+      const sent = await sendAt(nextPerth(12), owner);
+
+      // The second debit is on its way: the Renter is still told of the first, and of the try.
+      const toRenter = sent.find((message) => message.to === email);
+      expect(toRenter!.text).toContain("A direct debit of $350.00");
+      expect(toRenter!.text).toContain(
+        `We tried this debit again on ${shortDay(perthDay(new Date()))}.`,
+      );
+      expect(toRenter!.text).not.toContain("We will not try this debit again automatically");
+      expect(toRenter!.text).not.toContain("We will try again on or after");
+      // Not a notice of a day to come: nothing is recorded as told.
+      expect((await retriesOf(owner, rentalId))[0]!.renterToldAt).toBeNull();
+    });
+
+    it("does in the night what the Renter's email said of a one-off charge: carried in time, left out and named when late", async () => {
+      const NOTICE_DAYS = 3;
+      for (const daysAhead of [NOTICE_DAYS, NOTICE_DAYS - 1]) {
+        const isInTime = daysAhead >= NOTICE_DAYS;
+        const owner = await newBusiness();
+        const email = emailOf(`charge-${daysAhead}`);
+        const renterId = await newRenter(owner, email);
+        await debitKit.addDirectDebit(owner, renterId);
+        const { rentalId } = await debitKit.rentalOut(owner, { renterId });
+        const types = await listChargeTypes(web.db, owner.operatorId);
+        const added = await addCharge(web.db, owner, rentalId, {
+          chargeTypeId: types.find((type) => type.label === "Cleaning")!.id,
+          amountCents: 120_00,
+          description: "Interior cleaning",
+          effectiveOn: perthDay(new Date()),
+          collection: { plan: "next_debit", weeks: null, isStripeReady: true },
+        });
+        if (added.status !== "saved") {
+          throw new Error(added.status);
+        }
+        await noticeKit.giveNotice(owner, added.lineId, perthDay(new Date()));
+        await debitsForOperator(paymentDeps(new Date()), owner.operatorId);
+        const [failed] = await debitsOf(owner, rentalId);
+        expect(failed!.amountCents).toBe(470_00);
+        await deliver(stripe.settleDebit(failed!.stripePaymentIntentId!, false));
+
+        // The email goes `daysAhead` days before the second try's day.
+        const sendTime = nextPerth(12);
+        const dueOn = addDays(perthDay(sendTime), daysAhead);
+        await asTimeWould(sql`update debit_retries set due_on = ${dueOn}::date
+          where rental_id = ${rentalId}`);
+        const sent = await sendAt(sendTime, owner);
+        const toRenter = sent.find((message) => message.to === email)!;
+        const tryAgain = `We will try again on or after ${shortDay(dueOn)}, and will not start a new try after ${shortDay(retryLastDay(dueOn))}`;
+        expect(toRenter.text, String(daysAhead)).toContain(
+          isInTime
+            ? `${tryAgain}.`
+            : `${tryAgain}, but not for this debit's part of: Interior cleaning. We will not try that part again automatically.`,
+        );
+        expect((await retriesOf(owner, rentalId))[0]!.renterToldAt).toBeInstanceOf(Date);
+
+        // Then the days pass until the try's day, the email as long ago as it was sent.
+        const daysToWait = daysBetween(perthDay(new Date()), dueOn);
+        await asTimeWould(sql`update debit_retries
+          set due_on = ${perthDay(new Date())}::date,
+            renter_told_at = ${sendTime.toISOString()}::timestamptz - ${daysToWait} * interval '1 day'
+          where rental_id = ${rentalId}`);
+        await debitsForOperator(paymentDeps(new Date()), owner.operatorId);
+
+        const [, second] = await debitsOf(owner, rentalId);
+        expect(second!.amountCents, String(daysAhead)).toBe(isInTime ? 470_00 : 350_00);
+      }
     });
 
     it("tells the Renter there will be no second try where none is booked", async () => {

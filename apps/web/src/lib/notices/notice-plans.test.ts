@@ -346,11 +346,14 @@ describe("what a Renter is told of a second try", () => {
     dueOn: "2026-12-17",
     endedOn: null,
     toldOn: null,
+    hasRentPart: true,
+    hasOneOffPart: false,
+    noticeDays: 3,
   };
   const RENT = { description: "Rent, week from Mon 7 Dec", isOneOff: false };
   const CLEANING = { description: "Interior cleaning", isOneOff: true };
   const clock = (today = MONDAY, noticeDays = 3) => ({ today, noticeDays });
-  const DAYS = "on or after Thu 17 Dec 2026, and no later than Thu 24 Dec 2026";
+  const DAYS = "on or after Thu 17 Dec 2026, and will not start a new try after Thu 24 Dec 2026";
   const NO_TRY = { text: "We will not try this debit again automatically.", toldRetryId: null };
 
   it("gives the day and the last day, and names the try as told", () => {
@@ -367,7 +370,7 @@ describe("what a Renter is told of a second try", () => {
   });
 
   it("names a one-off charge as left out when the email goes too late, or the rental's notice is longer", () => {
-    const leftOut = `We will try again ${DAYS}, but not for: Interior cleaning. That will not be debited again automatically.`;
+    const leftOut = `We will try again ${DAYS}, but not for this debit's part of: Interior cleaning. We will not try that part again automatically.`;
     expect(renterNextTryOf(BOOKED, [RENT, CLEANING], clock("2026-12-15"))).toEqual({
       text: leftOut,
       toldRetryId: "retry-1",
@@ -388,5 +391,30 @@ describe("what a Renter is told of a second try", () => {
       renterNextTryOf({ ...BOOKED, state: "stopped", reason: "no_direct_debit" }, [RENT], clock()),
     ).toEqual(NO_TRY);
     expect(renterNextTryOf(BOOKED, [RENT], clock("2026-12-25"))).toEqual(NO_TRY);
+  });
+
+  it("says a try already made was made, never that there will be none (review finding C2)", () => {
+    const made: DebitRetryRow = {
+      ...BOOKED,
+      state: "made",
+      madePaymentId: "payment-2",
+      endedOn: "2026-12-17",
+    };
+    expect(renterNextTryOf(made, [RENT, CLEANING], clock("2026-12-17"))).toEqual({
+      text: "We tried this debit again on Thu 17 Dec 2026. Anything of it that try did not take will not be tried again automatically.",
+      toldRetryId: null,
+    });
+  });
+
+  it("says the try needs a new direct debit when the same email says theirs has ended", () => {
+    expect(renterNextTryOf(BOOKED, [RENT], { ...clock(), needsNewDirectDebit: true }).text).toBe(
+      `We will try again ${DAYS}, if you have set up a new direct debit by then.`,
+    );
+  });
+
+  it("gives no day for a try the rental is no longer open for: the night will not make it", () => {
+    expect(renterNextTryOf(BOOKED, [RENT], { ...clock(), isRentalClosedForIt: true })).toEqual(
+      NO_TRY,
+    );
   });
 });

@@ -1,13 +1,12 @@
 import {
   ACCOUNT_HOLDER_FAILURE_CODES,
   hasFailureEndedDirectDebit,
-  MAXIMUM_ONE_OFF_NOTICE_DAYS,
-  operatorSettingsSchema,
-  readSettings,
   type DebitFailureSource,
   type NoticeReader,
   type PaymentMethod,
   type PaymentPurpose,
+  type RentModel,
+  type RentalStatus,
   type PaymentStatus,
   type RenterNoticeStanding,
 } from "@fleetapp/core";
@@ -25,6 +24,7 @@ import {
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { VEHICLE_OF_RENTAL } from "../debits/debit-queries";
+import { rentalRetrySettingsOf } from "../debits/debit-retry-records";
 import { RENTER_OF_RENTAL } from "../rentals/rental-queries";
 import { isWaitingFor, type WaitingNotice } from "./notice-rows";
 
@@ -247,23 +247,14 @@ export interface NoticeParty {
   renterEmail: string | null;
   isRenterArchived: boolean;
   isPaused: boolean;
+  /** Where the rental stands, for whether a booked second try can still be made on it. */
+  status: RentalStatus;
+  rentModel: RentModel;
+  isLongTerm: boolean | null;
   /** e.g. "1ABC234 Toyota Corolla". */
   rentalSummary: string;
   /** The rental's own notice days for a one-off charge, from its copy of the settings (rule 14). */
   oneOffNoticeDays: number;
-}
-
-/**
- * The rental's one-off notice days. A copy of the settings that can no
- * longer be read gives the longest there is, so no email is ever taken as
- * notice enough on a guess.
- */
-function oneOffNoticeDaysOf(settingsSnapshot: Record<string, unknown>): number {
-  try {
-    return readSettings(operatorSettingsSchema, settingsSnapshot).oneOffNoticeDays;
-  } catch {
-    return MAXIMUM_ONE_OFF_NOTICE_DAYS;
-  }
 }
 
 /** The party of each of these rentals. */
@@ -284,6 +275,9 @@ export async function selectNoticeParties(
       renterEmail: renters.email,
       isRenterArchived: sql<boolean>`${renters.archivedAt} is not null`,
       isPaused: sql<boolean>`${rentals.debitsPausedAt} is not null`,
+      status: rentals.status,
+      rentModel: rentals.rentModel,
+      isLongTerm: rentals.isLongTerm,
       rentalSummary: sql<string>`${vehicles.rego} || ' ' || ${vehicles.make} || ' ' || ${vehicles.model}`,
       settingsSnapshot: rentals.settingsSnapshot,
     })
@@ -294,7 +288,14 @@ export async function selectNoticeParties(
   return new Map(
     rows.map(({ settingsSnapshot, ...row }) => [
       row.rentalId,
-      { ...row, oneOffNoticeDays: oneOffNoticeDaysOf(settingsSnapshot) },
+      {
+        ...row,
+        // The same reading the night goes by, so the email and the try cannot disagree.
+        oneOffNoticeDays: rentalRetrySettingsOf(settingsSnapshot, {
+          operatorId,
+          rentalId: row.rentalId,
+        }).oneOffNoticeDays,
+      },
     ]),
   );
 }
@@ -335,14 +336,13 @@ export async function selectDebitChargeLines(
     .orderBy(asc(ledgerLines.effectiveOn), asc(ledgerLines.createdAt), asc(ledgerLines.id));
   const chargeLines = new Map<string, DebitChargeLine[]>();
   for (const { paymentId, ...line } of rows) {
-    const known = paymentId === null ? null : (chargeLines.get(paymentId) ?? []);
-    if (
-      paymentId !== null &&
-      known &&
-      !known.some((each) => each.description === line.description)
-    ) {
-      chargeLines.set(paymentId, [...known, line]);
+    // A part left out of its debit names no payment; the filter above already leaves it out.
+    if (paymentId === null) {
+      continue;
     }
+    const known = chargeLines.get(paymentId) ?? [];
+    const isNamedAlready = known.some((each) => each.description === line.description);
+    chargeLines.set(paymentId, isNamedAlready ? known : [...known, line]);
   }
   return chargeLines;
 }

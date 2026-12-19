@@ -9,6 +9,7 @@ import {
   isMandateEndSettled,
   isNoticeBeingSent,
   isNoticeGivenUp,
+  isRentalOpenForRetry,
   isRenterEmailHour,
   isRetryNoticedInTime,
   renterEmailLimitReached,
@@ -21,11 +22,16 @@ import { withTenant } from "@fleetapp/db/tenant-context";
 import { renderPaymentNotPaidEmail, type EmailMessage } from "@fleetapp/email";
 
 import { lockPaymentRental } from "../bonds/bond-records";
-import { hasFailedDebitStillOwing, selectRentalDebitFacts } from "../debits/debit-facts";
+import {
+  hasFailedDebitStillOwing,
+  selectRentalDebitFacts,
+  type RentalDebitFacts,
+} from "../debits/debit-facts";
 import {
   type DebitRetryRow,
   markRetriesTold,
   retryFactsOf,
+  type RetryFacts,
   selectRetries,
 } from "../debits/debit-retry-records";
 import {
@@ -241,9 +247,25 @@ interface RenterNextTry {
 export function renterNextTryOf(
   retry: DebitRetryRow | null,
   charges: readonly DebitChargeLine[],
-  clock: { today: string; noticeDays: number },
+  clock: {
+    today: string;
+    noticeDays: number;
+    needsNewDirectDebit?: boolean;
+    /** The rental is no longer open for the try (closed or cancelled since): it will not be made. */
+    isRentalClosedForIt?: boolean;
+  },
 ): RenterNextTry {
-  const secondTryOn = secondTryDayOf(retry, clock.today);
+  // Tried again before this email could go (a short setting, or a send that kept failing):
+  // never "we will not try again" of money already on its way (finding C2).
+  if (retry?.kind === "second_try" && retry.state === "made") {
+    const triedAgainOn = retry.endedOn ?? retry.dueOn;
+    return {
+      text: renterNextTryText({ secondTryOn: null, leftOut: [], triedAgainOn }),
+      toldRetryId: null,
+    };
+  }
+  // Never a day for a try the night will not make.
+  const secondTryOn = clock.isRentalClosedForIt ? null : secondTryDayOf(retry, clock.today);
   const isNoticeEnough =
     secondTryOn !== null &&
     isRetryNoticedInTime({
@@ -257,7 +279,32 @@ export function renterNextTryOf(
   if (retry === null || secondTryOn === null || leftOut.length >= charges.length) {
     return { text: renterNextTryText({ secondTryOn: null, leftOut: [] }), toldRetryId: null };
   }
-  return { text: renterNextTryText({ secondTryOn, leftOut }), toldRetryId: retry.id };
+  const { needsNewDirectDebit } = clock;
+  return {
+    text: renterNextTryText({ secondTryOn, leftOut, needsNewDirectDebit }),
+    toldRetryId: retry.id,
+  };
+}
+
+/**
+ * Whether a failed debit's second try was made and is still on its way.
+ * Its Renter is still owed the email about the failure, worded as "we
+ * tried again": a second debit never reaches their bank with no word of
+ * the first (review of step 6c part 1, finding C2).
+ */
+function isSecondTryOnItsWay(
+  retries: RetryFacts,
+  debitFacts: RentalDebitFacts,
+  paymentId: string,
+): boolean {
+  const retry = retries.after.get(paymentId);
+  return (
+    retry?.kind === "second_try" &&
+    retry.state === "made" &&
+    debitFacts.parts.some(
+      (part) => part.paymentId === retry.madePaymentId && part.status === "pending",
+    )
+  );
 }
 
 /** The rental's waiting notices and what decides them, read under its lock. */
@@ -278,6 +325,9 @@ async function readRenterNoticeFacts(
   const due = await rentalPaymentsIn(tx, operatorId, rental);
   const debitFacts = await selectRentalDebitFacts(tx, operatorId, rental.id);
   const mandates = await selectMandates(tx, operatorId, rental.renterId);
+  const retries = retryFactsOf(
+    await selectRetries(tx, operatorId, { paymentIds: failures.map((each) => each.payment.id) }),
+  );
   return {
     now,
     failures: failures.map((notice) => ({
@@ -285,7 +335,8 @@ async function readRenterNoticeFacts(
       isStillOwing:
         notice.payment.purpose === "bond"
           ? due.bond.toCollectCents > 0
-          : hasFailedDebitStillOwing(debitFacts, notice.payment.id),
+          : hasFailedDebitStillOwing(debitFacts, notice.payment.id) ||
+            isSecondTryOnItsWay(retries, debitFacts, notice.payment.id),
     })),
     mandateEnds,
     party,
@@ -357,13 +408,21 @@ async function renterEmailOf(
     await selectRetries(tx, business.operatorId, { paymentIds: debitIds }),
   );
   const nextTries = new Map(
-    debitIds.map((paymentId) => [
-      paymentId,
-      renterNextTryOf(retries.after.get(paymentId) ?? null, charges.get(paymentId) ?? [], {
-        today: business.today,
-        noticeDays: facts.party.oneOffNoticeDays,
-      }),
-    ]),
+    debits.map(({ payment }) => {
+      const retry = retries.after.get(payment.id) ?? null;
+      return [
+        payment.id,
+        renterNextTryOf(retry, charges.get(payment.id) ?? [], {
+          today: business.today,
+          noticeDays: facts.party.oneOffNoticeDays,
+          // The same email says their direct debit ended: the try is made only with a new one.
+          needsNewDirectDebit: hasDirectDebitEnded,
+          isRentalClosedForIt:
+            retry !== null &&
+            !isRentalOpenForRetry({ kind: retry.kind, purpose: payment.purpose }, facts.party),
+        }),
+      ];
+    }),
   );
   const message = await renderPaymentNotPaidEmail({
     to,

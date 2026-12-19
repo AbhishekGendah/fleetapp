@@ -566,7 +566,7 @@ describe("the emails about a payment that was not paid", () => {
           amount: "$80.00",
           forLines: ["Toll", "Cleaning"],
           nextTry:
-            "We will try again on or after Thu 19 Nov 2026, and no later than Thu 26 Nov 2026.",
+            "We will try again on or after Thu 19 Nov 2026, and will not start a new try after Thu 26 Nov 2026.",
         },
       ],
     });
@@ -579,7 +579,7 @@ describe("the emails about a payment that was not paid", () => {
       "A direct debit of $350.00, for: Rent, week from Thu 12 Nov. We will not try this debit again automatically.",
     );
     expect(message.text).toContain(
-      "A direct debit of $80.00, for: Toll; Cleaning. We will try again on or after Thu 19 Nov 2026, and no later than Thu 26 Nov 2026.",
+      "A direct debit of $80.00, for: Toll; Cleaning. We will try again on or after Thu 19 Nov 2026, and will not start a new try after Thu 26 Nov 2026.",
     );
   });
 
