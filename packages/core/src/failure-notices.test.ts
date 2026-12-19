@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { KNOWN_DEBIT_FAILURE_CODES, STRIPE_LIMIT_FAILURE_CODES } from "./debit-failures";
+import type { RetryStanding } from "./debit-retries";
 import {
   debitNextStepText,
   emailedFailureReason,
@@ -112,13 +113,41 @@ describe("a notice that cannot be sent", () => {
 describe("what happens next, for the business", () => {
   const TODAY = "2026-11-16";
 
-  it("names the day of a second try only where one is booked for the Renter's bank not paying", () => {
-    expect(debitNextStepText("refer_to_customer", "2026-11-19", TODAY)).toBe(
+  const failed = (
+    failureCode: string | null,
+    retry: RetryStanding | null = null,
+    wasSecondTry = false,
+  ) => ({ failureCode, retry, wasSecondTry });
+  const BOOKED: RetryStanding = {
+    kind: "second_try",
+    state: "booked",
+    reason: null,
+    dueOn: "2026-11-19",
+    endedOn: null,
+  };
+
+  it("names the day of a second try only where one is booked", () => {
+    expect(debitNextStepText(failed("refer_to_customer", BOOKED), TODAY)).toBe(
       "We'll try again on or after Thu 19 Nov",
     );
-    expect(debitNextStepText("refer_to_customer", null, TODAY)).toBe("No automatic second try");
-    expect(debitNextStepText("charge_exceeds_source_limit", "2026-11-19", TODAY)).toBe(
+    expect(debitNextStepText(failed("refer_to_customer"), TODAY)).toBe("No automatic second try");
+    expect(debitNextStepText(failed("charge_exceeds_source_limit"), TODAY)).toBe(
       "No automatic second try",
+    );
+  });
+
+  it("says what became of a booked try, and that a failed second try is the last", () => {
+    expect(
+      debitNextStepText(
+        failed("refer_to_customer", { ...BOOKED, state: "made", endedOn: "2026-11-19" }),
+        TODAY,
+      ),
+    ).toBe("Tried again on Thu 19 Nov");
+    expect(
+      debitNextStepText(failed("not_sent", { ...BOOKED, kind: "resend", dueOn: TODAY }), TODAY),
+    ).toBe("We'll send it again overnight, on or after Mon 16 Nov");
+    expect(debitNextStepText(failed("refer_to_customer", null, true), TODAY)).toBe(
+      "The second try was not paid either. No more automatic tries",
     );
   });
 
@@ -129,17 +158,15 @@ describe("what happens next, for the business", () => {
       "no_account",
       "invalid_routing_number",
     ]) {
-      expect(debitNextStepText(code, null, TODAY), code).toBe(
+      expect(debitNextStepText(failed(code), TODAY), code).toBe(
         "Ask the Renter for a new direct debit",
       );
     }
   });
 
-  it("promises nothing for our own failures or a reason not known", () => {
+  it("promises nothing where no try is booked: our own failures, or a reason not known", () => {
     for (const code of [...OWN_FAILURE_CODES, "recipient_deceased", "something_new", null]) {
-      expect(debitNextStepText(code, "2026-11-19", TODAY), String(code)).toBe(
-        "No automatic second try",
-      );
+      expect(debitNextStepText(failed(code), TODAY), String(code)).toBe("No automatic second try");
     }
   });
 });
@@ -173,8 +200,6 @@ describe("what the Renter has been told, for the business", () => {
 });
 
 describe("sending a notice", () => {
-  const TODAY = "2026-11-16";
-
   it("leaves a notice a run began sending to that run for ten minutes", () => {
     const minutesAgo = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
     expect(isNoticeBeingSent(null, NOW)).toBe(false);
@@ -192,15 +217,12 @@ describe("sending a notice", () => {
   });
 
   it("tells the Renter whether a debit will be tried again, and nothing when none is listed", () => {
-    expect(renterNextTryText(0, null, TODAY)).toBeNull();
-    expect(renterNextTryText(1, null, TODAY)).toBe(
-      "We will not try this debit again automatically.",
-    );
-    expect(renterNextTryText(2, null, TODAY)).toBe(
-      "We will not try these debits again automatically.",
-    );
-    expect(renterNextTryText(1, "2026-11-19", TODAY)).toBe(
-      "We will try again on or after Thu 19 Nov.",
+    expect(renterNextTryText(0, null)).toBeNull();
+    expect(renterNextTryText(1, null)).toBe("We will not try this debit again automatically.");
+    expect(renterNextTryText(2, null)).toBe("We will not try these debits again automatically.");
+    // The last day too, and the year: the email is the whole notice of the second try.
+    expect(renterNextTryText(1, "2026-11-19")).toBe(
+      "We will try again on or after Thu 19 Nov 2026, and no later than Thu 26 Nov 2026.",
     );
   });
 

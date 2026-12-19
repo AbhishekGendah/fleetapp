@@ -423,7 +423,8 @@ describe("telling people of a payment not paid", () => {
       expect(toBusiness!.text).toContain("Direct debit of $350.00 not paid");
       expect(toBusiness!.text).toContain("Riley Renter");
       expect(toBusiness!.text).toContain("The Renter's bank did not pay it");
-      expect(toBusiness!.text).toContain("No automatic second try");
+      // The bank gave no reason, so one second try is booked (step 6c) and its day is told.
+      expect(toBusiness!.text).toContain("We'll try again on or after ");
       expect(toBusiness!.text).toContain("An email was sent to the Renter on");
       expect(toBusiness!.text).toContain(`${PAYMENTS_APP_URL}/rentals/${rentalId}?tab=money`);
 

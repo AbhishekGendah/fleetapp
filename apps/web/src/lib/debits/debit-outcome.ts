@@ -23,6 +23,7 @@ import { lockPaymentRental } from "../bonds/bond-records";
 import { addFailureNotices } from "../notices/failure-notice-records";
 import { businessDayOf } from "../payments/business-day";
 import type { DebitRead } from "../payments/payments-provider";
+import { updateRetriesOf } from "./debit-retry-records";
 import { addStripeLineOnce } from "./stripe-ledger-lines";
 import { IS_DEBIT } from "./debit-queries";
 
@@ -328,6 +329,9 @@ async function saveReadChanges(
   if (statusChange.status === "failed") {
     await addFailureNotices(tx, operatorId, debit, statusChange.failureCode, now);
   }
+  // Whatever it became: a failure that allows a try has it booked, and one booked that no
+  // longer fits (a debit "not sent" that Stripe had after all) is stopped.
+  await updateRetriesOf(tx, operatorId, debit, now);
 }
 
 /**
@@ -468,6 +472,7 @@ async function markDebitFailed(
   if (failureCode !== DEBIT_NOT_SENT_CODE || isFinal) {
     await addFailureNotices(tx, operatorId, { id: debitId, rentalId }, failureCode, now);
   }
+  await updateRetriesOf(tx, operatorId, { id: debitId, rentalId }, now);
 }
 
 /**
@@ -550,6 +555,8 @@ export async function markNotSentFinal(
     valuesAfter: { failureCode: DEBIT_NOT_SENT_CODE, isNotSentFinal: true },
   });
   await addFailureNotices(tx, operatorId, debit, DEBIT_NOT_SENT_CODE, now);
+  // Final now: only from here may it be sent again.
+  await updateRetriesOf(tx, operatorId, debit, now);
   return true;
 }
 

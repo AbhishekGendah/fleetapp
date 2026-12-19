@@ -143,7 +143,16 @@ describe("Needs attention: failed debits and ended direct debits", () => {
       const found = await overdueOf(owner);
 
       expect(found.items.map((rental) => [rental.rentalId, rental.failedDebit])).toEqual([
-        [rentalId, { failureCode: ACCOUNT_CLOSED_CODE, failureSource: "bank" }],
+        [
+          rentalId,
+          // The account is closed: no second try is booked after it.
+          {
+            failureCode: ACCOUNT_CLOSED_CODE,
+            failureSource: "bank",
+            retry: null,
+            wasSecondTry: false,
+          },
+        ],
       ]);
       expect(found.overLimit).toBeNull();
     });

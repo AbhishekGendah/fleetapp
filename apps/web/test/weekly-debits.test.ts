@@ -149,6 +149,13 @@ describe("weekly debits", () => {
     return all[0]!;
   }
 
+  /** The rental's one first try, whatever was sent again or tried again after it (step 6c). */
+  async function firstTry(rentalId: string) {
+    const firsts = (await debitsOf(rentalId)).filter((debit) => debit.attempt === 1);
+    expect(firsts).toHaveLength(1);
+    return firsts[0]!;
+  }
+
   async function ledgerOf(rentalId: string) {
     return loadRentalLedger(web.db, actor.operatorId, rentalId);
   }
@@ -501,7 +508,7 @@ describe("weekly debits", () => {
       expect(recovered.stripePaymentIntentId).toBe(madeFor(reserved.id)[0]!.read.paymentIntentId);
     });
 
-    it("after 23 hours finds the debit Stripe made by our ID, or marks it not sent and never sends it", async () => {
+    it("after 23 hours finds the debit Stripe made by our ID, or marks it not sent and sends it again once, as a new debit", async () => {
       const found = await rentalOut();
       const now = new Date();
       stripe.loseNextDebitAnswers(1);
@@ -517,13 +524,21 @@ describe("weekly debits", () => {
       await runAt(now);
       const unsent = await onlyDebit(never.rentalId);
       await runAt(new Date(now.getTime() + 24 * HOUR_MS));
-      expect(await onlyDebit(never.rentalId)).toMatchObject({
+      expect(await firstTry(never.rentalId)).toMatchObject({
         status: "failed",
         failureCode: "not_sent",
       });
+      // Final now, so it is sent again that night (step 6c): a debit of its own, never the old one.
+      const again = (await debitsOf(never.rentalId)).find((debit) => debit.attempt === 2);
+      expect(again).toMatchObject({
+        status: "pending",
+        amountCents: unsent.amountCents,
+        periodStartsAt: unsent.periodStartsAt,
+      });
       await runAt(new Date(now.getTime() + 25 * HOUR_MS));
       expect(madeFor(unsent.id)).toEqual([]);
-      expect(await debitsOf(never.rentalId)).toHaveLength(1);
+      expect(madeFor(again!.id)).toHaveLength(1);
+      expect(await debitsOf(never.rentalId)).toHaveLength(2);
     });
 
     /** What Stripe would have been asked for this debit, made at the stand-in only now. */
@@ -564,12 +579,12 @@ describe("weekly debits", () => {
       stripe.failNextDebitRequests(1);
       await runAt(now);
       await runAt(new Date(now.getTime() + 24 * HOUR_MS));
-      const unsent = await onlyDebit(rentalId);
+      const unsent = await firstTry(rentalId);
       expect(unsent).toMatchObject({ status: "failed", failureCode: "not_sent" });
       const paymentIntentId = await makeAtStripeLate(unsent.id);
 
       expect(await deliver(stripe.settleDebit(paymentIntentId, true))).toBe("handled");
-      expect(await onlyDebit(rentalId)).toMatchObject({
+      expect(await firstTry(rentalId)).toMatchObject({
         status: "succeeded",
         failureCode: null,
         stripePaymentIntentId: paymentIntentId,
@@ -585,7 +600,7 @@ describe("weekly debits", () => {
       stripe.failNextDebitRequests(1);
       await runAt(now);
       await runAt(new Date(now.getTime() + 24 * HOUR_MS));
-      const unsent = await onlyDebit(rentalId);
+      const unsent = await firstTry(rentalId);
       expect(unsent).toMatchObject({ status: "failed", failureCode: "not_sent" });
 
       expect(

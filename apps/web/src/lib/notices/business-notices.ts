@@ -24,6 +24,12 @@ import {
   type PaymentProblem,
 } from "@fleetapp/email";
 
+import {
+  nextStepFactsOf,
+  retryFactsOf,
+  type RetryFacts,
+  selectRetries,
+} from "../debits/debit-retry-records";
 import { ATTENTION_PATH, rentalMoneyPath } from "../paths";
 import { selectMandates } from "../payments/renter-payment-records";
 import type { NoticeBusiness, NoticeDependencies, NoticeSendCount } from "./notice-business";
@@ -106,6 +112,8 @@ interface ProblemSources {
   appUrl: string;
   parties: Map<string, NoticeParty>;
   forLines: Map<string, string[]>;
+  /** The second tries and re-sends booked after the failed debits listed. */
+  retries: RetryFacts;
   failureStandings: Awaited<ReturnType<typeof selectRenterStandings>>;
   mandateStandings: Awaited<ReturnType<typeof selectRenterStandings>>;
 }
@@ -144,7 +152,12 @@ function problemOf(notice: BusinessNotice, sources: ProblemSources): PaymentProb
     amount: formatCents(payment.amountCents),
     forLines: sources.forLines.get(payment.id) ?? [],
     reason: emailedFailureReason(payment, payment.failureSource),
-    nextStep: isBond ? bondNextStepOf(isToCheck) : debitNextStepOf(payment, business.today),
+    nextStep: isBond
+      ? bondNextStepOf(isToCheck)
+      : debitNextStepText(
+          { failureCode: payment.failureCode, ...nextStepFactsOf(sources.retries, payment.id) },
+          business.today,
+        ),
     renterTold: renterToldText(sources.failureStandings.get(payment.id) ?? null, clock),
   };
 }
@@ -152,11 +165,6 @@ function problemOf(notice: BusinessNotice, sources: ProblemSources): PaymentProb
 /** A bond payment that may have been paid after all says nothing of paying again: its reason says to check. */
 function bondNextStepOf(isToCheck: boolean): string | null {
   return isToCheck ? null : BOND_NEXT_STEP_TEXT;
-}
-
-// The second try (step 6c) will give its day here; until then there is none.
-function debitNextStepOf(payment: { failureCode: string | null }, today: string): string {
-  return debitNextStepText(payment.failureCode, null, today);
 }
 
 async function problemSourcesOf(
@@ -179,6 +187,7 @@ async function problemSourcesOf(
       ...new Set(listed.map((notice) => notice.rentalId)),
     ]),
     forLines: await selectDebitForLines(tx, operatorId, paymentIds),
+    retries: retryFactsOf(await selectRetries(tx, operatorId, { paymentIds })),
     failureStandings: await selectRenterStandings(tx, operatorId, "failure", paymentIds),
     mandateStandings: await selectRenterStandings(tx, operatorId, "mandate_end", mandateIds),
   };

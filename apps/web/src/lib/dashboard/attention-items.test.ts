@@ -62,6 +62,9 @@ function car(id: string, changes: Partial<CarPaperworkDue>): CarPaperworkDue {
   };
 }
 
+/** A failed debit with no second try or re-send booked after it, and not itself a second try. */
+const NO_TRY_BOOKED = { retry: null, wasSecondTry: false } as const;
+
 function overdueRental(id: string, overdue: OverdueRental["overdue"]): OverdueRental {
   return {
     rentalId: id,
@@ -171,7 +174,11 @@ describe("the Needs attention list", () => {
           items: [
             {
               ...overdue,
-              failedDebit: { failureCode: "account_closed", failureSource: "bank" },
+              failedDebit: {
+                ...NO_TRY_BOOKED,
+                failureCode: "account_closed",
+                failureSource: "bank",
+              },
             },
           ],
         },
@@ -182,10 +189,45 @@ describe("the Needs attention list", () => {
     expect(item?.more).toEqual([
       "9 days late",
       debitFailureText("account_closed", "bank"),
-      debitNextStepText("account_closed", null, TODAY),
+      debitNextStepText({ ...NO_TRY_BOOKED, failureCode: "account_closed" }, TODAY),
       { text: "REGOo1", href: "/cars/car-o1" },
     ]);
     expect(item?.more).toContain(NEW_DIRECT_DEBIT_TEXT);
+  });
+
+  it("gives the day of a second try booked for the overdue money", () => {
+    const overdue = overdueRental("o1", {
+      overdueCents: 350_00,
+      daysLate: 2,
+      oldestDueOn: "2026-11-02",
+    });
+    const retry = {
+      kind: "second_try",
+      state: "booked",
+      reason: null,
+      dueOn: "2026-11-09",
+      endedOn: null,
+    } as const;
+    const [item] = attentionList(
+      input({
+        overduePayments: {
+          total: 1,
+          items: [
+            {
+              ...overdue,
+              failedDebit: {
+                failureCode: "refer_to_customer",
+                failureSource: "bank",
+                retry,
+                wasSecondTry: false,
+              },
+            },
+          ],
+        },
+      }),
+      TIME_ZONE,
+    ).items;
+    expect(item?.more).toContain("We'll try again on or after Mon 9 Nov");
   });
 
   it("shows one line for debits refused over the Stripe limit, opening payment settings", () => {
@@ -258,7 +300,9 @@ describe("the Needs attention list", () => {
         input({
           overduePayments: {
             total: 1,
-            items: [{ ...overdue, failedDebit: { failureCode, failureSource: "bank" } }],
+            items: [
+              { ...overdue, failedDebit: { ...NO_TRY_BOOKED, failureCode, failureSource: "bank" } },
+            ],
           },
           directDebitsEnded: { total: 2, items: [endedOf("o1"), endedOf("e2")] },
         }),

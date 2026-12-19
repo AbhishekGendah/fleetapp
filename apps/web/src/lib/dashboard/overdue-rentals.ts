@@ -4,12 +4,14 @@ import {
   overdueOf,
   type DebitFailureSource,
   type Overdue,
+  type RetryStanding,
 } from "@fleetapp/core";
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
 import { debitItems, payments, rentals, renters, vehicles } from "@fleetapp/db/schema";
 import { withTenant } from "@fleetapp/db/tenant-context";
 import { and, desc, eq, inArray } from "drizzle-orm";
 
+import { nextStepFactsOf, retryFactsOf, selectRetries } from "../debits/debit-retry-records";
 import { selectRentalStandings } from "../debits/debit-standing";
 import { CAR_OF_RENTAL, RENTER_OF_RENTAL } from "../rentals/rental-queries";
 import type { FewOfMany } from "./fleet-overview";
@@ -26,10 +28,16 @@ export interface OverdueRental {
   failedDebit: FailedDebitReason | null;
 }
 
-/** A failed debit's reason as recorded: Stripe's code and how the failure arrived. */
+/**
+ * A failed debit's reason as recorded (Stripe's code and how the failure
+ * arrived), and what the app does next about it: the try booked after it,
+ * if any, and whether it was itself a second try.
+ */
 export interface FailedDebitReason {
   failureCode: string | null;
   failureSource: DebitFailureSource | null;
+  retry: RetryStanding | null;
+  wasSecondTry: boolean;
 }
 
 /**
@@ -45,7 +53,7 @@ export interface OverLimitRefusals {
 export type OverdueRentals = FewOfMany<OverdueRental> & { overLimit: OverLimitRefusals | null };
 
 /** A failed debit of a late charge, newest first when read. */
-interface FailedDebitOfCharge extends FailedDebitReason {
+interface FailedDebitOfCharge extends Pick<FailedDebitReason, "failureCode" | "failureSource"> {
   rentalId: string;
   paymentId: string;
   failedAt: Date;
@@ -171,12 +179,22 @@ export async function loadOverdueRentals(
         ),
       );
     const detailsById = new Map(details.map((row) => [row.rentalId, row]));
+    // Newest first, so the first of a rental's is its latest failure.
+    const latestOf = (rentalId: string) => failed.find((debit) => debit.rentalId === rentalId);
+    const retries = retryFactsOf(
+      await selectRetries(tx, operatorId, {
+        paymentIds: shown.flatMap(({ rentalId }) => latestOf(rentalId)?.paymentId ?? []),
+      }),
+    );
     const items = shown.flatMap(({ rentalId, overdue }) => {
       const rental = detailsById.get(rentalId);
-      // Newest first, so the first of the rental's is its latest failure.
-      const latest = failed.find((debit) => debit.rentalId === rentalId);
+      const latest = latestOf(rentalId);
       const failedDebit = latest
-        ? { failureCode: latest.failureCode, failureSource: latest.failureSource }
+        ? {
+            failureCode: latest.failureCode,
+            failureSource: latest.failureSource,
+            ...nextStepFactsOf(retries, latest.paymentId),
+          }
         : null;
       return rental ? [{ ...rental, overdue, failedDebit }] : [];
     });

@@ -320,7 +320,7 @@ async function renterEmailOf(
       forLines: forLines.get(notice.payment.id) ?? [],
     })),
     // The second try (step 6c) will give its day here; until then there is none.
-    nextTryLine: renterNextTryText(debits.length, null, business.today),
+    nextTryLine: renterNextTryText(debits.length, null),
     hasDirectDebitEnded,
     link: link
       ? {

@@ -504,7 +504,8 @@ describe("what is kept about a debit's outcome", () => {
       const finalAt = new Date(now.getTime() + 24 * HOUR_MS);
       await runAt(finalAt);
 
-      const unsent = await onlyDebit(rentalId);
+      // Final at once, so it was also sent again that night (step 6c): the first try is read here.
+      const unsent = (await debitsOf(rentalId)).find((debit) => debit.attempt === 1)!;
       expect(unsent).toMatchObject({
         status: "failed",
         failureCode: "not_sent",

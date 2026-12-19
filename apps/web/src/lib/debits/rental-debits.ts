@@ -5,6 +5,7 @@ import {
   todayInTimeZone,
   type DebitCollectionPlan,
   type DebitLeftOutReason,
+  type DebitRetryKind,
   type RentalStatus,
 } from "@fleetapp/core";
 import type { AnyDatabase, AnyTransaction } from "@fleetapp/db/client";
@@ -22,6 +23,13 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { collectionChoicesFor, isStripeReadyFor } from "./debit-plans";
 import { loadRentalDebits, type RentalDebitRow } from "./debit-queries";
+import {
+  type DebitRetryRow,
+  nextStepFactsOf,
+  retryFactsOf,
+  selectPartsLeftByRetries,
+  selectRetries,
+} from "./debit-retry-records";
 import type { ClearedDebit } from "./last-cleared-text";
 import {
   currentNoticeOf,
@@ -149,9 +157,24 @@ function noticeClockOf(
   };
 }
 
+/**
+ * A debit on a rental with what the app booked after it or made it as
+ * (docs/plans/phase-4-slice-6c.md): a second try or a re-send.
+ */
+export interface RentalDebit extends RentalDebitRow {
+  /** The try booked after it failed, if one was. */
+  retry: DebitRetryRow | null;
+  /** It was itself a second try: there is never a third. */
+  wasSecondTry: boolean;
+  /** The kind of try it was made as; none for a first try. */
+  madeAs: DebitRetryKind | null;
+  /** The lines of its parts that its try, once made, did not carry. */
+  leftLineIds: readonly string[];
+}
+
 /** What the rental's page shows about its debits (docs/plans/phase-4-slice-5.md, Screens). */
 export interface RentalDebitState {
-  debits: RentalDebitRow[];
+  debits: RentalDebit[];
   /** Parts never debited because nothing was left to take for them, newest first. */
   leftOut: LeftOutPartRow[];
   /** The ways a new one-off charge can be collected; none without a working direct debit. */
@@ -191,9 +214,11 @@ export async function loadRentalDebitState(
   clock: { now: Date; timeZone: string },
 ): Promise<RentalDebitState> {
   const isStripeReady = await isStripeReadyFor(database, operatorId);
-  const [debits, inTenant] = await Promise.all([
+  const [debitRows, inTenant] = await Promise.all([
     loadRentalDebits(database, operatorId, rental.id),
     withTenant(database, operatorId, async (tx) => ({
+      retries: retryFactsOf(await selectRetries(tx, operatorId, { rentalIds: [rental.id] })),
+      partsLeft: await selectPartsLeftByRetries(tx, operatorId, rental.id),
       choices: await collectionChoicesFor(tx, operatorId, rental, isStripeReady),
       leftOut: await loadLeftOutParts(tx, operatorId, rental.id),
       paused: await tx
@@ -224,6 +249,12 @@ export async function loadRentalDebitState(
         .where(and(eq(debitPlans.operatorId, operatorId), eq(debitPlans.rentalId, rental.id))),
     })),
   ]);
+  const debits = debitRows.map((debit): RentalDebit => ({
+    ...debit,
+    ...nextStepFactsOf(inTenant.retries, debit.id),
+    madeAs: inTenant.retries.madeAs.get(debit.id) ?? null,
+    leftLineIds: inTenant.partsLeft.get(debit.id) ?? [],
+  }));
   const pendingDebits = debits.filter((debit) => debit.status === "pending");
   const oldestPending = pendingDebits.at(-1);
   return {

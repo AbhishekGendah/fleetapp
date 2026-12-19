@@ -231,8 +231,7 @@ function overduePaymentItem(rental: OverdueRental, clock: Clock): AttentionItem 
       ...(failed
         ? [
             debitFailureText(failed.failureCode, failed.failureSource),
-            // The second try (step 6c) will give its day here; until then there is none.
-            debitNextStepText(failed.failureCode, null, clock.today),
+            debitNextStepText(failed, clock.today),
           ]
         : []),
       carLink(rental),

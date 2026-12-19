@@ -6,6 +6,12 @@ import {
   paymentFailureText,
   type DebitFailureSource,
 } from "./debit-failures";
+import {
+  retryLastDay,
+  retryNextStepText,
+  SECOND_TRY_FAILED_TEXT,
+  type RetryStanding,
+} from "./debit-retries";
 import type { PaymentPurpose } from "./direct-debits";
 import { utcToLocalDateTime } from "./local-date-time";
 import { weekdayIn } from "./rentals";
@@ -234,43 +240,45 @@ export function emailedFailureReason(
 }
 const NO_SECOND_TRY_TEXT = "No automatic second try";
 
+/** A failed debit as its next step is worded from. */
+export interface FailedDebitNextStep {
+  failureCode: string | null;
+  /** The try the app booked after it (a second try, or a re-send), if any. */
+  retry: RetryStanding | null;
+  /** It was itself a second try: there is never a third. */
+  wasSecondTry: boolean;
+}
+
 /**
  * What happens next after a failed debit, for the business. The direct
- * debit ended, or its bank details are wrong: only a new one helps. The
- * Renter's bank did not pay and a second try is booked: its day ("on or
- * after", because Stripe sends it on the next banking day). Otherwise the
- * app tries nothing more by itself.
+ * debit ended, or its bank details are wrong: only a new one helps. A try
+ * was booked after it: its day, or what became of it (`retryNextStepText`).
+ * Otherwise the app tries nothing more by itself.
  */
-export function debitNextStepText(
-  failureCode: string | null,
-  secondTryOn: string | null,
-  today: string,
-): string {
-  const group = debitFailureGroup(failureCode);
+export function debitNextStepText(failed: FailedDebitNextStep, today: string): string {
+  const group = debitFailureGroup(failed.failureCode);
   if (group === "direct_debit_ended" || group === "bank_details") {
     return NEW_DIRECT_DEBIT_TEXT;
   }
-  if (group === "renter_bank" && secondTryOn !== null) {
-    return `We'll try again on or after ${formatShortCalendarDate(secondTryOn, today)}`;
+  if (failed.retry) {
+    return retryNextStepText(failed.retry, today);
   }
-  return NO_SECOND_TRY_TEXT;
+  return failed.wasSecondTry ? SECOND_TRY_FAILED_TEXT : NO_SECOND_TRY_TEXT;
 }
 
 /**
  * Whether a failed debit will be tried again, for the Renter it was taken
- * from: the day of the second try ("on or after"), or that there will be
- * none. Never a reason, a total or a fee.
+ * from: the day of the second try ("on or after") with its last day, so
+ * the email is a whole notice of it, or that there will be none. Never a
+ * reason, a total or a fee. The year is always given: it may be read later.
  */
-export function renterNextTryText(
-  debitCount: number,
-  secondTryOn: string | null,
-  today: string,
-): string | null {
+export function renterNextTryText(debitCount: number, secondTryOn: string | null): string | null {
   if (debitCount === 0) {
     return null;
   }
   if (secondTryOn !== null) {
-    return `We will try again on or after ${formatShortCalendarDate(secondTryOn, today)}.`;
+    const day = (isoDate: string): string => formatShortCalendarDate(isoDate, "");
+    return `We will try again on or after ${day(secondTryOn)}, and no later than ${day(retryLastDay(secondTryOn))}.`;
   }
   return debitCount === 1
     ? "We will not try this debit again automatically."

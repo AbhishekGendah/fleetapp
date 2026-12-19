@@ -10,6 +10,7 @@ import {
   formatDateTimeInTimeZone,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
+  retryLeftOutText,
   STRIPE_DISCONNECTED_CODE,
   BOND_PAYMENT_DISCONNECTED_TEXT,
   NEW_DIRECT_DEBIT_TEXT,
@@ -33,12 +34,12 @@ import { CorrectionForm } from "../../../components/money-forms";
 import { RenterLinkStatus } from "../../../components/renter-link-status";
 import { appDb } from "../../../lib/app-db";
 import { BOND_OPEN_STATUSES } from "../../../lib/bonds/bond-account";
-import type { RentalDebitRow } from "../../../lib/debits/debit-queries";
 import {
   isWaitingForDebit,
   loadRentalDebitState,
   type ChargePlanRow,
   type LeftOutPartRow,
+  type RentalDebit,
   type RentalDebitState,
 } from "../../../lib/debits/rental-debits";
 import { loadRenterTold, type RenterTold } from "../../../lib/notices/renter-told";
@@ -254,15 +255,31 @@ function LeftOutPart({ part, timeZone }: { part: LeftOutPartRow; timeZone: strin
   );
 }
 
+/**
+ * The charges a failed debit's try was made without that are still owing
+ * (no notice in time, or held back that night): nothing collects them by
+ * itself, so the business is told to. Nothing otherwise.
+ */
+function leftOutOfRetryText(debit: RentalDebit, choices: RecordChoices): string | null {
+  if (!debit.retry || debit.leftLineIds.length === 0) {
+    return null;
+  }
+  const stillOwing = choices.owingChoices
+    .filter((choice) => debit.leftLineIds.includes(choice.lineId))
+    .map((choice) => `${choice.title} (${formatCents(choice.owingCents)} owing)`);
+  return retryLeftOutText(debit.retry.kind, stillOwing);
+}
+
 /** A debit asked of the Renter's bank. One that failed says why, what happens next and whether the Renter was told. */
 function DebitRecord(props: {
-  debit: RentalDebitRow;
+  debit: RentalDebit;
   told: RenterTold;
   clock: ToldClock;
   recording: RecordingDetails;
 }) {
   const { debit, told, clock, recording } = props;
   const { timeZone } = clock;
+  const leftOut = leftOutOfRetryText(debit, recording.choices);
   return (
     <RecordItem
       title={debitListTitle(debit, timeZone)}
@@ -275,8 +292,8 @@ function DebitRecord(props: {
           {debit.status === "failed" ? (
             <>
               <span>{debitFailureText(debit.failureCode, debit.failureSource)}</span>
-              {/* The second try (step 6c) will give its day here; until then there is none. */}
-              <span>{debitNextStepText(debit.failureCode, null, clock.today)}</span>
+              <span>{debitNextStepText(debit, clock.today)}</span>
+              {leftOut ? <span>{leftOut}</span> : null}
               <span>{renterToldText(told.byPayment.get(debit.id) ?? null, clock)}</span>
               <StandingLines payment={debit} choices={recording.choices} timeZone={timeZone} />
             </>

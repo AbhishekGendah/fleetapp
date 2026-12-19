@@ -7,6 +7,7 @@ import {
   type debitWorkLeft,
   describeErrorForLog,
   isRentalOpenForDebit,
+  isRentalOpenForRetry,
   OWN_DEBIT_RENTAL_STATUSES,
   todayInTimeZone,
 } from "@fleetapp/core";
@@ -14,6 +15,7 @@ import {
   debitItems,
   debitNotices,
   debitPlans,
+  debitRetries,
   ledgerLines,
   operators,
   paymentMandates,
@@ -48,8 +50,10 @@ import {
 } from "./debit-outcome";
 import { stripeOutcomeTimeOf } from "./debit-outcome-time";
 import { canMakeNewDebits, IS_DEBIT, stripeCustomerOf } from "./debit-queries";
+import { businessDayOf } from "../payments/business-day";
 import { closeDisconnectedPayments } from "../payments/disconnected-payments";
 import { reserveNoticedOwnDebits, reserveWeeklyDebit, type ReservedDebit } from "./debit-reserve";
+import { type DueRetry, selectRetriesDue, settleRetry } from "./debit-retries";
 import { debitRoomOf } from "./debit-room";
 import { sendReservedDebit } from "./debit-send";
 
@@ -204,11 +208,20 @@ async function reservedDebitFacts(tx: AnyTransaction, operatorId: string, paymen
       mandateStatus: paymentMandates.status,
       mandateDetachedAt: paymentMandates.detachedAt,
       customerId: renterStripeCustomers.stripeCustomerId,
+      // The booked try this debit was made from, if it is a second try or a re-send.
+      retryKind: debitRetries.kind,
     })
     .from(payments)
     .innerJoin(
       rentals,
       and(eq(rentals.id, payments.rentalId), eq(rentals.operatorId, payments.operatorId)),
+    )
+    .leftJoin(
+      debitRetries,
+      and(
+        eq(debitRetries.madePaymentId, payments.id),
+        eq(debitRetries.operatorId, payments.operatorId),
+      ),
     )
     .innerJoin(
       paymentMandates,
@@ -271,10 +284,18 @@ async function canStillBeMade(
     if (!facts || facts.pausedAt !== null || facts.customerId === null) {
       return true;
     }
-    const isRentalOpen = isRentalOpenForDebit(
-      facts.purpose === "scheduled_debit" ? "scheduled_debit" : "one_off_debit",
-      { status: facts.rentalStatus, rentModel: facts.rentModel, isLongTerm: facts.isLongTerm },
-    );
+    const rental = {
+      status: facts.rentalStatus,
+      rentModel: facts.rentModel,
+      isLongTerm: facts.isLongTerm,
+    };
+    // A second try is still made once the car is back, so it is still asked for again then.
+    const isRentalOpen = facts.retryKind
+      ? isRentalOpenForRetry({ kind: facts.retryKind, purpose: facts.purpose }, rental)
+      : isRentalOpenForDebit(
+          facts.purpose === "scheduled_debit" ? "scheduled_debit" : "one_off_debit",
+          rental,
+        );
     const isMandateWorking = facts.mandateStatus === "active" && facts.mandateDetachedAt === null;
     return !isRentalOpen || !isMandateWorking || !(await isStillOwing(tx, operatorId, debit));
   });
@@ -472,6 +493,21 @@ async function rentalsToDebit(
 }
 
 /**
+ * A reserved debit sent to Stripe; one that cannot be sent because the
+ * business's Stripe account was disconnected a moment ago is marked "not
+ * sent" (`markUnsentOnDisconnect`).
+ */
+async function sendOrMarkUnsent(
+  deps: PaymentDependencies,
+  operatorId: string,
+  debit: ReservedDebit,
+): Promise<void> {
+  if ((await sendReservedDebit(deps, operatorId, debit)) === "not_sendable") {
+    await markUnsentOnDisconnect(deps, operatorId, debit);
+  }
+}
+
+/**
  * One rental's debits for the night, reserved in its own short transaction
  * with the rental locked first (then sent, each after it): the week's
  * debit, and each "Debit on [date]" charge whose day has come.
@@ -509,9 +545,7 @@ async function debitRental(
     deps.reportDebitProblem?.({ kind: "one_off_refused", operatorId, id: rentalId });
   }
   for (const debit of reserved) {
-    if ((await sendReservedDebit(deps, operatorId, debit)) === "not_sendable") {
-      await markUnsentOnDisconnect(deps, operatorId, debit);
-    }
+    await sendOrMarkUnsent(deps, operatorId, debit);
   }
   return reserved.length;
 }
@@ -545,10 +579,62 @@ async function markUnsentOnDisconnect(
 /** What a business's new debits for the night came to. */
 interface NewDebits {
   asked: number;
-  /** Rentals whose debits failed. */
+  /** Rentals (or booked tries) whose debits failed. */
   failed: number;
   /** The run's time ran out before every rental was looked at. */
   isCutShort: boolean;
+}
+
+/** The business's booked tries whose day has come, with its own day now. */
+async function retriesDue(
+  deps: PaymentDependencies,
+  operatorId: string,
+): Promise<{ today: string; due: DueRetry[] }> {
+  return withTenant(deps.database, operatorId, async (tx) => {
+    const today = await businessDayOf(tx, operatorId, deps.now());
+    return { today, due: await selectRetriesDue(tx, operatorId, today) };
+  });
+}
+
+/**
+ * The second tries and re-sends booked after failed debits whose day has
+ * come (docs/plans/phase-4-slice-6c.md), before the night's ordinary
+ * debits: each in its own short transaction with its rental locked, then
+ * sent. One that cannot be made tonight waits or is ended there
+ * (`settleRetry`); a business that cannot debit at all is still looked at,
+ * so a try whose days have passed is recorded as lapsed. One failure never
+ * stops the rest, and the run's clock is checked before each.
+ */
+async function settleRetries(
+  deps: PaymentDependencies,
+  operatorId: string,
+  isOutOfTime: () => boolean,
+): Promise<NewDebits> {
+  const tonight: NewDebits = { asked: 0, failed: 0, isCutShort: false };
+  const { today, due } = await retriesDue(deps, operatorId);
+  for (const retry of due) {
+    if (isOutOfTime()) {
+      return { ...tonight, isCutShort: true };
+    }
+    try {
+      const canBusinessDebit = await canDebitNow(deps, operatorId);
+      const reserved = await withTenant(deps.database, operatorId, (tx) =>
+        settleRetry(tx, operatorId, retry, { now: deps.now(), today, canBusinessDebit }),
+      );
+      if (reserved) {
+        tonight.asked += 1;
+        await sendOrMarkUnsent(deps, operatorId, reserved);
+      }
+    } catch (error) {
+      tonight.failed += 1;
+      console.error("One booked try could not be looked at", {
+        operatorId,
+        retryId: retry.id,
+        ...describeErrorForLog(error),
+      });
+    }
+  }
+  return tonight;
 }
 
 /**
@@ -615,12 +701,14 @@ const NO_NEW_DEBITS: NewDebits = { asked: 0, failed: 0, isCutShort: false };
 
 /**
  * One business's debits for the night (docs/plans/phase-4-slice-5.md):
- * what earlier runs left finished first, then each rental's debits (none
- * while the business is suspended or its Stripe account not ready). Safe
- * to run again: nothing is debited twice (rule 20). Gives back the debits
- * asked for, and whether the run's time ran out before the business was
- * finished; throws once all is tried if anything could not be finished, so
- * the run reports the business.
+ * what earlier runs left finished first, then the second tries and
+ * re-sends whose day has come, then each rental's debits (none while the
+ * business is suspended or its Stripe account not ready; a booked try is
+ * still looked at then, to wait or lapse). Safe to run again: nothing is
+ * debited twice (rule 20). Gives back the debits asked for, and whether
+ * the run's time ran out before the business was finished; throws once all
+ * is tried if anything could not be finished, so the run reports the
+ * business.
  */
 export async function debitsForOperator(
   deps: PaymentDependencies,
@@ -628,20 +716,24 @@ export async function debitsForOperator(
   isOutOfTime: () => boolean = NEVER_OUT_OF_TIME,
 ): Promise<{ done: number; isCutShort: boolean }> {
   const earlier = await earlierDebitsFinished(deps, operatorId, isOutOfTime);
-  if (!earlier) {
-    return { done: 0, isCutShort: false };
-  }
-  const today = earlier.isCutShort ? null : await debitDayNow(deps, operatorId);
+  const isEarlierCutShort = earlier?.isCutShort ?? false;
+  const retries = isEarlierCutShort
+    ? NO_NEW_DEBITS
+    : await settleRetries(deps, operatorId, isOutOfTime);
+  const today =
+    !earlier || isEarlierCutShort || retries.isCutShort
+      ? null
+      : await debitDayNow(deps, operatorId);
   const tonight = today ? await debitRentals(deps, operatorId, today, isOutOfTime) : NO_NEW_DEBITS;
-  const failed = earlier.failed + tonight.failed;
-  const isCutShort = earlier.isCutShort || tonight.isCutShort;
+  const failed = (earlier?.failed ?? 0) + retries.failed + tonight.failed;
+  const isCutShort = isEarlierCutShort || retries.isCutShort || tonight.isCutShort;
   if (failed > 0) {
     throw new OperatorWorkFailed(
-      `${failed} rentals or earlier debits could not be finished`,
+      `${failed} rentals, booked tries or earlier debits could not be finished`,
       isCutShort,
     );
   }
-  return { done: tonight.asked, isCutShort };
+  return { done: retries.asked + tonight.asked, isCutShort };
 }
 
 const DEBITS_DUE = sql`SELECT operator_id FROM app.operators_with_debits_due() AS operator_id`;

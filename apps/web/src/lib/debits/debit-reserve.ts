@@ -89,7 +89,7 @@ function oneOffPartsDue(
 }
 
 /** The Renter's working direct debit, only if they are a customer on the business's Stripe account too. */
-async function debitableMandateOf(
+export async function debitableMandateOf(
   tx: AnyTransaction,
   operatorId: string,
   renterId: string,
@@ -119,7 +119,7 @@ export interface ReservedDebit {
 }
 
 /** What a debit is asked with, apart from its amount: the total of its parts. */
-type DebitDetails = Omit<
+export type DebitDetails = Omit<
   typeof payments.$inferInsert,
   "operatorId" | "method" | "status" | "amountCents"
 >;
@@ -194,10 +194,11 @@ async function reserveParts(
 
 /**
  * The debit's own row, logged; none when the one-per-week rule refuses it.
- * That rule is named, so only "this week's first try is already there" is
- * quiet: a clash with any other rule is an error, never silence.
+ * That rule is named, so only "this week's try of that number is already
+ * there" is quiet: a clash with any other rule is an error, never silence.
+ * A first try unless the debit says which try of its week it is.
  */
-async function insertDebit(
+export async function insertDebit(
   tx: AnyTransaction,
   operatorId: string,
   debit: DebitDetails & { amountCents: number },
@@ -209,7 +210,7 @@ async function insertDebit(
       operatorId,
       method: "becs_debit",
       status: "pending",
-      attempt: FIRST_TRY_NUMBER,
+      attempt: debit.attempt ?? FIRST_TRY_NUMBER,
     })
     .onConflictDoNothing({
       target: [payments.operatorId, payments.rentalId, payments.periodStartsAt, payments.attempt],
