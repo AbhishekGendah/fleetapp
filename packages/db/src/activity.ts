@@ -84,6 +84,7 @@ const ACTIVITY_ENTITY_LABELS = {
   [ACTIVITY_ENTITY_TYPES.stripeCustomer]: "Renter at Stripe",
   [ACTIVITY_ENTITY_TYPES.failureNotice]: "Notice of a failed payment",
   [ACTIVITY_ENTITY_TYPES.mandateEndNotice]: "Notice of a direct debit ended",
+  [ACTIVITY_ENTITY_TYPES.debitRetry]: "Second try or re-send of a debit",
 } satisfies Record<ActivityEntityType, string>;
 
 /** What each action reads as after the record's name: "Car archived". */

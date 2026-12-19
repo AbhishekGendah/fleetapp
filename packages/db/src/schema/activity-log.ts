@@ -103,6 +103,8 @@ export const ACTIVITY_ENTITY_TYPES = {
   failureNotice: "failure_notice",
   /** A direct debit the Renter or their bank ended, to tell the business or the Renter about. */
   mandateEndNotice: "mandate_end_notice",
+  /** A second try or a re-send the app booked after a failed debit (slice 6 step 6c). */
+  debitRetry: "debit_retry",
 } as const;
 
 /** What happened to it. No free text at call sites. */

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { addDays, todayInTimeZone } from "@fleetapp/core";
-import { eq, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import type { AnyTransaction } from "../src/client";
@@ -149,7 +149,52 @@ describe("a debit part's tries and a failure's facts", () => {
     return payment!;
   }
 
-  /** One try of a rent week's part, in a debit of its own for that week. */
+  /**
+   * Books the second try or re-send a later try is made from (migration
+   * 0075), after the part's latest debit, for today. Where the database
+   * refuses the booking (that debit's failure does not allow the kind),
+   * none is booked and the try is left to the part's own rules. The row
+   * booked, if one was.
+   */
+  async function bookFor(
+    tx: AnyTransaction,
+    week: { lineId: string },
+    kind: "second_try" | "resend",
+  ): Promise<string | null> {
+    const [latest] = await tx
+      .select({ paymentId: schema.debitItems.paymentId })
+      .from(schema.debitItems)
+      .where(eq(schema.debitItems.ledgerLineId, week.lineId))
+      .orderBy(desc(schema.debitItems.tryNumber))
+      .limit(1);
+    if (!latest?.paymentId) {
+      return null;
+    }
+    const failedPaymentId = latest.paymentId;
+    try {
+      const [booked] = await tx.transaction((savepoint) =>
+        savepoint
+          .insert(schema.debitRetries)
+          .values({
+            operatorId: operatorAId,
+            rentalId: rentalOf[operatorAId]!.rentalId,
+            paymentId: failedPaymentId,
+            kind,
+            dueOn: todayInTimeZone(new Date(), PERTH),
+          })
+          .returning({ id: schema.debitRetries.id }),
+      );
+      return booked!.id;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * One try of a rent week's part, in a debit of its own for that week. A
+   * second try or a re-send is made from its booked row, as the app makes
+   * it, and marks that row made.
+   */
   async function tryWeek(
     week: { lineId: string; startsAt: Date },
     tryNumber: number,
@@ -157,6 +202,8 @@ describe("a debit part's tries and a failure's facts", () => {
   ): Promise<string> {
     return as(operatorAId, async (tx) => {
       const rental = rentalOf[operatorAId]!;
+      const bookedId =
+        tryKind === "second_try" || tryKind === "resend" ? await bookFor(tx, week, tryKind) : null;
       const [payment] = await tx
         .insert(schema.payments)
         .values({
@@ -183,6 +230,12 @@ describe("a debit part's tries and a failure's facts", () => {
         tryNumber,
         tryKind,
       });
+      if (bookedId) {
+        await tx
+          .update(schema.debitRetries)
+          .set({ state: "made", madePaymentId: payment!.id, endedAt: new Date() })
+          .where(eq(schema.debitRetries.id, bookedId));
+      }
       return payment!.id;
     });
   }
@@ -262,7 +315,13 @@ describe("a debit part's tries and a failure's facts", () => {
 
   it("allows one re-send and one second try per part, and any number asked by the business", async () => {
     const week = await addRentWeek();
-    await failDebit(await tryWeek(week, 1, "first"));
+    const first = await tryWeek(week, 1, "first");
+    await change(operatorAId, first, {
+      status: "failed",
+      failureCode: "not_sent",
+      notSentFinalAt: new Date(),
+      settledAt: new Date(),
+    });
     await failDebit(await tryWeek(week, 2, "resend"));
     expect(await postgresErrorCodeOf(tryWeek(week, 3, "resend"))).toBe(UNIQUE_VIOLATION);
     await failDebit(await tryWeek(week, 3, "second_try"));
@@ -558,18 +617,27 @@ describe("a debit part's tries and a failure's facts", () => {
         amountCents: CHARGE_CENTS / SPLIT_WEEKS,
         requestedAt,
       });
-      await as(operatorBId, (tx) =>
-        tx.insert(schema.debitItems).values({
-          operatorId: operatorBId,
-          rentalId: rental.rentalId,
-          paymentId,
-          ledgerLineId: lineId,
-          instalment: 1,
-          amountCents: CHARGE_CENTS / SPLIT_WEEKS,
-          tryNumber,
-          tryKind,
-        }),
-      );
+      const part = {
+        operatorId: operatorBId,
+        rentalId: rental.rentalId,
+        paymentId,
+        ledgerLineId: lineId,
+        instalment: 1,
+        amountCents: CHARGE_CENTS / SPLIT_WEEKS,
+        tryNumber,
+        tryKind,
+      };
+      if (tryKind === "first") {
+        await as(operatorBId, (tx) => tx.insert(schema.debitItems).values(part));
+      } else {
+        // A second try is made only from its booked row, in its own days (0075, proven in
+        // debit-retries.test.ts). This one is left as time passing would leave it: only how
+        // its part is counted matters here.
+        await superuser.db.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+          await tx.insert(schema.debitItems).values(part);
+        });
+      }
       await change(operatorBId, paymentId, {
         status: "failed",
         failureCode: BANK_REFUSAL,

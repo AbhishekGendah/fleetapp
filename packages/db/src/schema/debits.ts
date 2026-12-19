@@ -1,6 +1,9 @@
 import {
   DEBIT_COLLECTION_PLANS,
   DEBIT_LEFT_OUT_REASONS,
+  DEBIT_RETRY_KINDS,
+  DEBIT_RETRY_REASONS,
+  DEBIT_RETRY_STATES,
   DEBIT_TRY_KINDS,
   MAXIMUM_SPLIT_WEEKS,
   MINIMUM_SPLIT_WEEKS,
@@ -37,6 +40,9 @@ export const debitCollectionPlanEnum = pgEnum("debit_collection_plan", DEBIT_COL
 export const paymentLineReasonEnum = pgEnum("payment_line_reason", PAYMENT_LINE_REASONS);
 export const debitLeftOutReasonEnum = pgEnum("debit_left_out_reason", DEBIT_LEFT_OUT_REASONS);
 export const debitTryKindEnum = pgEnum("debit_try_kind", DEBIT_TRY_KINDS);
+export const debitRetryKindEnum = pgEnum("debit_retry_kind", DEBIT_RETRY_KINDS);
+export const debitRetryStateEnum = pgEnum("debit_retry_state", DEBIT_RETRY_STATES);
+export const debitRetryReasonEnum = pgEnum("debit_retry_reason", DEBIT_RETRY_REASONS);
 
 /** A link from a row to its ledger line, of the same rental (and business). */
 function ownLedgerLineLink(
@@ -258,6 +264,74 @@ export const paymentLedgerLines = pgTable(
       "payment_ledger_lines_object",
       sql`(${table.reason} = 'settled') = (${table.stripeObjectId} is null)
         and (${table.stripeObjectId} is null or ${table.stripeObjectId} ~ '^[a-z]+_[A-Za-z0-9]+$')`,
+    ),
+  ],
+);
+
+/**
+ * A try the app booked after a failed debit
+ * (docs/plans/phase-4-slice-6c.md): one second try after the Renter's bank
+ * did not pay, or one re-send of a debit that never reached Stripe. Written
+ * in the same step that records the failure, so the day is known at once;
+ * made by the nightly run on the first night on or after its day, and
+ * never later than 7 days after it. One per failed debit and kind for
+ * good. Once it is no longer booked it never changes (the row's check,
+ * migration 0075). Kept with the ledger for 7 years.
+ */
+export const debitRetries = pgTable(
+  "debit_retries",
+  {
+    ...primaryKeyColumn,
+    ...operatorIdColumn,
+    rentalId: uuid("rental_id").notNull(),
+    /** The failed debit it tries again. */
+    paymentId: uuid("payment_id").notNull(),
+    kind: debitRetryKindEnum("kind").notNull(),
+    /** Its day, on the business's own calendar: made on the first night on or after it. */
+    dueOn: date("due_on").notNull(),
+    state: debitRetryStateEnum("state").notNull().default("booked"),
+    /** Why it lapsed or was stopped; none otherwise. */
+    reason: debitRetryReasonEnum("reason"),
+    /** The debit it made; none unless it was made. */
+    madePaymentId: uuid("made_payment_id").unique("debit_retries_made_once"),
+    /**
+     * When the Renter was emailed its day. A one-off charge is part of a
+     * second try only if this was at least its notice days before the day.
+     */
+    renterToldAt: timestamp("renter_told_at", { withTimezone: true }),
+    /** When it was made or ended; none while booked. */
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    ...timestampColumns,
+  },
+  (table) => [
+    rentalLink("debit_retries", table),
+    paymentLink("debit_retries", table),
+    foreignKey({
+      name: "debit_retries_made_payment_fk",
+      columns: [table.madePaymentId, table.operatorId, table.rentalId],
+      foreignColumns: [payments.id, payments.operatorId, payments.rentalId],
+    }),
+    // Per business, so one business can never learn from a clash that another's row exists.
+    unique("debit_retries_one_per_kind").on(table.operatorId, table.paymentId, table.kind),
+    index("debit_retries_rental_idx").on(table.operatorId, table.rentalId),
+    // What the nightly run has to look at.
+    index("debit_retries_booked_idx")
+      .on(table.operatorId, table.dueOn)
+      .where(sql`${table.state} = 'booked'`),
+    check(
+      "debit_retries_state",
+      sql`(${table.state} = 'made') = (${table.madePaymentId} is not null)
+        and (${table.state} in ('lapsed', 'stopped')) = (${table.reason} is not null)
+        and (${table.state} = 'booked') = (${table.endedAt} is null)`,
+    ),
+    check(
+      "debit_retries_made_payment",
+      sql`${table.madePaymentId} is null or ${table.madePaymentId} <> ${table.paymentId}`,
+    ),
+    // Only a second try's day is told to the Renter: a re-send is ours.
+    check(
+      "debit_retries_renter_told",
+      sql`${table.renterToldAt} is null or ${table.kind} = 'second_try'`,
     ),
   ],
 );

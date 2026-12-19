@@ -111,6 +111,18 @@ describe("the debit tries update on a filled database", () => {
     return payment!;
   };
 
+  /**
+   * The second try or re-send booked after a failed debit, for today, as
+   * the code since 0075 books it: a later try is made only from one.
+   */
+  const book = (failedPaymentId: string, kind: string) =>
+    asWeb(
+      `insert into debit_retries (operator_id, rental_id, payment_id, kind, due_on)
+       select $1, $2, $3, $4::debit_retry_kind, (now() at time zone o.timezone)::date
+       from operators o where o.id = $1`,
+      [filled.operatorId, filled.rentalId, failedPaymentId, kind],
+    );
+
   /** A later try of a week's part, in a debit of its own, as the code after the update records it. */
   const tryAgain = (week: string, rentId: string, tryKind: string) =>
     asWeb(
@@ -297,12 +309,19 @@ describe("the debit tries update on a filled database", () => {
   });
 
   it("can try a part recorded before the update again, once its earlier try has ended for good", async () => {
+    // Since 0075 a later try is made only from its booked row.
+    expect(
+      await errorCodeOf(tryAgain(WEEKS.bankRefused, filled.bankRefusedRentId!, "second_try")),
+    ).toBe(CHECK_VIOLATION);
+    await book(filled.bankRefusedId!, "second_try");
     await tryAgain(WEEKS.bankRefused, filled.bankRefusedRentId!, "second_try");
-    // A debit not sent before the update is not final yet: no re-send until it is.
+    // A debit not sent before the update is not final yet: no re-send is booked until it is.
+    expect(await errorCodeOf(book(filled.notSentId!, "resend"))).toBe(CHECK_VIOLATION);
     expect(await errorCodeOf(tryAgain(WEEKS.notSent, filled.notSentRentId!, "resend"))).toBe(
       CHECK_VIOLATION,
     );
     await asWeb(`update payments set not_sent_final_at = now() where id = $1`, [filled.notSentId]);
+    await book(filled.notSentId!, "resend");
     await tryAgain(WEEKS.notSent, filled.notSentRentId!, "resend");
     const [counted] = await asWeb<{ parts: number }>(
       `select app.debit_parts_dealt_with($1) as parts`,
