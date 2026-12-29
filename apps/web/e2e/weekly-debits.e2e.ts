@@ -148,7 +148,7 @@ test.describe.serial("weekly debits on the rental page", () => {
       await page.keyboard.press("Enter");
       const confirm = page.getByRole("alertdialog");
       await expect(confirm).toContainText(
-        /A failed debit's second try is still booked: it will be made on or after \w{3} \d{1,2} \w{3}\./,
+        /A failed debit's second try is still booked: it will be made on or after \w{3} \d{1,2} \w{3}( \d{4})?\./,
       );
       await expectAccessible(page);
       await confirm.getByRole("button", { name: "Yes, resume" }).click();
@@ -171,9 +171,10 @@ test.describe.serial("weekly debits on the rental page", () => {
     // Each named with its first day: never before the invoice is emailed and 3 days have run.
     await expect(collect.locator("option")).toHaveText([
       "Invoice only, don't debit",
-      /^With the first weekly debit on or after \w{3} \d{1,2} \w{3}$/,
-      /^Debit on \w{3} \d{1,2} \w{3}$/,
-      /^Split over weekly debits, from \w{3} \d{1,2} \w{3}$/,
+      // A day in next year is written with its year (a week from late December).
+      /^With the first weekly debit on or after \w{3} \d{1,2} \w{3}( \d{4})?$/,
+      /^Debit on \w{3} \d{1,2} \w{3}( \d{4})?$/,
+      /^Split over weekly debits, from \w{3} \d{1,2} \w{3}( \d{4})?$/,
     ]);
     await expect(
       dialog.getByText(/The invoice is emailed to them now, and nothing is debited before/),
@@ -192,14 +193,18 @@ test.describe.serial("weekly debits on the rental page", () => {
     await expectAccessible(page);
     await dialog.getByRole("button", { name: "Add charge" }).click();
     await expect(
-      page.getByText(/^Interior cleaning: split over weekly debits, from \w{3} \d{1,2} \w{3}\.$/),
+      page.getByText(
+        /^Interior cleaning: split over weekly debits, from \w{3} \d{1,2} \w{3}( \d{4})?\.$/,
+      ),
     ).toBeVisible();
     const line = page
       .getByRole("list", { name: "Money lines" })
       .getByRole("listitem")
       .filter({ hasText: "Interior cleaning" });
     await expect(
-      line.getByText(/^Invoice emailed \w{3} \d{1,2} \w{3} · debit on \w{3} \d{1,2} \w{3}$/),
+      line.getByText(
+        /^Invoice emailed \w{3} \d{1,2} \w{3} · debit on \w{3} \d{1,2} \w{3}( \d{4})?$/,
+      ),
     ).toBeVisible();
     await expectNoSidewaysScroll(page);
   });

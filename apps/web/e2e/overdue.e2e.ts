@@ -225,7 +225,8 @@ test.describe.serial("overdue money", () => {
       await expect(nextRent).toBeVisible();
       await expect(strip.getByText("$350.00", { exact: true })).toBeVisible();
       await expect(
-        strip.getByText(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} [A-Z][a-z]{2}$/),
+        // A day in next year is written with its year (a week from late December).
+        strip.getByText(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} [A-Z][a-z]{2}( \d{4})?$/),
       ).toBeVisible();
       expect(await scriptKilobytes(page)).toBeLessThanOrEqual(RENTAL_PAGE_BUDGET_KB);
       await expectNoSidewaysScroll(page);
