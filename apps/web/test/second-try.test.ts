@@ -22,8 +22,9 @@ import type { ActingUser } from "../src/lib/acting-user";
 import { loadOverdueRentals } from "../src/lib/dashboard/overdue-rentals";
 import { setDebitsPaused } from "../src/lib/debits/debit-pause";
 import { selectRetries } from "../src/lib/debits/debit-retry-records";
-import { debitsForOperator, runDebitJob } from "../src/lib/debits/debit-run";
+import { DEBITS_DUE, debitsForOperator } from "../src/lib/debits/debit-run";
 import { loadRentalDebitState } from "../src/lib/debits/rental-debits";
+import { findDueOperators } from "../src/lib/jobs/due-operators";
 import { listChargeTypes } from "../src/lib/ledger/charge-types";
 import { loadRentalLedger } from "../src/lib/ledger/ledger-queries";
 import { addCharge, recordPayment, reverseLine } from "../src/lib/ledger/ledger-records";
@@ -1132,14 +1133,21 @@ describe("the second try and the re-send", () => {
       expect(seenByOther).toEqual([]);
     });
 
-    it("is found by the nightly run across businesses, each in its own context", async () => {
+    it("puts the business on the night's own list, and is made in that business's context", async () => {
       const owner = await newBusiness();
       const { rentalId } = await bouncedWeek(owner);
       await asTimeWould(sql`update rentals set status = 'returned', returned_at = now()
         where id = ${rentalId}`);
+      const dueNow = () => findDueOperators(web.db, DEBITS_DUE);
+      // Back, so nothing but a booked try whose day has come can put it on the list.
+      expect(await dueNow()).not.toContain(owner.operatorId);
       await makeDue(rentalId);
-      // Back, so only its booked try puts the business on the night's list.
-      await quietly(() => runDebitJob(depsAt(new Date())));
+      expect(await dueNow()).toContain(owner.operatorId);
+
+      // The night then works each business on its list by itself. Only this one is run here:
+      // the test files share one database, and a run over every business would make debits
+      // in the businesses other files are using, with this file's own stand-in for Stripe.
+      await runAt(owner);
       expect((await onlyRetry(owner, rentalId)).state).toBe("made");
       expect(await debitsOf(owner, rentalId)).toHaveLength(2);
     });

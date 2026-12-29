@@ -760,7 +760,8 @@ export async function debitsForOperator(
   return { done: retries.asked + tonight.asked, isCutShort };
 }
 
-const DEBITS_DUE = sql`SELECT operator_id FROM app.operators_with_debits_due() AS operator_id`;
+/** The night's list of businesses with debits to do: weeks due, and booked tries whose day has come. */
+export const DEBITS_DUE = sql`SELECT operator_id FROM app.operators_with_debits_due() AS operator_id`;
 
 /**
  * The nightly debit run: asks which businesses have debits to do (the one
