@@ -8,8 +8,9 @@
 -- step that records the failure. One second try after the Renter's bank
 -- did not pay and gave no reason, or one re-send of a debit that never
 -- reached Stripe. One per failed debit and kind for good. It is made by
--- the nightly run on the first night on or after its day, never more than
--- 7 days after it, and once it is no longer booked it never changes.
+-- the nightly run on or after its day (a second try once the Renter's
+-- email about the failure has gone), never more than 7 days after its
+-- day, and once it is no longer booked it never changes.
 --
 -- Each link takes a brief lock on the table it points at: give up rather
 -- than queue behind a long job. All are taken at once, first (as 0072 and
@@ -226,6 +227,13 @@ CREATE POLICY "debit_retries_web_tenant" ON "debit_retries" FOR ALL TO "web_app_
 --    it, and the debit is never dated ahead of the clock (as for a one-off
 --    charge's first try). No email in time, no debit. A re-send keeps the
 --    plan's notice: it is made only while a first try could still be.
+-- 4. A debit is not tried again while the Renter's email about its failure
+--    is still waiting to go (Abhi, 29 Dec 2026): the second try is the
+--    Renter's chance to put money in the account, and they can only take it
+--    once they have heard. A notice that is no longer waiting never changes
+--    (0073), so one sent, or ended unsent, holds nothing up. The check is
+--    the same for a re-send, which simply never has such a notice: a debit
+--    that never left us is not the Renter's news.
 CREATE OR REPLACE FUNCTION "app"."check_debit_item"() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, public, pg_temp
@@ -318,6 +326,14 @@ BEGIN
         AND "earlier"."instalment" = NEW.instalment;
     IF failed_cents IS NULL OR NEW.amount_cents > failed_cents THEN
       RAISE EXCEPTION 'a part is tried again for no more than the failed debit asked for it'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM "debit_failure_notices" "n"
+      WHERE "n"."payment_id" = booked.payment_id
+        AND "n"."reader" = 'renter' AND "n"."state" = 'waiting'
+    ) THEN
+      RAISE EXCEPTION 'a debit is not tried again while the Renter''s email about it is still to go'
         USING ERRCODE = 'check_violation';
     END IF;
   END IF;

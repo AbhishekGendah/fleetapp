@@ -24,6 +24,7 @@ import {
   retryToBook,
   secondTryDayOf,
   type FailedDebitToRetry,
+  type ResumableRetry,
   type RetryNight,
   type RetryPartTonight,
   type RetryStanding,
@@ -189,6 +190,7 @@ describe("when a booked try is made", () => {
     isPaused: false,
     isRentalOpen: true,
     hasDirectDebit: true,
+    isRenterStillToBeEmailed: false,
     ...changes,
   });
   const gate = (changes: Partial<RetryNight> = {}) => retryGateOn({ dueOn: DUE }, night(changes));
@@ -241,6 +243,33 @@ describe("when a booked try is made", () => {
     expect(gate({ hasDirectDebit: false, isPaused: true })).toEqual({
       step: "wait",
       reason: "paused",
+    });
+  });
+
+  it("waits while the Renter's email about the failure is still to go, then is made", () => {
+    const untold = { isRenterStillToBeEmailed: true };
+    expect(gate(untold)).toEqual({ step: "wait", reason: "renter_not_emailed" });
+    expect(gate({ ...untold, today: "2026-12-16" })).toEqual({ step: "wait", reason: "not_due" });
+    // What holds it anyway is named first: the pause is what the business can lift.
+    expect(gate({ ...untold, isPaused: true })).toEqual({ step: "wait", reason: "paused" });
+    // The email gone, or ended unsent: nothing more is waited for.
+    expect(gate({ isRenterStillToBeEmailed: false })).toEqual({ step: "size" });
+  });
+
+  it("is stopped for want of a direct debit before the email is waited for, so the email can say so truthfully", () => {
+    // Waiting would have the email promise a try the next run then stops (review, finding 2).
+    expect(gate({ isRenterStillToBeEmailed: true, hasDirectDebit: false })).toEqual({
+      step: "end",
+      state: "stopped",
+      reason: "no_direct_debit",
+    });
+  });
+
+  it("still lapses after its days if the email never got an answer either way", () => {
+    expect(gate({ isRenterStillToBeEmailed: true, today: "2026-12-25" })).toEqual({
+      step: "end",
+      state: "lapsed",
+      reason: "not_made",
     });
   });
 
@@ -486,13 +515,15 @@ describe("a charge left out of a try that was made", () => {
 });
 
 describe("what resuming automatic debits will do", () => {
-  const booked: RetryStanding = {
+  const booked: ResumableRetry = {
     kind: "second_try",
     state: "booked",
     reason: null,
     dueOn: "2026-12-17",
     endedOn: null,
+    isRenterStillToBeEmailed: false,
   };
+  const untold: ResumableRetry = { ...booked, isRenterStillToBeEmailed: true };
   const plain = resumeDebitsText([], MONDAY);
 
   it("says a second try whose day is still ahead will be made on its day, not at the next run", () => {
@@ -509,6 +540,17 @@ describe("what resuming automatic debits will do", () => {
     expect(resumeDebitsText([booked, booked], "2026-12-18")).toContain(
       "2 failed debits have a second try still booked: each will be made at the next nightly run, or on its own day if that is later.",
     );
+  });
+
+  it("promises the run only after the Renter's email where that email is still to go, never of one that ended unsent", () => {
+    expect(resumeDebitsText([untold], "2026-12-18")).toBe(
+      `${plain} A failed debit's second try is still booked: it will be made at the next nightly run after the Renter has been emailed about it.`,
+    );
+    expect(resumeDebitsText([booked, untold], "2026-12-18")).toContain(
+      "each will be made at the next nightly run after the Renter has been emailed about it, or on its own day if that is later.",
+    );
+    // Its day still ahead: the email will long have gone, and "on or after" is true either way.
+    expect(resumeDebitsText([untold], MONDAY)).toBe(resumeDebitsText([booked], MONDAY));
   });
 
   it("promises nothing on the try's last day: that day's run has been", () => {

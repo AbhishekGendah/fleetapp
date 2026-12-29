@@ -22,16 +22,11 @@ import { withTenant } from "@fleetapp/db/tenant-context";
 import { renderPaymentNotPaidEmail, type EmailMessage } from "@fleetapp/email";
 
 import { lockPaymentRental } from "../bonds/bond-records";
-import {
-  hasFailedDebitStillOwing,
-  selectRentalDebitFacts,
-  type RentalDebitFacts,
-} from "../debits/debit-facts";
+import { hasFailedDebitStillOwing, selectRentalDebitFacts } from "../debits/debit-facts";
 import {
   type DebitRetryRow,
   markRetriesTold,
   retryFactsOf,
-  type RetryFacts,
   selectRetries,
 } from "../debits/debit-retry-records";
 import {
@@ -255,8 +250,9 @@ export function renterNextTryOf(
     isRentalClosedForIt?: boolean;
   },
 ): RenterNextTry {
-  // Tried again before this email could go (a short setting, or a send that kept failing):
-  // never "we will not try again" of money already on its way (finding C2).
+  // A try waits for this email, and the database refuses one made before it (migration 0075),
+  // so this cannot arise. Kept as a guard all the same: if a try ever were made first, the
+  // Renter is never told "we will not try again" of money already on its way (finding C2).
   if (retry?.kind === "second_try" && retry.state === "made") {
     const triedAgainOn = retry.endedOn ?? retry.dueOn;
     return {
@@ -286,27 +282,6 @@ export function renterNextTryOf(
   };
 }
 
-/**
- * Whether a failed debit's second try was made and is still on its way.
- * Its Renter is still owed the email about the failure, worded as "we
- * tried again": a second debit never reaches their bank with no word of
- * the first (review of step 6c part 1, finding C2).
- */
-function isSecondTryOnItsWay(
-  retries: RetryFacts,
-  debitFacts: RentalDebitFacts,
-  paymentId: string,
-): boolean {
-  const retry = retries.after.get(paymentId);
-  return (
-    retry?.kind === "second_try" &&
-    retry.state === "made" &&
-    debitFacts.parts.some(
-      (part) => part.paymentId === retry.madePaymentId && part.status === "pending",
-    )
-  );
-}
-
 /** The rental's waiting notices and what decides them, read under its lock. */
 async function readRenterNoticeFacts(
   tx: AnyTransaction,
@@ -325,9 +300,6 @@ async function readRenterNoticeFacts(
   const due = await rentalPaymentsIn(tx, operatorId, rental);
   const debitFacts = await selectRentalDebitFacts(tx, operatorId, rental.id);
   const mandates = await selectMandates(tx, operatorId, rental.renterId);
-  const retries = retryFactsOf(
-    await selectRetries(tx, operatorId, { paymentIds: failures.map((each) => each.payment.id) }),
-  );
   return {
     now,
     failures: failures.map((notice) => ({
@@ -335,8 +307,7 @@ async function readRenterNoticeFacts(
       isStillOwing:
         notice.payment.purpose === "bond"
           ? due.bond.toCollectCents > 0
-          : hasFailedDebitStillOwing(debitFacts, notice.payment.id) ||
-            isSecondTryOnItsWay(retries, debitFacts, notice.payment.id),
+          : hasFailedDebitStillOwing(debitFacts, notice.payment.id),
     })),
     mandateEnds,
     party,

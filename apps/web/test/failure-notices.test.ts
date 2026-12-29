@@ -491,29 +491,57 @@ describe("telling people of a payment not paid", () => {
     const perthDay = (moment: Date) => todayInTimeZone(moment, "Australia/Perth");
     const shortDay = (isoDate: string) => formatShortCalendarDate(isoDate, "");
 
-    it("still emails a Renter whose second try was made before their email could go, and says so (review finding C2)", async () => {
+    it("makes no second try before the Renter's email about the failure has gone, and makes it the night after (Abhi, 29 Dec 2026)", async () => {
       const owner = await newBusiness();
-      const email = emailOf("tried-again");
+      const email = emailOf("told-first");
       const { rentalId } = await failedDebit(owner, email);
       // A short setting and a failure late in the day: its night comes before the next email hour.
+      const dueOn = perthDay(new Date());
+      await asTimeWould(sql`update debit_retries set due_on = ${dueOn}::date
+        where rental_id = ${rentalId}`);
+
+      await debitsForOperator(paymentDeps(new Date()), owner.operatorId);
+      expect(await debitsOf(owner, rentalId)).toHaveLength(1);
+      expect((await retriesOf(owner, rentalId))[0]).toMatchObject({ state: "booked" });
+
+      // The email goes in the day (today or tomorrow), and its "on or after" stays true.
+      const sent = await sendAt(nextPerth(12), owner);
+      const toRenter = sent.find((message) => message.to === email);
+      expect(toRenter!.text).toContain(
+        `We will try again on or after ${shortDay(dueOn)}, and will not start a new try after ${shortDay(retryLastDay(dueOn))}.`,
+      );
+      expect(toRenter!.text).not.toContain("We tried this debit again");
+
+      // The next night the Renter has heard: the try is made.
+      await debitsForOperator(paymentDeps(new Date()), owner.operatorId);
+      const [, second] = await debitsOf(owner, rentalId);
+      expect(second).toMatchObject({ status: "pending", amountCents: 350_00 });
+      expect((await retriesOf(owner, rentalId))[0]).toMatchObject({
+        state: "made",
+        madePaymentId: second!.id,
+      });
+    });
+
+    it("stops a try with no working direct debit before waiting for the email, which then promises none (review, finding 2)", async () => {
+      const owner = await newBusiness();
+      const email = emailOf("no-direct-debit");
+      const { rentalId, renterId } = await failedDebit(owner, email);
+      await asTimeWould(sql`update payment_mandates set status = 'inactive', ended_at = now(),
+        end_reason = 'cancelled' where renter_id = ${renterId}`);
       await asTimeWould(sql`update debit_retries set due_on = ${perthDay(new Date())}::date
         where rental_id = ${rentalId}`);
+
       await debitsForOperator(paymentDeps(new Date()), owner.operatorId);
-      const [made] = await retriesOf(owner, rentalId);
-      expect(made).toMatchObject({ kind: "second_try", state: "made" });
+      expect((await retriesOf(owner, rentalId))[0]).toMatchObject({
+        state: "stopped",
+        reason: "no_direct_debit",
+      });
 
       const sent = await sendAt(nextPerth(12), owner);
-
-      // The second debit is on its way: the Renter is still told of the first, and of the try.
       const toRenter = sent.find((message) => message.to === email);
-      expect(toRenter!.text).toContain("A direct debit of $350.00");
-      expect(toRenter!.text).toContain(
-        `We tried this debit again on ${shortDay(perthDay(new Date()))}.`,
-      );
-      expect(toRenter!.text).not.toContain("We will not try this debit again automatically");
-      expect(toRenter!.text).not.toContain("We will try again on or after");
-      // Not a notice of a day to come: nothing is recorded as told.
-      expect((await retriesOf(owner, rentalId))[0]!.renterToldAt).toBeNull();
+      expect(toRenter!.text).toContain("We will not try this debit again automatically.");
+      expect(toRenter!.text).not.toContain("We will try again");
+      expect(await debitsOf(owner, rentalId)).toHaveLength(1);
     });
 
     it("does in the night what the Renter's email said of a one-off charge: carried in time, left out and named when late", async () => {

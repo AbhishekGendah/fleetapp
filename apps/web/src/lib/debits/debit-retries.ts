@@ -18,7 +18,14 @@ import {
 } from "@fleetapp/core";
 import type { AnyTransaction } from "@fleetapp/db/client";
 import { qualified } from "@fleetapp/db/qualified";
-import { debitItems, debitRetries, operators, payments, rentals } from "@fleetapp/db/schema";
+import {
+  debitFailureNotices,
+  debitItems,
+  debitRetries,
+  operators,
+  payments,
+  rentals,
+} from "@fleetapp/db/schema";
 import { and, asc, eq, gt, lte, max, sql } from "drizzle-orm";
 
 import { lockPaymentRental } from "../bonds/bond-records";
@@ -281,6 +288,31 @@ async function noticesOf(
   );
 }
 
+/**
+ * Whether the Renter's email about this failed debit is still waiting to
+ * go: its try is not made before it has (a notice no longer waiting never
+ * changes again, so one sent or ended unsent is waited for no longer).
+ */
+async function hasRenterNoticeWaiting(
+  tx: AnyTransaction,
+  operatorId: string,
+  paymentId: string,
+): Promise<boolean> {
+  const [waiting] = await tx
+    .select({ id: debitFailureNotices.id })
+    .from(debitFailureNotices)
+    .where(
+      and(
+        eq(debitFailureNotices.operatorId, operatorId),
+        eq(debitFailureNotices.paymentId, paymentId),
+        eq(debitFailureNotices.reader, "renter"),
+        eq(debitFailureNotices.state, "waiting"),
+      ),
+    )
+    .limit(1);
+  return waiting !== undefined;
+}
+
 /** A part as tonight finds it: whether it is a week's rent, whether the try may carry it, and what would come of it. */
 type SizedPart = FailedPart & RetryPartTonight & { isRent: boolean };
 
@@ -435,15 +467,46 @@ async function reserveCarriedParts(
   return alone;
 }
 
+/** A booked try with all that tonight judges it by, read under its rental's lock. */
+interface RetryTonight {
+  retry: BookedRetry;
+  rental: RetryRental;
+  /** The failed debit's parts it is still the latest try of. */
+  parts: FailedPart[];
+  /** The Renter's working direct debit tonight, if they have one. */
+  mandate: { id: string } | null;
+  /** The business's own day at the moment the try is looked at. */
+  today: string;
+  isRenterStillToBeEmailed: boolean;
+}
+
+async function readRetryTonight(
+  tx: AnyTransaction,
+  operatorId: string,
+  due: DueRetry,
+  now: Date,
+): Promise<RetryTonight | null> {
+  const retry = await bookedRetryOf(tx, operatorId, due.id);
+  const rental = retry ? await retryRentalOf(tx, operatorId, due.rentalId) : null;
+  if (!retry || !rental) {
+    return null;
+  }
+  return {
+    retry,
+    rental,
+    parts: await partsStillToTry(tx, operatorId, retry.failed.id),
+    mandate: await debitableMandateOf(tx, operatorId, rental.renterId),
+    today: todayInTimeZone(now, rental.timeZone),
+    isRenterStillToBeEmailed: await hasRenterNoticeWaiting(tx, operatorId, retry.failed.id),
+  };
+}
+
 /** Whether a booked try may be sized tonight, from what was read under the rental's lock. */
-function retryGateTonight(
-  found: { retry: BookedRetry; rental: RetryRental; parts: readonly FailedPart[] },
-  clock: RetryClock & { today: string; hasDirectDebit: boolean },
-): RetryGate {
+function retryGateTonight(found: RetryTonight, canBusinessDebit: boolean): RetryGate {
   const { retry, rental, parts } = found;
   const { failed } = retry;
   return retryGateOn(retry, {
-    today: clock.today,
+    today: found.today,
     isStillFailedAsBooked:
       failed.status === "failed" &&
       parts.length > 0 &&
@@ -451,17 +514,60 @@ function retryGateTonight(
         failureCode: failed.failureCode,
         isNotSentFinal: failed.notSentFinalAt !== null,
       }),
-    canBusinessDebit: clock.canBusinessDebit,
+    canBusinessDebit,
     isPaused: rental.debitsPausedAt !== null,
     isRentalOpen: isRentalOpenForRetry({ kind: retry.kind, purpose: failed.purpose }, rental),
-    hasDirectDebit: clock.hasDirectDebit,
+    hasDirectDebit: found.mandate !== null,
+    isRenterStillToBeEmailed: found.isRenterStillToBeEmailed,
   });
+}
+
+/** The try's parts as tonight would take them (`sizeParts`), from the rental's records now. */
+async function sizedPartsOf(
+  tx: AnyTransaction,
+  operatorId: string,
+  found: RetryTonight,
+  now: Date,
+): Promise<SizedPart[]> {
+  const { retry, rental } = found;
+  return sizeParts(found.parts, await debitRoomOf(tx, operatorId, rental.id), {
+    retry,
+    rental,
+    now,
+    today: found.today,
+    noticeDays: rentalRetrySettingsOf(rental.settingsSnapshot, { operatorId, rentalId: rental.id })
+      .oneOffNoticeDays,
+    resumedAt: await debitsResumedAt(tx, operatorId, rental.id),
+    noticeOf: await noticesOf(tx, operatorId, rental.id),
+  });
+}
+
+/**
+ * Ends a try at the gate, and logs the one ending that should never be: a
+ * try whose days ran out while the Renter's email was still waiting. That
+ * email goes or ends within 3 days, so this means the job that sends it
+ * has not reached the business for a week. Logged by our IDs only.
+ */
+async function endAtGate(
+  tx: AnyTransaction,
+  operatorId: string,
+  found: RetryTonight,
+  ended: Extract<RetryGate, { step: "end" }>,
+  now: Date,
+): Promise<void> {
+  await endRetry(tx, operatorId, found.retry.id, ended, now);
+  if (ended.state === "lapsed" && found.isRenterStillToBeEmailed) {
+    console.error("A booked try lapsed while the Renter's email about the failure never went", {
+      operatorId,
+      retryId: found.retry.id,
+    });
+  }
 }
 
 /**
  * One booked try, looked at under its rental's lock (the caller's own
  * transaction). It is made (its debit reserved, for the caller to send
- * once this is saved), left booked for another night, or ended: stopped
+ * once this is saved), left booked for another run, or ended: stopped
  * when it can never be made, lapsed once its days have passed, or closed
  * as "nothing owing". Null unless a debit was reserved. Safe to run again:
  * one already made or ended is left alone (rule 20).
@@ -475,41 +581,30 @@ export async function settleRetry(
   if (!(await lockPaymentRental(tx, operatorId, due.rentalId))) {
     return null;
   }
-  const retry = await bookedRetryOf(tx, operatorId, due.id);
-  const rental = retry ? await retryRentalOf(tx, operatorId, due.rentalId) : null;
-  if (!retry || !rental) {
+  const found = await readRetryTonight(tx, operatorId, due, clock.now);
+  if (!found) {
     return null;
   }
-  const today = todayInTimeZone(clock.now, rental.timeZone);
-  const parts = await partsStillToTry(tx, operatorId, retry.failed.id);
-  const mandate = await debitableMandateOf(tx, operatorId, rental.renterId);
-  const gate = retryGateTonight(
-    { retry, rental, parts },
-    { ...clock, today, hasDirectDebit: mandate !== null },
-  );
+  const gate = retryGateTonight(found, clock.canBusinessDebit);
   if (gate.step === "end") {
-    await endRetry(tx, operatorId, retry.id, gate, clock.now);
+    await endAtGate(tx, operatorId, found, gate, clock.now);
   }
-  if (gate.step !== "size" || !mandate) {
+  if (gate.step !== "size" || !found.mandate) {
     return null;
   }
-  const sized = sizeParts(parts, await debitRoomOf(tx, operatorId, rental.id), {
-    retry,
-    rental,
-    now: clock.now,
-    today,
-    noticeDays: rentalRetrySettingsOf(rental.settingsSnapshot, { operatorId, rentalId: rental.id })
-      .oneOffNoticeDays,
-    resumedAt: await debitsResumedAt(tx, operatorId, rental.id),
-    noticeOf: await noticesOf(tx, operatorId, rental.id),
-  });
+  const sized = await sizedPartsOf(tx, operatorId, found, clock.now);
   const result = retryResultOf(sized);
   if (result.step === "end") {
-    await endRetry(tx, operatorId, retry.id, result, clock.now);
+    await endRetry(tx, operatorId, found.retry.id, result, clock.now);
   }
   if (result.step !== "make") {
     return null;
   }
-  const made = { retry, rental, mandateId: mandate.id, now: clock.now };
+  const made = {
+    retry: found.retry,
+    rental: found.rental,
+    mandateId: found.mandate.id,
+    now: clock.now,
+  };
   return reserveCarriedParts(tx, operatorId, made, sized, clock.onOneOffRefused);
 }

@@ -213,6 +213,12 @@ export interface RetryNight {
   isRentalOpen: boolean;
   /** The Renter has a working direct debit tonight. */
   hasDirectDebit: boolean;
+  /**
+   * The Renter's email about the failed debit is still waiting to go. Not
+   * so once it has gone, or has ended without being sent (no address, held
+   * by the limits, given up): that is final, so nothing more is waited for.
+   */
+  isRenterStillToBeEmailed: boolean;
 }
 
 type RetryEnd =
@@ -221,7 +227,9 @@ type RetryEnd =
 
 /** What comes of a booked try tonight before its parts are sized. */
 export type RetryGate =
-  { step: "size" } | { step: "wait"; reason: DebitRetryReason | "not_due" } | RetryEnd;
+  | { step: "size" }
+  | { step: "wait"; reason: DebitRetryReason | "not_due" | "renter_not_emailed" }
+  | RetryEnd;
 
 /**
  * Whether a booked try may be sized and made tonight. It waits while only
@@ -229,6 +237,18 @@ export type RetryGate =
  * is paused or closed), is stopped at once when it can never be made, and
  * lapses once its days have passed, with what was holding it as the
  * reason.
+ *
+ * It also waits while the Renter's email about the failed debit is still
+ * to go (Abhi, 29 Dec 2026): a second try is there to give the Renter the
+ * chance to put money in the account, which they can only take once they
+ * have heard. So the try is made at the first run after the email went,
+ * on or after its day. That wait ends by itself: the email goes in the
+ * next hours a Renter may be emailed, or ends unsent within 3 days.
+ *
+ * A try with no working direct debit is stopped before the email is
+ * waited for, as it always was: the email, composed after, then says
+ * truthfully that the debit will not be tried again, and carries the way
+ * to set up a new direct debit (review, finding 2).
  */
 export function retryGateOn(retry: { dueOn: string }, night: RetryNight): RetryGate {
   if (!night.isStillFailedAsBooked) {
@@ -245,9 +265,12 @@ export function retryGateOn(retry: { dueOn: string }, night: RetryNight): RetryG
   if (holding) {
     return { step: "wait", reason: holding };
   }
-  return night.hasDirectDebit
-    ? { step: "size" }
-    : { step: "end", state: "stopped", reason: "no_direct_debit" };
+  if (!night.hasDirectDebit) {
+    return { step: "end", state: "stopped", reason: "no_direct_debit" };
+  }
+  return night.isRenterStillToBeEmailed
+    ? { step: "wait", reason: "renter_not_emailed" }
+    : { step: "size" };
 }
 
 /** What holds a try back for now, if anything, in the order it is told. */
@@ -515,6 +538,12 @@ export function retryLeftOutText(kind: DebitRetryKind, charges: readonly string[
   return `Left out of ${from}: ${charges.join("; ")}. Collect that part another way`;
 }
 
+/** A booked try as Resume's question reads it. */
+export interface ResumableRetry extends RetryStanding {
+  /** The Renter's email about the failed debit is still waiting to go: its try waits for it. */
+  isRenterStillToBeEmailed: boolean;
+}
+
 const RESUME_TEXT =
   "Weekly debits start again from the next rent week. Weeks that began while paused stay owing, to collect another way.";
 
@@ -522,10 +551,13 @@ const RESUME_TEXT =
  * What resuming a rental's automatic debits will do, said before it is
  * done: debits start again, and a second try still booked that a later
  * night can still make is then made, so the business is not surprised by
- * it. One on its last day is not counted (that day's run has been), nor a
- * re-send (a week's rent is not sent again after a pause).
+ * it. A try waits for the Renter's email about the failure, so where that
+ * email is still to go the next nightly run is promised only after it;
+ * never of an email that has ended unsent, which nothing waits for. One on
+ * its last day is not counted (that day's run has been), nor a re-send (a
+ * week's rent is not sent again after a pause).
  */
-export function resumeDebitsText(retries: readonly RetryStanding[], today: string): string {
+export function resumeDebitsText(retries: readonly ResumableRetry[], today: string): string {
   const stillToMake = retries.filter(
     (retry) =>
       retry.kind === "second_try" && retry.state === "booked" && today < retryLastDay(retry.dueOn),
@@ -534,12 +566,14 @@ export function resumeDebitsText(retries: readonly RetryStanding[], today: strin
   if (!only) {
     return RESUME_TEXT;
   }
+  const afterEmail = stillToMake.some((retry) => retry.isRenterStillToBeEmailed)
+    ? " after the Renter has been emailed about it"
+    : "";
+  const nextRun = `at the next nightly run${afterEmail}`;
   if (others.length > 0) {
-    return `${RESUME_TEXT} ${stillToMake.length} failed debits have a second try still booked: each will be made at the next nightly run, or on its own day if that is later.`;
+    return `${RESUME_TEXT} ${stillToMake.length} failed debits have a second try still booked: each will be made ${nextRun}, or on its own day if that is later.`;
   }
   const when =
-    only.dueOn > today
-      ? `on or after ${formatShortCalendarDate(only.dueOn, today)}`
-      : "at the next nightly run";
+    only.dueOn > today ? `on or after ${formatShortCalendarDate(only.dueOn, today)}` : nextRun;
   return `${RESUME_TEXT} A failed debit's second try is still booked: it will be made ${when}.`;
 }

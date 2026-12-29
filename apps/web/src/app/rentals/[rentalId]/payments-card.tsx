@@ -374,9 +374,23 @@ function DebitRecords(props: {
  * Pausing a rental's automatic debits (a payment arrangement, a dispute),
  * with why, or resuming them. Charges and invoices carry on either way.
  */
-function DebitPauseActions(props: { rentalId: string; state: RentalDebitState; today: string }) {
+function DebitPauseActions(props: {
+  rentalId: string;
+  state: RentalDebitState;
+  told: RenterTold;
+  today: string;
+}) {
   if (props.state.isPaused) {
-    const booked = props.state.debits.flatMap((debit) => debit.retry ?? []);
+    const booked = props.state.debits.flatMap((debit) =>
+      debit.retry
+        ? [
+            {
+              ...debit.retry,
+              isRenterStillToBeEmailed: props.told.byPayment.get(debit.id)?.state === "waiting",
+            },
+          ]
+        : [],
+    );
     return (
       <ConfirmButton
         label="Resume automatic debits"
@@ -551,7 +565,12 @@ export async function PaymentsCard(props: {
           </p>
         ) : null}
         {rental.status === "active" && rental.isLongTerm && payments.directDebit === "active" ? (
-          <DebitPauseActions rentalId={rental.id} state={debits} today={toldClock.today} />
+          <DebitPauseActions
+            rentalId={rental.id}
+            state={debits}
+            told={told}
+            today={toldClock.today}
+          />
         ) : null}
         {isOpen && payments.bond.toCollectCents > 0 ? (
           <p className="text-sm">Bond still to pay: {formatCents(payments.bond.toCollectCents)}.</p>

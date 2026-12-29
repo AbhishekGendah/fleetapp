@@ -148,13 +148,38 @@ describe("the second try and the re-send", () => {
     });
   }
 
-  /** The rental's booked try with its day come `daysAgo` days ago, and the Renter told when given. */
+  /** The rental's booked try with its day come `daysAgo` days ago, the Renter's email still to go. */
+  async function bringDay(rentalId: string, daysAgo = 0) {
+    await asTimeWould(sql`update debit_retries set due_on = ${addDays(today(), -daysAgo)}::date
+      where rental_id = ${rentalId} and state = 'booked'`);
+  }
+
+  /**
+   * The Renter's emails about the rental's failed debits as ended: gone, or
+   * ended unsent in the state given. A try waits for that (its email is
+   * sent by the follow-up job, proven in the notice tests).
+   */
+  async function emailEnded(rentalId: string, state: "sent" | "no_address" = "sent") {
+    const sent =
+      state === "sent" ? sql`now(), wording_version = 1` : sql`null, wording_version = null`;
+    await asTimeWould(sql`update debit_failure_notices
+      set state = ${state}::notice_state, sent_at = ${sent}
+      where rental_id = ${rentalId} and reader = 'renter' and state = 'waiting'`);
+  }
+
+  /**
+   * The rental's booked try with its day come `daysAgo` days ago and the
+   * Renter's email about the failure ended: gone `toldDaysAgo` days ago
+   * when that is given, otherwise never sent (no address), as a try never
+   * told to its Renter really stands.
+   */
   async function makeDue(rentalId: string, daysAgo = 0, toldDaysAgo: number | null = null) {
     const told =
       toldDaysAgo === null ? sql`renter_told_at` : sql`now() - ${toldDaysAgo} * interval '1 day'`;
     await asTimeWould(sql`update debit_retries
       set due_on = ${addDays(today(), -daysAgo)}::date, renter_told_at = ${told}
       where rental_id = ${rentalId} and state = 'booked'`);
+    await emailEnded(rentalId, toldDaysAgo === null ? "no_address" : "sent");
   }
 
   /** The rental's own copy of the second-try setting (rule 14), as made with that setting. */
@@ -533,9 +558,58 @@ describe("the second try and the re-send", () => {
       expect(await debitsOf(owner, rentalId)).toHaveLength(1);
     });
 
+    it("waits for the Renter's email about the failure, and is made the first night after it has gone (Abhi, 29 Dec 2026)", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await bouncedWeek(owner);
+      // Its day has come, but the Renter has not heard of the failure yet (a short setting,
+      // a failure late in the day): they could not have put money in for it.
+      await bringDay(rentalId);
+
+      await runAt(owner);
+      await runAt(owner, new Date(Date.now() + HOUR_MS));
+      expect(await debitsOf(owner, rentalId)).toHaveLength(1);
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({ state: "booked", reason: null });
+
+      await emailEnded(rentalId);
+      await runAt(owner);
+      const [, second] = await debitsOf(owner, rentalId);
+      expect(second).toMatchObject({ status: "pending", amountCents: RENT_CENTS });
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({
+        state: "made",
+        madePaymentId: second!.id,
+      });
+    });
+
+    it("is not held up by an email that will never go: no address ends the wait", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await bouncedWeek(owner);
+      await bringDay(rentalId);
+      await emailEnded(rentalId, "no_address");
+
+      await runAt(owner);
+
+      expect(await debitsOf(owner, rentalId)).toHaveLength(2);
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({ state: "made" });
+    });
+
+    it("still lapses after its 7 days if the Renter's email never went or ended", async () => {
+      const owner = await newBusiness();
+      const { rentalId } = await bouncedWeek(owner);
+      await bringDay(rentalId, 8);
+
+      await runAt(owner);
+
+      expect(await debitsOf(owner, rentalId)).toHaveLength(1);
+      expect(await onlyRetry(owner, rentalId)).toMatchObject({
+        state: "lapsed",
+        reason: "not_made",
+      });
+    });
+
     it("goes from a real booking to its real day: not the night before, then on its night", async () => {
       const owner = await newBusiness();
       const { rentalId } = await bouncedWeek(owner);
+      await emailEnded(rentalId);
       const { dueOn } = await onlyRetry(owner, rentalId);
       // 2am Perth on its day, as the nightly run comes, and the same hour the night before.
       const itsNight = new Date(`${dueOn}T02:00:00+08:00`);
@@ -577,6 +651,7 @@ describe("the second try and the re-send", () => {
       await asTimeWould(
         sql`update debit_retries set due_on = ${itsDay}::date where rental_id = ${rentalId}`,
       );
+      await emailEnded(rentalId);
 
       await runAt(owner, lateEvening);
       expect(await onlyRetry(owner, rentalId)).toMatchObject({ state: "booked" });
@@ -619,7 +694,8 @@ describe("the second try and the re-send", () => {
           state: "stopped",
           reason: "superseded",
         });
-        // Its night comes: nothing takes the week a second time.
+        // Its night comes, the Renter's email long gone: nothing takes the week a second time.
+        await emailEnded(rentalId);
         await runAt(owner, new Date(`${dueOn}T02:00:00+08:00`));
         const ofThatWeek = (await debitsOf(owner, rentalId)).filter(
           (each) => each.periodStartsAt?.getTime() === debit.periodStartsAt?.getTime(),

@@ -544,6 +544,44 @@ describe("a second try or a re-send booked after a failed debit", () => {
       expect(await postgresErrorCodeOf(again())).toBe(CHECK_VIOLATION);
     });
 
+    it("refuses a second try while the Renter's email about the failure is still to go", async () => {
+      const week = await addRentWeek();
+      const bounced = await failedFirstTry(week);
+      const retryId = await book(bounced);
+      const rental = rentalOf[operatorAId]!;
+      const [toRenter, toBusiness] = await as(operatorAId, (tx) =>
+        tx
+          .insert(schema.debitFailureNotices)
+          .values(
+            (["renter", "business"] as const).map((reader) => ({
+              operatorId: operatorAId,
+              rentalId: rental.rentalId,
+              paymentId: bounced,
+              failureCode: BOUNCED,
+              reader,
+            })),
+          )
+          .returning({ id: schema.debitFailureNotices.id }),
+      );
+      const again = () => debitPart(week, { tryNumber: 2, tryKind: "second_try" });
+      expect(await postgresErrorCodeOf(again())).toBe(CHECK_VIOLATION);
+
+      // The business's own email is not what the Renter waits to hear: only the Renter's counts.
+      const end = (noticeId: string, state: "no_address" | "gave_up") =>
+        as(operatorAId, (tx) =>
+          tx
+            .update(schema.debitFailureNotices)
+            .set({ state })
+            .where(eq(schema.debitFailureNotices.id, noticeId)),
+        );
+      await end(toBusiness!.id, "gave_up");
+      expect(await postgresErrorCodeOf(again())).toBe(CHECK_VIOLATION);
+
+      // Ended without being sent: that is final, so nothing more is waited for.
+      await end(toRenter!.id, "no_address");
+      await markMade(retryId, await again());
+    });
+
     it("refuses a later try of another kind than the row booked", async () => {
       const week = await addRentWeek();
       await book(await failedFirstTry(week, NOT_SENT), "resend");
