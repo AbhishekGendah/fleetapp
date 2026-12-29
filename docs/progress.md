@@ -1978,6 +1978,18 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     docs/launch-checklist.md: a pause then a resume, about 10 hours
     between the last email of the day and the night's run, and the
     "new direct debit" wording.
+  - **Merged into main 29 Dec** (19 commits, then 2). The first check
+    run on GitHub failed in an older test (weekly debits, "the lock
+    order"): a new second-try test ran the nightly job over every
+    business in the shared test database, so it made debits in the
+    business that file was using, with its own stand-in for Stripe. A
+    fault in the test, not the app; the test now runs its own business
+    only, and the second run passed with "Migrate and deploy". Nothing
+    deployed in between. The same kind of fault as 13 Dec; three older
+    tests can still do it (docs/launch-checklist.md).
+  - Also fixed on the way: five browser-test patterns that failed in
+    the last week of December, when next week's dates are written with
+    their year.
 
 ## Next
 
@@ -1992,10 +2004,12 @@ updates 0073 and 0074 have run on the dev database and step 6b is on the
 dev site. Step 6c (the second try): its detailed plan
 (docs/plans/phase-4-slice-6c.md) was approved by Abhi on 19 Dec 2026.
 Part 1 of 3 (booking and making the second try and the re-send, the
-setting, the wording) is built and reviewed on the working branch, not
-on main or the dev site. Next: part 2 (two unpaid in a row stops the
-Renter's debits), then part 3 (one email per Renter); all three are
-merged together, with Abhi's say-so (database update 0075).**
+setting, the wording, and the second try waiting for the Renter's
+email) was merged into main on 29 Dec 2026 (Abhi: "do what you feel is
+best then merge"). GitHub's checks and "Migrate and deploy" passed, so
+database update 0075 has run on the dev database and part 1 is on the
+dev site. Next: part 2 (two unpaid in a row stops the Renter's debits),
+then part 3 (one email per Renter), each merged with Abhi's say-so.**
 Then 7 (closing a rental: bond refund, closing statement) and 8
 (profit per car, money on the dashboard), whose plans (5 Nov) still
 need refreshing and his approval; each now lists where it no longer
@@ -2110,17 +2124,17 @@ generator needs Abhi's say-so.
 ## Open items
 
 - **Slice 6 step 6c, the second try (plan approved 19 Dec; part 1 of 3
-  built 19 Dec on the working branch).** docs/plans/phase-4-slice-6c.md,
+  on the dev site since 29 Dec).** docs/plans/phase-4-slice-6c.md,
   "What part 1 built" and "What the review found and changed". Decided
   by Abhi on 19 Dec: two unpaid in a row is counted per direct debit
   (all that Renter's rentals stop), and one email per Renter listing
-  every car. Database update 0075 runs when the step is merged; nothing
-  of it is on the dev site yet.
+  every car. Database update 0075 ran on the dev database on 29 Dec, so
+  it is never edited again.
   Decided 29 Dec (Abhi: "do what you feel is best then merge"): a
   second try waits until the Renter's email about the failure has gone
   (built and reviewed 29 Dec, see the plan's "The second try waits for
   the Renter's email").
-  **For Abhi to try once it is merged:** O-627 to O-636, and the changed
+  **For Abhi to try (on the dev site now):** O-627 to O-636, and the changed
   rows O-557, O-559, O-571, O-579, O-591, O-606, O-608, O-609, O-612,
   O-613 and O-615. Stripe's test bank account for "the bank did not pay
   it" (the one a second try follows) is BSB 000000, account 222222227;

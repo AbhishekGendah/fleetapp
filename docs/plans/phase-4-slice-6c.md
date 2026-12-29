@@ -1,7 +1,9 @@
 # Phase 4 slice 6, step 6c: the second try (detailed plan)
 
-Status: **approved by Abhi 19 Dec 2026. Part 1 is built on the working
-branch ("What part 1 built" below); parts 2 and 3 are next.**
+Status: **approved by Abhi 19 Dec 2026. Part 1 is on main and the dev
+site since 29 Dec 2026 ("What part 1 built" below; migration 0075 has
+run on the dev database and is never edited again); parts 2 and 3 are
+next.**
 
 The outline of this step is already approved (docs/plans/phase-4-slice-6.md,
 "6c. The second try", 13 Dec 2026). This is that outline checked against
@@ -363,7 +365,7 @@ database), and tried on the dev site with Stripe's failing test account.
 
 ## What part 1 built (19 Dec 2026)
 
-Migration `0075_debit_retries` (not applied anywhere until the merge).
+Migration `0075_debit_retries` (run on the dev database with the merge, 29 Dec 2026).
 Built: the stand-in's clock, the booking, the second try, the re-send,
 the setting, and the wording on the rental's page, Needs attention and
 both emails. Parts 2 (two unpaid in a row) and 3 (one email per Renter)
