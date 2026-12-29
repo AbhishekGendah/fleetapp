@@ -728,10 +728,34 @@ part 1 built"; docs/legal-notes.md, "Slice 6 step 6c, part 1").
       keep their number, and tries already booked are still made.
       Decide whether a business needs a switch for all of its rentals.
 - [ ] For the lawyer, with the email wording: "We will try again on or
-      after [day], and will not start a new try after [last day]"; "We
-      tried this debit again on [day]" when the try was made before the
-      email could go; and a second try of rent made with no email from
-      us at all (no address, email held by the limits or given up).
+      after [day], and will not start a new try after [last day]"; and a
+      second try of rent made with no email from us at all, when the
+      Renter's email ended without being sent (no address, held by the
+      limits or a pause, given up). A second try otherwise waits for
+      that email (Abhi, 29 Dec 2026).
+- [ ] A second try that waits a night for the Renter's email is made a
+      day later than the screens' "on or after [day]" names; the wording
+      stays true but does not say why. Decide with one email per Renter
+      (step 6c part 3) whether the rental's page should say "once the
+      Renter has been emailed".
+- [ ] The Renter's email adds "if you have set up a new direct debit by
+      then" only when the same email says the direct debit has ended. A
+      Renter with no direct debit who was told of its end in an earlier
+      email gets the plain "We will try again", and the try is stopped
+      on its night (so before step 6c too). Take the wording from
+      "no direct debit in hand" with one email per Renter (part 3).
+- [ ] The last email run of the day is about 3:30pm (Perth) and the
+      debit run about 2am, so a Renter emailed then has about 10 hours
+      before the second try is asked for (the bank takes it a banking
+      day or two later). Decide whether that is notice enough for the
+      shortest setting.
+- [ ] Pausing a rental's debits ends the Renter's waiting email for good
+      ("held: debits are paused"). If the business resumes inside the
+      second try's 7 days, the try is then made though the Renter never
+      had our email about the failure (Resume's question tells the
+      business the try will be made). Decide with one email per Renter
+      (step 6c part 3) whether a resume should send that email first
+      and have the try wait for it.
 - [ ] With the defaults (3 working days, 3 days' notice) a one-off
       charge is carried by the second try only when the Renter's email
       goes the day the failure is recorded. Decide with one email per

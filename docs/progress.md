@@ -1937,9 +1937,8 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     will not start a new try after [day]", and names a one-off charge
     the try will not carry.
   - Choices made without asking, to tell Abhi: a week's rent on a
-    second try goes by the app's clock and does not wait for the
-    Renter's email (the plan's own choice; now put to him as a
-    decision); a booking the database refuses never undoes the failure
+    second try goes by the app's clock; a booking the database refuses
+    never undoes the failure
     being recorded; a one-off charge's own second try is also made on a
     rental not yet picked up; no second try is booked for a one-off
     charge's own debit that could never be noticed in time; the
@@ -1966,6 +1965,19 @@ duplicates`, rule 30). Sign-in browser code, sign-out, the health
     test bank account 111111113 fails as "account closed"; "the bank
     did not pay it" is 222222227 (O-591 and O-608 corrected), and
     Stripe does have test accounts for its limits (O-613 corrected).
+  - **29 Dec: a second try waits for the Renter's email** (Abhi left
+    the choice to the recommendation). It is made at the first nightly
+    run after the Renter's email about the failure has gone, on or
+    after its day; an email that ends unsent holds nothing up; no
+    working direct debit still stops it at once. Held by the database
+    too (0075, changed in place before it ran anywhere). Reviewed by a
+    separate reviewer with two independent checkers per finding: no
+    money fault; two wording faults found and fixed with tests (Resume's
+    question, and the order of the direct-debit check). New row O-636;
+    O-629, O-632 and O-634 changed. Known limits on
+    docs/launch-checklist.md: a pause then a resume, about 10 hours
+    between the last email of the day and the night's run, and the
+    "new direct debit" wording.
 
 ## Next
 
@@ -2104,12 +2116,11 @@ generator needs Abhi's say-so.
   (all that Renter's rentals stop), and one email per Renter listing
   every car. Database update 0075 runs when the step is merged; nothing
   of it is on the dev site yet.
-  **For Abhi to decide:** whether a second try of rent should wait
-  until the Renter's email about the failure has gone (today it does
-  not: with the setting at 1 working day and a failure late in the day,
-  the second try is made in the night and the email the next morning
-  says "We tried this debit again on [day]").
-  **For Abhi to try once it is merged:** O-627 to O-635, and the changed
+  Decided 29 Dec (Abhi: "do what you feel is best then merge"): a
+  second try waits until the Renter's email about the failure has gone
+  (built and reviewed 29 Dec, see the plan's "The second try waits for
+  the Renter's email").
+  **For Abhi to try once it is merged:** O-627 to O-636, and the changed
   rows O-557, O-559, O-571, O-579, O-591, O-606, O-608, O-609, O-612,
   O-613 and O-615. Stripe's test bank account for "the bank did not pay
   it" (the one a second try follows) is BSB 000000, account 222222227;

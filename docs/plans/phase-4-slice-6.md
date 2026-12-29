@@ -567,8 +567,10 @@ counts "two failures in a row" per direct debit, not per rental (Abhi,
   failed, or the second-try setting is shorter than the notice days):
   the second try carries the rent only and the business is told the
   charge was left.
-- **A rent week's second try** does not wait for the email: the week
-  was already scheduled. The email, and Stripe's own, tell the Renter.
+- **A second try** waits for the Renter's email about the failure (Abhi,
+  29 Dec 2026; the outline first said a rent week did not wait). It is
+  made the first night after the email has gone, on or after its day;
+  an email that ends unsent holds nothing up.
 - **It lapses, never fires late.** Not made while the business is
   suspended, the rental's debits are paused, or the rental is closed or
   cancelled. If that clears within 7 days of the day, it is made; after

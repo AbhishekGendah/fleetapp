@@ -1920,16 +1920,18 @@ can be 0.
   debited that will not be, or debited for one they were not told of.
   For the lawyer with the one-off notice wording: that an email about a
   failed debit may also serve as the notice of the new day.
-- **A week's rent on a second try does not wait for the email.** The
-  week was already scheduled under the direct debit; a Renter with no
-  email address, or whose email was held by the limits or given up, is
-  still told by Stripe's own notice, and by nothing from us. With the
-  setting at 1 working day and a failure recorded after about 3:30pm
-  Perth time, the second try is made in the night before the Renter's
-  email goes at 9:30am: the email then says "We tried this debit again
-  on [day]" (found in the review, finding C2). Flagged for the lawyer
-  with the question above, and put to Abhi: whether a rent second try
-  should wait until the email has gone.
+- **A second try waits for the Renter's email about the failure (Abhi,
+  29 Dec 2026).** It is made the first night after that email has gone,
+  on or after its day, so the Renter has heard and had the chance to
+  put money in the account before their bank is asked again (found in
+  the review, finding C2: before this a short setting could have the
+  second try made first). The database refuses a second try while that
+  email is still waiting. Where the email ends without being sent (no
+  email address, held by the limits or a pause, given up after 3 days)
+  the second try of the rent is still made: the week was already
+  scheduled under the direct debit, and the Renter is then told by
+  Stripe's own notice and by nothing from us. Flagged for the lawyer
+  with the question above.
 - **"Will not start a new try after [day]" (Australian Consumer Law
   s 18).** The email's last day is the last day the app asks the bank.
   The money can leave the account a banking day or two later, so the

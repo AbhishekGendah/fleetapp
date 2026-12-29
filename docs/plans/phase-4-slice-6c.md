@@ -113,7 +113,9 @@ second try only if that email went at least the rental's one-off notice
 days (never under 3) before the day. Otherwise the second try takes the
 rent only, and the business is told the charge was left to collect
 another way. The database checks this itself, as it checks first tries.
-A rent week does not wait for the email: it was already scheduled.
+A second try is not made until the Renter's email about the failure has
+gone (Abhi, 29 Dec 2026; before that the plan said a rent week did not
+wait): see "The second try waits for the Renter's email" below.
 
 **If the second try fails:** no more automatic tries. The business is
 told it was the second try; the Renter is told there will be no further
@@ -475,10 +477,53 @@ Left as they are, with the reason:
   owing), not through the night's own step; that step is proven
   against the stand-in instead (cash paid in between, the cap, two
   runs at once, a real booking to its real day, a Sydney business).
-- A rent second try does not wait for the Renter's email (the plan's
-  own choice, "The second try"). The review showed what it means with
-  a short setting: the second try can be made before the Renter has
-  heard of the first failure. Put to Abhi as a decision.
+
+### The second try waits for the Renter's email (29 Dec 2026)
+
+The review showed what "a rent week does not wait for the email" meant
+with a short setting: the second try could be made before the Renter
+had heard of the first failure. Put to Abhi with a recommendation to
+wait; his answer (29 Dec 2026): "do what you feel is best then merge".
+Built as recommended:
+
+- **The rule.** A second try is not made while the Renter's email about
+  the failed debit is still waiting to go. It is made at the first
+  nightly run after the email has gone, on or after its day. The second
+  try is the Renter's chance to put money in the account, and they can
+  only take it once they have heard.
+- **The wait ends by itself.** The email goes in the next hours a
+  Renter may be emailed (7:30am to 9pm), or ends without being sent (no
+  address, held by the limits or a pause, given up after 3 days). Once
+  it has ended either way nothing more is waited for, so a Renter who
+  cannot be emailed still gets the second try, with Stripe's own notice
+  only. The 7 days after the try's day are unchanged: a try still
+  waiting then lapses.
+- **No working direct debit still stops it at once,** before the email
+  is waited for, as before. The email, composed after, then says
+  truthfully that the debit will not be tried again and carries the way
+  to set up a new direct debit. (The first build waited here; the
+  review showed the email would then promise a try the next run
+  stopped.)
+- **The database holds it too** (migration 0075, still not applied
+  anywhere when this was added): a second try's debit is refused while
+  the Renter's notice of the failure is waiting.
+- **Wording.** "We'll try again on or after [day]" stays true. Resume's
+  question says a booked try is made "at the next nightly run", and adds
+  "after the Renter has been emailed about it" only where that email is
+  still to go, never of one that ended unsent.
+- **Reviewed** by a separate reviewer, each finding checked by two
+  independent checkers. No way to take money twice or early; the wait
+  ends well before the try's 7 days (an email goes or ends within about
+  3 days). Fixed from it: the two wording points above, a log line if a
+  try ever lapses while its email never went, and tests for each.
+- **Known limits.** A Renter whose email ended unsent (no address, held
+  by the limits or by a pause, given up) still has the rent tried
+  again, with Stripe's own notice only. A business the night left
+  unfinished is finished by a daytime run, which can make a try a few
+  hours after the email went, not the next night.
+- **Taken out.** The path that kept a Renter's email alive when the try
+  had been made first can no longer arise and is removed; the wording
+  "We tried this debit again on [day]" stays as a guard.
 
 ## Not in this step
 
