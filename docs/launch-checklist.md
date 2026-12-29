@@ -749,6 +749,16 @@ part 1 built"; docs/legal-notes.md, "Slice 6 step 6c, part 1").
       before the second try is asked for (the bank takes it a banking
       day or two later). Decide whether that is notice enough for the
       shortest setting.
+- [ ] Test files share one test database and run side by side. A test
+      that runs a job over every business (the nightly debit run, the
+      debit follow-up, the notice job) also works the businesses other
+      test files are using, with its own stand-in for Stripe or email.
+      That failed GitHub's check once on 29 Dec (a new second-try test,
+      since kept to its own business) and once on 13 Dec (a ledger
+      test). Three older tests still do it (weekly debits: the two-city
+      run and the follow-up; notices: the all-businesses run). Give
+      those their own businesses only, or their own database, so the
+      check cannot fail by timing.
 - [ ] Pausing a rental's debits ends the Renter's waiting email for good
       ("held: debits are paused"). If the business resumes inside the
       second try's 7 days, the try is then made though the Renter never
